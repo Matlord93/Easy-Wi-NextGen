@@ -145,6 +145,7 @@ func collectMetadata(cfg config.Config) map[string]any {
 		"platform_family":              runtime.GOOS,
 		"minecraft_managed_install":    runtime.GOOS == "linux",
 		"instance_runtime_limits":      runtime.GOOS == "linux",
+		"gameserver_runtime_status":    runtime.GOOS == "linux",
 		"os":                           runtime.GOOS,
 	}
 	bindIPs := normalizeBindIPs(cfg.BindIPAddresses)

@@ -42,6 +42,13 @@ class Instance implements ResourceEventSource
     #[ORM\JoinColumn(nullable: false)]
     private Agent $node;
 
+    #[ORM\Column(options: ['default' => false])]
+    private bool $addonAutoUpdate = false;
+
+    /** @var array<int|'reset', string|null>|null */
+    #[ORM\Column(type: 'json', nullable: true)]
+    private ?array $addonInstallations = null;
+
     #[ORM\Column]
     private int $cpuLimit;
 
@@ -572,6 +579,35 @@ class Instance implements ResourceEventSource
     public function getConfigOverrides(): array
     {
         return $this->configOverrides;
+    }
+
+    public function isAddonAutoUpdate(): bool
+    {
+        return $this->addonAutoUpdate;
+    }
+
+    public function setAddonAutoUpdate(bool $enabled): void
+    {
+        $this->addonAutoUpdate = $enabled;
+        $this->touch();
+    }
+
+    /** @return array<int|'reset', string|null> */
+    public function getAddonInstallations(): array
+    {
+        return $this->addonInstallations ?? [];
+    }
+
+    public function recordAddonInstallation(int $addonId, ?string $version): void
+    {
+        $this->addonInstallations[$addonId] = $version;
+        $this->touch();
+    }
+
+    public function resetAddonInstallations(): void
+    {
+        $this->addonInstallations = ['reset' => null];
+        $this->touch();
     }
 
     /**

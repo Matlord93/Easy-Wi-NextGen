@@ -10,6 +10,9 @@
         'logs': t('customer_instance_tasks_logs_btn', locale),
         'cancel': t('customer_instance_tasks_cancel_btn', locale),
         'loadingLogs': t('customer_instance_tasks_loading_logs', locale),
+        'waitingForLogs': t('customer_instance_tasks_waiting_logs', locale),
+        'noLogs': t('customer_instance_tasks_no_logs', locale),
+        'logsUnavailable': t('customer_instance_tasks_logs_unavailable', locale),
         'cancelConfirm': t('customer_instance_tasks_cancel_confirm', locale)
     }|json_encode|e('html_attr') }}"
 >
@@ -52,12 +55,12 @@
         <div class="cust-panel__head">
             <div style="display:flex;align-items:center;gap:.5rem">
                 <svg style="width:1rem;height:1rem;flex-shrink:0" fill="currentColor" viewBox="0 0 16 16"><path d="M6 9a.5.5 0 0 1 .5-.5h3a.5.5 0 0 1 0 1h-3A.5.5 0 0 1 6 9zM3.854 4.146a.5.5 0 1 0-.708.708L4.793 6.5 3.146 8.146a.5.5 0 1 0 .708.708l2-2a.5.5 0 0 0 0-.708l-2-2z"/><path d="M2 1a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V3a2 2 0 0 0-2-2H2zm12 1a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h12z"/></svg>
-                <h2 class="cust-panel__title">Aufgaben-Logs</h2>
+                <h2 class="cust-panel__title">{{ t('customer_instance_tasks_logs_title', locale) }}</h2>
             </div>
         </div>
         <div id="gs-tasks-logs" data-empty="1"
-            style="height:14rem;overflow:auto;padding:1rem;font-family:monospace;font-size:.75rem;color:var(--ng-text-muted)">
-            Aufgabe auswählen, um Logs zu laden.
+            style="height:14rem;overflow:auto;padding:1rem;font-family:monospace;font-size:.75rem;color:var(--ng-text);white-space:pre-wrap;overflow-wrap:anywhere">
+            {{ t('customer_instance_tasks_select_logs', locale) }}
         </div>
     </div>
 </div>

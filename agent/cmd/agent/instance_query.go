@@ -35,6 +35,41 @@ var queryA2SDebugEnabled = strings.EqualFold(strings.TrimSpace(os.Getenv("QUERY_
 var queryPayloadDebugEnabled = strings.EqualFold(strings.TrimSpace(os.Getenv("QUERY_PAYLOAD_DEBUG")), "1") || strings.EqualFold(strings.TrimSpace(os.Getenv("QUERY_PAYLOAD_DEBUG")), "true")
 
 func handleInstanceQueryCheck(job jobs.Job) (jobs.Result, func() error) {
+	if !parsePayloadBool(payloadValue(job.Payload, "runtime_status_check"), false) {
+		return queryInstanceNetwork(job)
+	}
+
+	queryType := strings.ToLower(payloadValue(job.Payload, "query_type", "protocol"))
+	runtimeStatus := probeGameserverRuntime(job.Payload)
+	queryStatus := ""
+	switch {
+	case queryType == "none":
+		queryStatus = "unknown"
+	case runtimeStatus == "offline" || runtimeStatus == "crashed":
+		queryStatus = "offline"
+	case runtimeStatus == "starting":
+		queryStatus = "starting"
+	}
+
+	var result jobs.Result
+	var complete func() error
+	if queryStatus != "" {
+		result = jobs.Result{
+			JobID:     job.ID,
+			Status:    "success",
+			Output:    map[string]string{"status": queryStatus},
+			Completed: time.Now().UTC(),
+		}
+	} else {
+		result, complete = queryInstanceNetwork(job)
+	}
+	if runtimeStatus != "" {
+		result.Output["runtime_status"] = runtimeStatus
+	}
+	return result, complete
+}
+
+func queryInstanceNetwork(job jobs.Job) (jobs.Result, func() error) {
 	queryType := strings.ToLower(payloadValue(job.Payload, "query_type", "protocol"))
 	if queryPayloadDebugEnabled {
 		payloadJSON, _ := json.Marshal(job.Payload)

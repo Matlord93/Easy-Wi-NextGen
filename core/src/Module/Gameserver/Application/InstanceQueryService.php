@@ -11,6 +11,7 @@ use App\Infrastructure\Config\ScalarValue;
 use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Core\Domain\Entity\Job;
 use App\Module\Core\Domain\Enum\InstanceStatus;
+use App\Module\Gameserver\Application\Configuration\SourceServerSetup;
 use App\Module\Gameserver\Application\Query\A2sQueryAdapter;
 use App\Module\Gameserver\Application\Query\HttpQueryAdapter;
 use App\Module\Gameserver\Application\Query\InstanceQueryResolver;
@@ -39,6 +40,7 @@ final class InstanceQueryService
         private readonly RconQueryAdapter $rconQueryAdapter,
         private readonly NoneQueryAdapter $noneQueryAdapter,
         private readonly InstanceQueryResolver $instanceQueryResolver,
+        private readonly GameServerPathResolver $gameServerPathResolver,
     ) {
     }
 
@@ -61,6 +63,8 @@ final class InstanceQueryService
             return [
                 'available' => false,
                 'status' => 'error',
+                'display_status' => null,
+                'runtime_status' => null,
                 'players' => null,
                 'max_players' => null,
                 'map' => null,
@@ -79,12 +83,14 @@ final class InstanceQueryService
         ];
         $checkedAt = $instance->getQueryCheckedAt();
 
-        $cached = $this->buildSnapshot($instance->getQueryStatusCache(), $checkedAt, $type);
-        if ($this->isFresh($checkedAt)) {
+        $cache = $instance->getQueryStatusCache();
+        $cached = $this->buildSnapshot($cache, $checkedAt, $type);
+        $runtimeProbe = $this->supportsRuntimeProbe($instance) && !($type === 'http' && $this->shouldRunHttpQuery($config));
+        if ($this->isFresh($checkedAt) && (!$runtimeProbe || $this->isFresh($this->parseTime($cache['runtime_checked_at'] ?? null)))) {
             return $cached;
         }
 
-        if (!$queueIfStale || $type === 'none') {
+        if (!$queueIfStale || ($type === 'none' && !$runtimeProbe)) {
             return $cached;
         }
 
@@ -92,9 +98,12 @@ final class InstanceQueryService
             return $this->runHttpQuery($instance, $portBlock, $config);
         }
 
-        if ($instance->getStatus() !== InstanceStatus::Running) {
+        $status = $instance->getStatus();
+        if ($status !== InstanceStatus::Running && !($runtimeProbe && $status === InstanceStatus::Error)) {
             $offline = $cached;
             $offline['status'] = 'offline';
+            $offline['display_status'] = 'offline';
+            $offline['runtime_status'] = null;
             $offlineResult = JsonArray::fromValue($offline['result'] ?? null);
             if ($offlineResult !== null) {
                 $offlineResult['online'] = false;
@@ -104,11 +113,11 @@ final class InstanceQueryService
             return $offline;
         }
 
-        if ($this->isQueueCooldown($instance->getQueryStatusCache())) {
+        if ($this->isQueueCooldown($cache)) {
             return $cached;
         }
 
-        $this->queueQueryJob($instance, $portBlock, $config);
+        $this->queueQueryJob($instance, $portBlock, $config, $runtimeProbe);
 
         return $this->buildSnapshot($instance->getQueryStatusCache(), $instance->getQueryCheckedAt(), $type);
     }
@@ -150,13 +159,8 @@ final class InstanceQueryService
      */
     private function isQueueCooldown(array $cache): bool
     {
-        if (!is_string($cache['queued_at'] ?? null)) {
-            return false;
-        }
-
-        try {
-            $queuedAt = new \DateTimeImmutable((string) $cache['queued_at']);
-        } catch (\Exception) {
+        $queuedAt = $this->parseTime($cache['queued_at'] ?? null);
+        if ($queuedAt === null) {
             return false;
         }
 
@@ -165,10 +169,23 @@ final class InstanceQueryService
         return $queuedAt >= $cutoff;
     }
 
+    private function parseTime(mixed $value): ?\DateTimeImmutable
+    {
+        if (!is_string($value) || $value === '') {
+            return null;
+        }
+
+        try {
+            return new \DateTimeImmutable($value);
+        } catch (\Exception) {
+            return null;
+        }
+    }
+
     /**
      * @param ResolvedQueryConfig $config
      */
-    private function queueQueryJob(Instance $instance, ?PortBlock $portBlock, array $config): void
+    private function queueQueryJob(Instance $instance, ?PortBlock $portBlock, array $config, bool $runtimeProbe): void
     {
         $spec = $this->resolveQuerySpec($instance, $portBlock);
         $context = $this->buildContext($instance, $portBlock, $spec, $config['config']);
@@ -192,12 +209,15 @@ final class InstanceQueryService
             'fallback_query_ports' => $fallbackPorts,
             'config' => $config['config'],
         ];
+        if ($runtimeProbe) {
+            $payload['runtime_status_check'] = true;
+            $payload += $this->resolveSourceRuntimeConfig($instance);
+        }
 
         $job = new Job('instance.query.check', $payload);
         $this->entityManager->persist($job);
 
         $cache = $instance->getQueryStatusCache();
-        $cache['status'] = 'queued';
         $cache['queued_at'] = (new \DateTimeImmutable())->format(DATE_ATOM);
         $instance->setQueryStatusCache($cache);
         $this->entityManager->persist($instance);
@@ -209,6 +229,44 @@ final class InstanceQueryService
         ]);
 
         $this->entityManager->flush();
+    }
+
+    private function supportsRuntimeProbe(Instance $instance): bool
+    {
+        return ($instance->getNode()->getMetadata()['gameserver_runtime_status'] ?? false) === true;
+    }
+
+    /** @return array{instance_dir?:string,source_config_path?:string} */
+    private function resolveSourceRuntimeConfig(Instance $instance): array
+    {
+        $template = $instance->getTemplate();
+        if (!SourceServerSetup::supports($template)) {
+            return [];
+        }
+
+        $customParameters = preg_replace('/(?:^|\s)\+(?:exec|execifexists|servercfgfile)\s+(?:"server\.cfg"|server\.cfg)(?=\s|$)/i', '', $template->getStartParams());
+        if ($customParameters === null || preg_match('/(?:^|\s)\+(?:sv_lan|exec|execifexists|exec_async|servercfgfile)(?=\s|$)/i', $customParameters) === 1) {
+            return [];
+        }
+
+        $paths = [];
+        foreach ($template->getConfigFiles() as $file) {
+            $path = ScalarValue::text(JsonArray::orEmpty($file)['path'] ?? null);
+            if (preg_match('~^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*cfg/server\.cfg$~iD', $path) === 1) {
+                $paths[$path] = $path;
+            }
+        }
+        if (count($paths) !== 1) {
+            return [];
+        }
+
+        try {
+            $root = $this->gameServerPathResolver->resolveRoot($instance);
+        } catch (\RuntimeException) {
+            return [];
+        }
+
+        return ['instance_dir' => $root, 'source_config_path' => array_values($paths)[0]];
     }
 
     /** @param array<string, mixed> $config */
@@ -331,18 +389,61 @@ final class InstanceQueryService
     {
         $normalized = JsonArray::fromValue($cache['result'] ?? null)
             ?? QueryResultNormalizer::fromLegacyCache(JsonMap::fromValue($cache) ?? [], $type);
+        $status = $cache['status'] ?? 'unknown';
+        $runtimeStatus = is_string($cache['runtime_status'] ?? null) ? $cache['runtime_status'] : null;
+        $error = is_string($cache['message'] ?? null) ? $cache['message'] : null;
+
+        if ($status === 'queued') {
+            $status = match ($normalized['status'] ?? $normalized['online'] ?? null) {
+                'online', 'running', true => 'running',
+                'offline', 'stopped', false => 'offline',
+                'lan' => 'lan',
+                'crashed' => 'crashed',
+                default => 'unknown',
+            };
+
+            if ($error === 'Primary query port unreachable, retrying with fallback port.') {
+                $measuredError = $normalized['error'] ?? null;
+                if ($measuredError === $error) {
+                    $normalized['error'] = null;
+                }
+                $error = is_string($measuredError) && $measuredError !== $error ? $measuredError : null;
+            }
+        }
 
         return [
             'available' => $type !== 'none',
-            'status' => $cache['status'] ?? 'unknown',
+            'status' => $status,
+            'display_status' => $checkedAt === null ? null : $this->resolveDisplayStatus($status, $runtimeStatus, $type),
+            'runtime_status' => $runtimeStatus,
             'players' => isset($cache['players']) && is_numeric($cache['players']) ? (int) $cache['players'] : null,
             'max_players' => isset($cache['max_players']) && is_numeric($cache['max_players']) ? (int) $cache['max_players'] : null,
             'map' => is_string($cache['map'] ?? null) ? (string) $cache['map'] : null,
-            'error' => is_string($cache['message'] ?? null) ? (string) $cache['message'] : null,
+            'error' => $error,
             'result' => $normalized,
             'checked_at' => $checkedAt?->format(DATE_ATOM),
             'queued_at' => $cache['queued_at'] ?? null,
         ];
+    }
+
+    private function resolveDisplayStatus(mixed $status, ?string $runtimeStatus, string $type): ?string
+    {
+        if (in_array($runtimeStatus, ['crashed', 'lan', 'offline'], true)) {
+            return $runtimeStatus;
+        }
+        if ($runtimeStatus === 'starting') {
+            return null;
+        }
+        if ($type === 'none') {
+            return $runtimeStatus === 'running' ? 'online' : null;
+        }
+
+        return match ($status) {
+            'running', 'online', 'up' => 'online',
+            'stopped', 'offline', 'down' => 'offline',
+            'lan', 'crashed' => $status,
+            default => null,
+        };
     }
 
     private function persistResult(Instance $instance, QueryResult $result, string $source): void

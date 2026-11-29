@@ -33,6 +33,7 @@ use App\Module\Core\Domain\Enum\InstanceUpdatePolicy;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Core\UI\Api\ResponseEnvelopeFactory;
 use App\Module\Core\UI\Api\ResponseEnvelopeFactoryInterface;
+use App\Module\Gameserver\Application\OpnsenseEndpoints;
 use App\Module\Gameserver\Application\InstanceInstallService;
 use App\Module\Gameserver\Application\InstanceJobPayloadBuilder;
 use App\Module\Gameserver\Application\InstanceQueryService;
@@ -101,6 +102,7 @@ final class CustomerInstanceController
         private readonly ResponseEnvelopeFactoryInterface $responseEnvelopeFactory,
         private readonly EntityManagerInterface $entityManager,
         private readonly Environment $twig,
+        private readonly OpnsenseEndpoints $opnsenseEndpoints,
         private readonly UrlGeneratorInterface $urlGenerator,
         private readonly \Symfony\Component\Security\Csrf\CsrfTokenManagerInterface $csrf,
     ) {
@@ -1021,7 +1023,8 @@ final class CustomerInstanceController
         $ramPercent = ($usedRamBytes !== null && $bookedRamBytes > 0) ? (((float) $usedRamBytes / (float) $bookedRamBytes) * 100.0) : null;
         $metricsRuntimeStatus = $this->inferRuntimeStatusFromMetrics($instanceMetric);
         $runtimeStatus = $runtimeState['status'] ?? $metricsRuntimeStatus;
-        if ($runtimeStatus === InstanceStatus::Stopped->value && $metricsRuntimeStatus === InstanceStatus::Running->value) {
+        if ($runtimeStatus === InstanceStatus::Stopped->value && $metricsRuntimeStatus === InstanceStatus::Running->value
+            && !in_array($this->freshObservedRuntimeStatus($querySnapshot), ['offline', 'crashed'], true)) {
             $runtimeStatus = InstanceStatus::Running->value;
         }
         $displayStatus = $this->resolveDisplayStatus($instance, $runtimeStatus);
@@ -1197,6 +1200,15 @@ final class CustomerInstanceController
     private function resolveRuntimeState(Instance $instance, array $querySnapshot): array
     {
         $checkedAt = (new \DateTimeImmutable())->format(DATE_ATOM);
+        $observedRuntime = match ($this->freshObservedRuntimeStatus($querySnapshot)) {
+            'running', 'lan' => InstanceStatus::Running->value,
+            'offline', 'crashed' => InstanceStatus::Stopped->value,
+            default => null,
+        };
+        if ($observedRuntime !== null) {
+            return ['status' => $observedRuntime, 'reason' => null, 'error_code' => null, 'checked_at' => $checkedAt];
+        }
+
         $queryStatus = $this->normalizeQueryStatus($querySnapshot['status'] ?? null, $querySnapshot['result']['online'] ?? null);
         $hasFreshQueryStatus = $queryStatus !== null && $this->hasFreshQueryRuntimeStatus($querySnapshot);
 
@@ -1260,6 +1272,14 @@ final class CustomerInstanceController
             'error_code' => null,
             'checked_at' => $checkedAt,
         ];
+    }
+
+    /** @param array<string, mixed> $querySnapshot */
+    private function freshObservedRuntimeStatus(array $querySnapshot): ?string
+    {
+        $status = $querySnapshot['runtime_status'] ?? null;
+
+        return is_string($status) && $this->hasFreshQueryRuntimeStatus($querySnapshot) ? $status : null;
     }
 
 
@@ -2264,7 +2284,7 @@ final class CustomerInstanceController
 
     /**
      * @return array{host: null|string, address: null|string, ipv6: null|string, ipv6_address: null|string,
-     * quick_connect: null|string, port_block: array{start: int, end: int}|null, assigned_ports:
+     * quick_connect: null|string, opnsense_managed: bool, port_block: array{start: int, end: int}|null, assigned_ports:
      * list<array{label: string, port: int}>}
      */
     /** @param list<NormalizedPort> $ports */
@@ -2304,6 +2324,13 @@ final class CustomerInstanceController
             }
         }
 
+        $public = $this->opnsenseEndpoints->customerEndpoint($instance);
+        if ($public !== null) {
+            $host = $public['host'];
+            $primaryPort = $public['port'];
+            $ipv6Host = null;
+        }
+
         $address = $host !== null && $primaryPort !== null ? sprintf('%s:%d', $host, $primaryPort) : null;
 
         // IPv6 address with brackets: [2001:db8::1]:27015
@@ -2314,6 +2341,7 @@ final class CustomerInstanceController
         return [
             'host' => $host,
             'address' => $address,
+            'opnsense_managed' => $public !== null,
             'ipv6' => $ipv6Host,
             'ipv6_address' => $ipv6Address,
             'quick_connect' => $address !== null ? sprintf('steam://connect/%s', $address) : null,

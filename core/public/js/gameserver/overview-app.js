@@ -87,15 +87,28 @@
         const availableEls = queryCard.querySelectorAll('[data-query-players-available]');
         const unavailableEls = queryCard.querySelectorAll('[data-query-players-unavailable]');
 
-        if (query.supported === false) {
+        const hasDisplayStatus = Object.hasOwn(query, 'display_status');
+        const state = String((hasDisplayStatus ? query.display_status : query.status) ?? '').trim().toLowerCase();
+        if (state === 'queued') {
+            return;
+        }
+
+        const stateAliases = {running: 'online', up: 'online', stopped: 'offline', down: 'offline'};
+        const normalizedState = Object.hasOwn(stateAliases, state) ? stateAliases[state] : state;
+        const observed = ['online', 'offline', 'lan', 'crashed'].includes(normalizedState);
+        if (query.supported === false && !observed) {
             statusEls.forEach((el) => {
                 el.textContent = tr('queryNotSupported');
             });
             return;
         }
+        if (hasDisplayStatus && !observed) {
+            return;
+        }
 
-        const online = query.online;
-        const statusKey = online === true ? 'online' : (online === false ? 'offline' : 'unknown');
+        const statusKey = observed || normalizedState === 'unknown'
+            ? normalizedState
+            : (query.online === true ? 'online' : (query.online === false ? 'offline' : 'unknown'));
         const statusLabel = labels[statusKey] || statusKey;
         statusEls.forEach((el) => {
             el.textContent = statusLabel;
@@ -146,9 +159,9 @@
                 updateQueryUi({ supported: false });
                 return;
             }
-            errors.showAll(inlineError, error);
             const ctxQuery = error?.context?.query;
-            updateQueryUi(ctxQuery || { online: null });
+            if (ctxQuery) updateQueryUi(ctxQuery);
+            errors.showAll(inlineError, error);
         } finally {
             queryPending = false;
         }

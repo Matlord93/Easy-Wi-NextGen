@@ -15,17 +15,20 @@ use App\Module\Core\Application\AppSettingsServiceInterface;
 use App\Module\Core\Application\AuditLoggerInterface;
 use App\Module\Core\Application\DiskEnforcementService;
 use App\Module\Core\Application\EncryptionServiceInterface;
+use App\Module\Core\Application\JobPayloadMasker;
 use App\Module\Core\Application\SetupChecker;
 use App\Module\Core\Domain\Entity\BackupDefinition;
 use App\Module\Core\Domain\Entity\BackupTarget;
 use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Core\Domain\Entity\Job;
+use App\Module\Core\Domain\Entity\JobLog;
 use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Enum\BackupStatus;
 use App\Module\Core\Domain\Enum\BackupTargetType;
 use App\Module\Core\Domain\Enum\InstanceScheduleAction;
 use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Core\Domain\Enum\InstanceUpdatePolicy;
+use App\Module\Core\Domain\Enum\JobStatus;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Core\UI\Api\ResponseEnvelopeFactory;
 use App\Module\Core\UI\Api\ResponseEnvelopeFactoryInterface;
@@ -94,6 +97,7 @@ final class CustomerInstanceActionApiController
         private readonly ?AgentGameServerClientInterface $agentGameServerClient = null,
         private readonly ?ConsoleStreamDiagnostics $consoleStreamDiagnostics = null,
         private readonly ?GithubReleaseAssetUrlResolver $githubReleaseAssetUrlResolver = null,
+        private readonly JobPayloadMasker $jobPayloadMasker = new JobPayloadMasker(),
     ) {
     }
 
@@ -803,7 +807,7 @@ final class CustomerInstanceActionApiController
     {
         try {
             $customer = $this->requireCustomer($request);
-            $instance = $this->findCustomerInstance($customer, $id);
+            $this->findCustomerInstance($customer, $id);
         } catch (HttpExceptionInterface $exception) {
             return $this->apiError(
                 $request,
@@ -814,11 +818,7 @@ final class CustomerInstanceActionApiController
         }
 
         $tasks = [];
-        foreach ($this->jobRepository->findLatest(100) as $job) {
-            $payload = $job->getPayload();
-            if ((string) ($payload['instance_id'] ?? '') !== (string) $instance->getId()) {
-                continue;
-            }
+        foreach ($this->jobRepository->findLatestForInstance($id) as $job) {
             $tasks[] = [
                 'id' => $job->getId(),
                 'type' => $job->getType(),
@@ -903,19 +903,34 @@ final class CustomerInstanceActionApiController
             return $this->apiError($request, 'FORBIDDEN', $this->translator->trans('error_forbidden'), JsonResponse::HTTP_FORBIDDEN);
         }
 
-        $cursor = $request->query->get('cursor');
-        $afterId = is_numeric($cursor) ? (int) $cursor : null;
-        $logs = $this->jobLogRepository->findByJobAfterId($job, $afterId);
-        $normalized = array_map(static fn ($log): array => [
+        $cursor = $request->query->getString('cursor');
+        $afterId = ctype_digit($cursor) ? (int) $cursor : null;
+        $pageSize = 200;
+        $logs = $this->jobLogRepository->findByJobAfterId($job, $afterId, $pageSize + 1);
+        $hasMore = count($logs) > $pageSize;
+        $normalized = array_map(fn (JobLog $log): array => [
             'id' => $log->getId(),
-            'message' => $log->getMessage(),
+            'message' => $this->jobPayloadMasker->maskText($log->getMessage()),
             'progress' => $log->getProgress(),
             'created_at' => $log->getCreatedAt()->format(DATE_ATOM),
-        ], $logs);
+        ], array_slice($logs, 0, $pageSize));
         $lastLog = $normalized === [] ? null : $normalized[array_key_last($normalized)];
-        $nextCursor = is_array($lastLog) ? (string) ($lastLog['id'] ?? '') : ($cursor ?? '');
+        $nextCursor = $lastLog !== null ? (string) $lastLog['id'] : $cursor;
+        $failure = null;
+        if (!$hasMore && $job->getStatus() === JobStatus::Failed && $job->getLastError() !== null) {
+            $message = $this->jobPayloadMasker->maskText($job->getLastError());
+            if (!in_array($message, array_column($normalized, 'message'), true)) {
+                $failure = ['message' => $message, 'created_at' => $job->getUpdatedAt()->format(DATE_ATOM)];
+            }
+        }
 
-        return $this->apiOk($request, ['logs' => $normalized, 'cursor' => $nextCursor]);
+        return $this->apiOk($request, [
+            'logs' => $normalized,
+            'cursor' => $nextCursor,
+            'has_more' => $hasMore,
+            'finished' => $job->getStatus()->isTerminal(),
+            'failure' => $failure,
+        ]);
     }
 
     #[Route(path: '/api/instances/{id}/tasks/health', name: 'customer_instance_tasks_api_health', methods: ['GET'])]
@@ -1677,14 +1692,18 @@ final class CustomerInstanceActionApiController
             );
         }
 
-        $resolvedDownloadUrl = $this->githubReleaseAssetUrlResolver?->resolve($plugin->getDownloadUrl()) ?? $plugin->getDownloadUrl();
-        if (str_starts_with($plugin->getDownloadUrl(), 'github://') && $resolvedDownloadUrl === $plugin->getDownloadUrl()) {
-            return $this->responseEnvelopeFactory->error(
-                $request,
-                'Unable to resolve GitHub latest-release asset URL for this addon.',
-                'addon_download_resolve_failed',
-                JsonResponse::HTTP_BAD_GATEWAY,
-            );
+        $downloadUrl = GithubReleaseAssetUrlResolver::sourceFor($plugin);
+        $release = null;
+        if ($action !== 'remove' && GithubReleaseAssetUrlResolver::requiresResolution($downloadUrl)) {
+            $release = $this->githubReleaseAssetUrlResolver?->resolve($downloadUrl);
+            if ($release === null) {
+                return $this->responseEnvelopeFactory->error(
+                    $request,
+                    'Unable to resolve GitHub latest-release asset URL for this addon.',
+                    'addon_download_resolve_failed',
+                    JsonResponse::HTTP_BAD_GATEWAY,
+                );
+            }
         }
 
         $payload = [
@@ -1694,15 +1713,20 @@ final class CustomerInstanceActionApiController
             'agent_id' => $instance->getNode()->getId(),
             'plugin_id' => (string) $plugin->getId(),
             'plugin_name' => $plugin->getName(),
-            'plugin_version' => $plugin->getVersion(),
-            'plugin_checksum' => $plugin->getChecksum(),
-            'plugin_download_url' => $resolvedDownloadUrl,
+            'plugin_version' => $release['version'] ?? $plugin->getVersion(),
+            'plugin_checksum' => $plugin->getChecksum() !== '' ? $plugin->getChecksum() : ($release['checksum'] ?? ''),
+            'plugin_download_url' => $release['url'] ?? $downloadUrl,
+            'plugin_install_mode' => $plugin->getInstallMode(),
+            'plugin_extract_subdir' => $plugin->getExtractSubdir() ?? '',
         ] + $this->buildCs2MetamodGameInfoPatchPayload($instance, $plugin, $action);
 
         $message = new InstanceActionMessage(sprintf('instance.addon.%s', $action), EntityIdentifier::require($customer->getId()), EntityIdentifier::require($instance->getId()), $payload);
 
         $response = $this->dispatchJob($message, JsonResponse::HTTP_ACCEPTED);
         $result = json_decode((string) $response->getContent(), true);
+        if (is_array($result) && ($result['conflict'] ?? null) === true) {
+            return $this->responseEnvelopeFactory->error($request, 'Another operation is already running on this instance.', 'addon_action_in_progress', JsonResponse::HTTP_CONFLICT);
+        }
         if (!is_array($result) || !is_string($result['job_id'] ?? null)) {
             return $this->responseEnvelopeFactory->error(
                 $request,

@@ -7,6 +7,8 @@ namespace App\Module\Gameserver\Application;
 use App\Module\Core\Domain\Entity\GamePlugin;
 use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Core\Domain\Enum\JobStatus;
+use App\Infrastructure\Config\JsonMap;
+use App\Infrastructure\Config\ScalarValue;
 use App\Repository\GamePluginRepository;
 use App\Repository\JobRepositoryInterface;
 
@@ -15,41 +17,47 @@ final class InstanceAddonResolver
     public function __construct(
         private readonly GamePluginRepository $gamePluginRepository,
         private readonly JobRepositoryInterface $jobRepository,
+        private readonly GithubReleaseAssetUrlResolver $releaseAssets,
     ) {
     }
 
     /**
      * @return array<int, array<string, mixed>>
      */
-    public function resolve(Instance $instance): array
+    public function resolve(Instance $instance, bool $checkUpdates = true): array
     {
         $plugins = $this->gamePluginRepository->findByTemplateGameKey($instance->getTemplate());
-        $installedVersions = $this->resolveInstalledVersions($instance);
-        $addonJobStates = $this->resolveAddonJobStates($instance);
+        if ($plugins === []) {
+            return [];
+        }
+        $savedInstallations = $instance->getAddonInstallations();
+        $reset = array_key_exists('reset', $savedInstallations);
+        $installedVersions = $reset ? [] : $this->resolveInstalledVersions($instance);
+        $legacyJobs = !$reset && array_any($plugins, static fn (GamePlugin $plugin): bool => !array_key_exists($plugin->getId() ?? 0, $savedInstallations))
+            ? $this->resolveAddonJobStates($instance) : [];
+        $compatibility = $this->resolveCompatibility($instance);
 
-        return array_map(function (GamePlugin $plugin) use ($instance, $installedVersions, $addonJobStates): array {
+        return array_map(function (GamePlugin $plugin) use ($installedVersions, $savedInstallations, $legacyJobs, $compatibility, $checkUpdates): array {
             $pluginName = strtolower(trim($plugin->getName()));
+            $pluginId = $plugin->getId() ?? 0;
             $installedVersion = $installedVersions[$pluginName] ?? null;
-            $installedVersion = is_string($installedVersion) && trim($installedVersion) !== '' ? trim($installedVersion) : null;
-
-            $compatibility = $this->resolveCompatibility($instance);
-            $jobStatus = $addonJobStates[($plugin->getId() ?? 0)] ?? null;
-
-            $installed = $installedVersion !== null;
-            if ($jobStatus === 'removed') {
-                $installed = false;
-                $installedVersion = null;
-            } elseif ($jobStatus === 'installed' && $installedVersion === null) {
-                $installed = true;
-                $installedVersion = $plugin->getVersion();
+            if (array_key_exists($pluginId, $savedInstallations)) {
+                $installedVersion = $savedInstallations[$pluginId];
+            } elseif (array_key_exists($pluginId, $legacyJobs)) {
+                $installedVersion = $legacyJobs[$pluginId];
             }
+            $installed = $installedVersion !== null;
+            $url = GithubReleaseAssetUrlResolver::sourceFor($plugin);
+            $remote = GithubReleaseAssetUrlResolver::requiresResolution($url);
+            $release = $checkUpdates && $remote && $compatibility['compatible'] ? $this->releaseAssets->resolve($url) : null;
+            $availableVersion = $remote ? ($release['version'] ?? null) : $plugin->getVersion();
 
             return [
                 'id' => $plugin->getId(),
                 'key' => $this->slugify($plugin->getName()),
                 'name' => $plugin->getName(),
                 'description' => $plugin->getDescription(),
-                'version' => $plugin->getVersion(),
+                'version' => $availableVersion ?? $plugin->getVersion(),
                 'category' => 'template',
                 'tags' => [],
                 'requires_restart' => true,
@@ -57,13 +65,25 @@ final class InstanceAddonResolver
                 'incompatible_reason' => $compatibility['incompatible_reason'],
                 'installed' => $installed,
                 'installed_version' => $installedVersion,
-                'update_available' => $installed && $installedVersion !== $plugin->getVersion(),
+                'update_available' => $installedVersion !== null && $availableVersion !== null && self::isNewerVersion($availableVersion, $installedVersion),
+                'update_check_available' => !$remote || $release !== null,
                 'source_template' => [
                     'id' => $plugin->getTemplate()->getId(),
                     'name' => $plugin->getTemplate()->getDisplayName(),
                 ],
             ];
         }, $plugins);
+    }
+
+    public static function isNewerVersion(string $available, string $installed): bool
+    {
+        $available = ltrim($available, 'vV');
+        $installed = ltrim($installed, 'vV');
+        if (preg_match('/^\d/', $available) === 1 && preg_match('/^\d/', $installed) === 1) {
+            return version_compare($available, $installed, '>');
+        }
+
+        return strcasecmp($available, 'latest') !== 0 && strcasecmp($available, $installed) !== 0;
     }
 
     public function findAddonForInstance(Instance $instance, int $addonId): ?GamePlugin
@@ -101,7 +121,7 @@ final class InstanceAddonResolver
             if ($name === '') {
                 continue;
             }
-            $installedVersions[$name] = trim($entry['version'] ?? '');
+            $installedVersions[$name] = trim($entry['version'] ?? '') ?: 'latest';
         }
 
         return $installedVersions;
@@ -136,7 +156,7 @@ final class InstanceAddonResolver
     }
 
     /**
-     * @return array<int, string>
+     * @return array<int, string|null>
      */
     private function resolveAddonJobStates(Instance $instance): array
     {
@@ -146,32 +166,11 @@ final class InstanceAddonResolver
         }
 
         $statesByPluginId = [];
-        $latestByPluginId = [];
-        $typeToState = [
-            'instance.addon.install' => 'installed',
-            'instance.addon.update' => 'installed',
-            'instance.addon.remove' => 'removed',
-        ];
-
-        foreach ($typeToState as $type => $state) {
-            foreach ($this->jobRepository->findLatestByType($type, 200) as $job) {
-                $payload = $job->getPayload();
-                if ((int) ($payload['instance_id'] ?? 0) !== $instanceId) {
-                    continue;
-                }
-
-                $pluginId = (int) ($payload['plugin_id'] ?? 0);
-                if ($pluginId <= 0 || $job->getStatus() !== JobStatus::Succeeded) {
-                    continue;
-                }
-
-                $currentLatest = $latestByPluginId[$pluginId] ?? null;
-                if ($currentLatest !== null && $currentLatest >= $job->getCreatedAt()) {
-                    continue;
-                }
-
-                $latestByPluginId[$pluginId] = $job->getCreatedAt();
-                $statesByPluginId[$pluginId] = $state;
+        foreach ($this->jobRepository->findLatestForInstance($instanceId, 200, ['instance.addon.install', 'instance.addon.update', 'instance.addon.remove'], [JobStatus::Succeeded]) as $job) {
+            $payload = JsonMap::strings($job->getPayload());
+            $pluginId = (int) ScalarValue::text($job->getPayload()['plugin_id'] ?? null);
+            if ($pluginId > 0 && !array_key_exists($pluginId, $statesByPluginId)) {
+                $statesByPluginId[$pluginId] = $job->getType() === 'instance.addon.remove' ? null : ($payload['plugin_version'] ?? 'latest');
             }
         }
 

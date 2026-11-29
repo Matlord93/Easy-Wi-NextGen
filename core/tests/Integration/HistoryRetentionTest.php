@@ -26,6 +26,7 @@ use App\Module\Core\Domain\Entity\JobResult;
 use App\Module\Core\Domain\Entity\MetricAggregate;
 use App\Module\Core\Domain\Entity\MetricSample;
 use App\Module\Core\Domain\Entity\Instance;
+use App\Module\Core\Domain\Entity\GamePlugin;
 use App\Module\Core\Domain\Entity\InstanceMetricSample;
 use App\Module\Core\Domain\Entity\Template;
 use App\Module\Core\Domain\Enum\InstanceStatus;
@@ -44,6 +45,10 @@ use App\Module\Nodes\Domain\Entity\ProxmoxCluster;
 use App\Module\Nodes\Domain\Entity\ProxmoxGuestAssignment;
 use App\Module\Nodes\Domain\Proxmox\ProxmoxConnection;
 use App\Repository\JobRepositoryInterface;
+use App\Repository\JobLogRepository;
+use App\Module\Gameserver\Application\InstanceAddonResolver;
+use App\Module\Gameserver\Application\Scheduler\GameserverAddonUpdateScheduleHandler;
+use App\Module\Gameserver\UI\Controller\Customer\CustomerInstanceAddonsApiController;
 use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\SchemaTool;
@@ -51,6 +56,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Log\NullLogger;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
+use Symfony\Component\HttpFoundation\Request;
 
 final class HistoryRetentionTest extends KernelTestCase
 {
@@ -161,6 +167,83 @@ final class HistoryRetentionTest extends KernelTestCase
         self::assertSame(1, (int) $this->db->fetchOne('SELECT COUNT(*) FROM job_logs'));
         self::assertSame(100, $running->getProgress());
         self::assertStringContainsString('Original detailed error', $this->db->fetchOne('SELECT output FROM job_results'));
+    }
+
+    public function testInstanceTaskLookupAndLogCursorRemainAvailableWithManyOtherJobs(): void
+    {
+        $this->settings->updateSettings([AppSettingsService::KEY_JOB_HISTORY_MODE => 'errors']);
+        $first = new Job('instance.addon.install', ['instance_id' => 42]);
+        $second = new Job('instance.restart', ['instance_id' => '42']);
+        (new \ReflectionProperty(Job::class, 'createdAt'))->setValue($first, $this->now->modify('-2 hours'));
+        (new \ReflectionProperty(Job::class, 'createdAt'))->setValue($second, $this->now->modify('-1 hour'));
+        $this->em->persist($first);
+        $this->em->persist($second);
+        for ($index = 0; $index < 110; ++$index) {
+            $this->em->persist(new Job('instance.restart', ['instance_id' => 420]));
+        }
+        $this->em->persist(new Job('instance.query.check', ['instance_id' => 42]));
+        $older = new JobLog($first, 'First line');
+        $newest = new JobLog($first, 'Last line');
+        $this->em->persist($older);
+        $this->em->persist($newest);
+        $this->em->flush();
+
+        $jobs = self::getContainer()->get(JobRepositoryInterface::class);
+        self::assertSame([$second, $first], $jobs->findLatestForInstance(42));
+        self::assertSame([$first], $jobs->findLatestForInstance(42, 10, ['instance.addon.install'], [JobStatus::Queued]));
+        self::assertSame([$second], $jobs->findLatestForInstance(42, 1));
+        $logs = self::getContainer()->get(JobLogRepository::class);
+        self::assertSame([$newest], $logs->findByJobAfterId($first, $older->getId()));
+        self::assertSame([$older, $newest], $logs->findLatestByJob($first));
+    }
+
+    public function testAddonUpdatesAreOptInAndKeepTheInstalledVersionUntilSuccess(): void
+    {
+        $agent = new Agent('addons-test', ['key_id' => 'fixture', 'nonce' => 'fixture', 'ciphertext' => 'fixture']);
+        $customer = new User('addons-test@example.test', UserType::Customer);
+        $customer->setPasswordHash('fixture-only');
+        $template = new Template('test-game', 'Test Game', null, null, null, [], '', [], [], [], [], '', '', [], []);
+        $instance = new Instance($customer, $template, $agent, 100, 1024, 1024, null, InstanceStatus::Stopped);
+        $plugin = new GamePlugin($template, 'Example plugin', '2.0.0', '', 'https://example.test/plugin-v2.zip');
+        foreach ([$agent, $customer, $template, $instance, $plugin] as $entity) {
+            $this->em->persist($entity);
+        }
+        $this->em->flush();
+        $pluginId = $plugin->getId();
+        self::assertIsInt($pluginId);
+        $instance->recordAddonInstallation($pluginId, '1.0.0');
+        $this->em->flush();
+
+        $resolver = self::getContainer()->get(InstanceAddonResolver::class);
+        $state = $resolver->resolve($instance)[0];
+        self::assertSame('1.0.0', $state['installed_version']);
+        self::assertSame('2.0.0', $state['version']);
+        self::assertTrue($state['update_available']);
+        $handler = self::getContainer()->get(GameserverAddonUpdateScheduleHandler::class);
+        self::assertSame('skipped', $handler->runNow('system', $handler->type(), $this->now)->status);
+        $controller = self::getContainer()->get(CustomerInstanceAddonsApiController::class);
+        $request = Request::create('/api/v1/customer/instances/'.$instance->getId().'/addons/update-policy', 'PUT', content: '{"auto_update":true}');
+        $request->attributes->set('current_user', new User('outsider@example.test', UserType::Customer));
+        self::assertSame(403, $controller->updatePolicy($request, $instance->getId())->getStatusCode());
+        self::assertFalse($instance->isAddonAutoUpdate());
+        $request->attributes->set('current_user', $customer);
+        self::assertSame(200, $controller->updatePolicy($request, $instance->getId())->getStatusCode());
+        self::assertTrue($instance->isAddonAutoUpdate());
+        $instance->setStatus(InstanceStatus::Running);
+        $this->em->flush();
+        self::assertSame('skipped', $handler->runNow('system', $handler->type(), $this->now)->status);
+        $instance->setStatus(InstanceStatus::Stopped);
+        $this->em->flush();
+
+        $result = $handler->runNow('system', $handler->type(), $this->now);
+        self::assertSame('success', $result->status);
+        self::assertCount(1, $result->createdJobIds);
+        $job = self::getContainer()->get(JobRepositoryInterface::class)->find($result->createdJobIds[0]);
+        self::assertInstanceOf(Job::class, $job);
+        self::assertSame('instance.addon.update', $job->getType());
+        self::assertSame('2.0.0', $job->getPayload()['plugin_version']);
+        self::assertSame('skipped', $handler->runNow('system', $handler->type(), $this->now)->status);
+        self::assertSame('1.0.0', $resolver->resolve($instance)[0]['installed_version']);
     }
 
     public function testJobCleanupRemovesExpiredVmPasswordHandoffsForBothProviders(): void

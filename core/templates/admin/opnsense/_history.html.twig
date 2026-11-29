@@ -1,0 +1,51 @@
+<section class="cust-panel" aria-labelledby="opnsense-history-heading">
+    <div class="cust-panel__head opnsense-panel__head">
+        <h2 class="cust-panel__title" id="opnsense-history-heading">Verlauf</h2>
+        <span class="opnsense-form__hint">Letzte 120 Einträge</span>
+    </div>
+    {% set eventLabels = {
+        'rule_added': 'Regel gespeichert',
+        'rule_removed': 'Regel aus Konfiguration entfernt',
+        'sync_failed': 'Synchronisierung fehlgeschlagen',
+        'sync_succeeded': 'Synchronisierung abgeschlossen',
+        'applied': 'Firewall-Regeln angewendet',
+        'connection_test': 'API-Test erfolgreich',
+        'connection_failed': 'API-Test fehlgeschlagen',
+        'settings_saved': 'Einstellungen gespeichert',
+        'module_enabled': 'Modul aktiviert',
+        'module_disabled': 'Modul deaktiviert'
+    } %}
+    {% set sourceLabels = {
+        'scheduler': 'Systemzeitplan',
+        'provisioning': 'Gameserver-Bereitstellung',
+        'manual': 'Manuell',
+        'settings': 'Administration'
+    } %}
+    <ol class="opnsense-history">
+        {% for entry in history|default([]) %}
+            <li class="opnsense-history__item">
+                <div class="opnsense-history__line">
+                    <strong>{{ eventLabels[entry.event]|default(entry.event) }}</strong>
+                    <time datetime="{{ entry.at }}">{{ entry.at|date('d.m.Y, H:i:s', 'Europe/Berlin') }}</time>
+                </div>
+                <p>{{ entry.message }}</p>
+                {% if entry.rule|default(null) %}
+                    <p class="opnsense-history__rule">
+                        {% if entry.event == 'rule_removed' %}
+                            <span>Gameserver #{{ entry.rule.instance }}</span>
+                        {% else %}
+                            <a href="{{ path('admin_instances_edit', {id: entry.rule.instance}) }}">Gameserver #{{ entry.rule.instance }}</a>
+                        {% endif %}
+                        <code>{{ entry.rule.target }}:{{ entry.rule.port }} / {{ entry.rule.protocol|upper }}</code>
+                    </p>
+                {% endif %}
+                <div class="opnsense-history__line opnsense-history__meta">
+                    <span>{{ sourceLabels[entry.source]|default(entry.source) }}</span>
+                    {% if entry.repeat|default(1) > 1 %}<span>{{ entry.repeat }}× aufgetreten</span>{% endif %}
+                </div>
+            </li>
+        {% else %}
+            <li class="opnsense-empty">Sobald ein API-Test oder eine Synchronisierung ausgeführt wurde, erscheint das Ergebnis hier.</li>
+        {% endfor %}
+    </ol>
+</section>

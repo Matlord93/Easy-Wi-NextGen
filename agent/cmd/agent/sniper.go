@@ -988,6 +988,12 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 	}
 
 	isCS2 := isCS2Template(job.Payload, templateValues)
+	if isCS2 && action == "update" {
+		if err := reapplyCS2MetamodSearchPath(instanceDir); err != nil {
+			markSharedFailure(err)
+			return failureResult(job.ID, fmt.Errorf("restore MetaMod in gameinfo.gi after CS2 update: %w", err))
+		}
+	}
 	startScriptName := resolveStartScriptName(job.Payload, templateValues, isCS2)
 	generatedStartScriptPath := ""
 	if strings.EqualFold(startScriptName, "start.sh") {

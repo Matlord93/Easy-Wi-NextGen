@@ -6,6 +6,11 @@ namespace App\Module\Core\Application;
 
 final class GamePluginSeedCatalog
 {
+    public const COUNTERSTRIKESHARP_LATEST_URL = 'github://roflmuffin/CounterStrikeSharp/releases/latest?asset=counterstrikesharp-with-runtime-linux-*.zip';
+    public const COUNTERSTRIKESHARP_LEGACY_URL = 'https://github.com/roflmuffin/CounterStrikeSharp/releases/latest/download/counterstrikesharp-with-runtime-linux.zip';
+    public const CS2_METAMOD_LATEST_URL = 'github://alliedmodders/metamod-source/releases/latest?asset=mmsource-2.0.*-linux.tar.gz&tag_prefix=2.0.';
+    public const METAMOD_LEGACY_URL = 'github://alliedmodders/metamod-source/releases/latest?asset=mmsource-*-linux.tar.gz';
+
     /**
      * @return array<int, array<string, mixed>>
      */
@@ -28,7 +33,7 @@ final class GamePluginSeedCatalog
                 'MetaMod:Source',
                 '2.0.0-dev',
                 '',
-                'github://alliedmodders/metamod-source/releases/latest?asset=mmsource-*-linux.tar.gz',
+                self::CS2_METAMOD_LATEST_URL,
                 'Core plugin loader for CS2 (Source 2).',
                 'extract',
                 'game/csgo',
@@ -38,7 +43,7 @@ final class GamePluginSeedCatalog
                 'CounterStrikeSharp',
                 'latest',
                 '',
-                'https://github.com/roflmuffin/CounterStrikeSharp/releases/latest/download/counterstrikesharp-with-runtime-linux.zip',
+                self::COUNTERSTRIKESHARP_LATEST_URL,
                 'Managed .NET plugin framework for CS2.',
                 'extract',
                 'game/csgo',
@@ -51,7 +56,7 @@ final class GamePluginSeedCatalog
      */
     private function source1Plugins(): array
     {
-        $mmsUrl = 'github://alliedmodders/metamod-source/releases/latest?asset=mmsource-*-linux.tar.gz';
+        $mmsUrl = self::METAMOD_LEGACY_URL;
         $smUrl  = 'github://alliedmodders/sourcemod/releases/latest?asset=sourcemod-*-linux.tar.gz';
         $mmsVer = '2.0.0-dev';
         $smVer  = '1.13.0-dev';

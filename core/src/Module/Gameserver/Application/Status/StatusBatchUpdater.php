@@ -45,7 +45,15 @@ final class StatusBatchUpdater
             }
 
             $instance = $indexed[$instanceId];
+            $observedAt = $this->parseDateTime($item['observed_at'] ?? null) ?? new \DateTimeImmutable();
+            if ($instance->getQueryCheckedAt() > $observedAt) {
+                continue;
+            }
+
             $cache = $instance->getQueryStatusCache();
+            if ($this->parseDateTime($cache['invalidated_at'] ?? null) > $observedAt) {
+                continue;
+            }
             $cache['reachable'] = (bool) ($item['reachable'] ?? false);
             $cache['status'] = is_string($item['status'] ?? null) ? strtolower((string) $item['status']) : 'offline';
             $cache['players'] = is_numeric($item['players_online'] ?? null) ? (int) $item['players_online'] : null;
@@ -54,8 +62,12 @@ final class StatusBatchUpdater
             $cache['latency_ms'] = is_numeric($item['latency_ms'] ?? null) ? (int) $item['latency_ms'] : null;
             $cache['error'] = is_string($item['error'] ?? null) ? (string) $item['error'] : null;
             $cache['raw'] = \App\Infrastructure\Config\JsonArray::fromValue($item['raw'] ?? null);
+            $cache['message'] = $cache['error'];
+            unset($cache['result']);
+            if ($cache['reachable'] && in_array($cache['runtime_status'] ?? null, ['offline', 'crashed', 'starting'], true)) {
+                unset($cache['runtime_status'], $cache['runtime_checked_at']);
+            }
 
-            $observedAt = $this->parseDateTime($item['observed_at'] ?? null) ?? new \DateTimeImmutable();
             $cache['observed_at'] = $observedAt->format(DATE_ATOM);
 
             $instance->setQueryStatusCache($cache);

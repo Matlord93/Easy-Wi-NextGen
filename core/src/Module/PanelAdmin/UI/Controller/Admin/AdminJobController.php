@@ -15,6 +15,7 @@ use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Entity\Job;
 use App\Module\Core\Domain\Enum\JobStatus;
 use App\Repository\JobRepositoryInterface;
+use App\Repository\JobLogRepository;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -33,6 +34,7 @@ final class AdminJobController
         private readonly AuditLoggerInterface $auditLogger,
         private readonly JobPayloadMasker $jobPayloadMasker,
         private readonly TranslatorInterface $translator,
+        private readonly JobLogRepository $jobLogRepository,
     ) {
     }
 
@@ -247,9 +249,16 @@ final class AdminJobController
     /** @return list<string> */
     private function extractLogLines(\App\Module\Core\Domain\Entity\Job $job): array
     {
+        $progress = [];
+        $savedMessages = [];
+        foreach ($this->jobLogRepository->findLatestByJob($job) as $log) {
+            $message = $this->jobPayloadMasker->maskText($log->getMessage());
+            $savedMessages[trim($message)] = true;
+            $progress[] = sprintf('[%s] %s', $log->getCreatedAt()->format('H:i:s'), $message);
+        }
         $result = $job->getResult();
         if ($result === null) {
-            return [];
+            return $progress;
         }
 
         $output = JsonArray::orEmpty($this->jobPayloadMasker->maskValue($result->getOutput()));
@@ -275,9 +284,9 @@ final class AdminJobController
             $lines = $this->splitLogLines($encoded === false ? '' : $encoded);
         }
 
-        $lines = array_values(array_filter(array_map('trim', $lines), static fn ($line) => $line !== ''));
+        $lines = array_values(array_filter(array_map('trim', $lines), static fn (string $line): bool => $line !== '' && !isset($savedMessages[$line])));
 
-        return array_slice($lines, -200);
+        return array_slice([...$progress, ...$lines], -200);
     }
 
     /** @return list<string> */

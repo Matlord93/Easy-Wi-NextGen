@@ -107,7 +107,7 @@ final class CustomerInstanceConfigApiController
 
         return $this->envelopeOk($request, [
             'targets' => $targets,
-            'addons' => $this->instanceAddonResolver->resolve($instance),
+            'addons' => $this->instanceAddonResolver->resolve($instance, checkUpdates: false),
         ]);
     }
 

@@ -1,0 +1,71 @@
+<section class="cust-panel" aria-labelledby="opnsense-settings-heading">
+    <div class="cust-panel__head opnsense-panel__head">
+        <h2 class="cust-panel__title" id="opnsense-settings-heading">Konfiguration</h2>
+    </div>
+    <form method="post" action="{{ path('admin_opnsense_settings') }}" class="pm-form opnsense-form">
+        <input type="hidden" name="_token" value="{{ csrf_token('opnsense_settings') }}">
+
+        <fieldset class="opnsense-fields">
+            <legend>API-Zugang</legend>
+            <p class="opnsense-form__hint">OPNsense ab 26.1 mit der API-Berechtigung „Firewall: NAT: Destination NAT“.</p>
+            <label>API-Basisadresse
+                <input class="form-input" type="url" name="url" value="{{ values.url|default('') }}" placeholder="https://firewall.example.net:8443" required aria-describedby="opnsense-url-hint">
+            </label>
+            <p class="opnsense-form__hint" id="opnsense-url-hint">Für HTTP gib die direkte interne oder VPN-IP mit Port an. Der VPN muss den gesamten Weg vom Panel zur Firewall schützen. Kopierte Adressen aus der OPNsense-Oberfläche werden auf die Basisadresse gekürzt.</p>
+            <div class="opnsense-fields__grid">
+                <label>API-Schlüssel
+                    <input class="form-input" name="key" value="{{ values.key|default('') }}" autocomplete="off" required>
+                </label>
+                <label>API-Secret
+                    <input class="form-input" type="password" name="secret" autocomplete="new-password" {% if configured %}placeholder="Gespeichertes Secret beibehalten"{% else %}required{% endif %}>
+                </label>
+            </div>
+        </fieldset>
+
+        <fieldset class="opnsense-fields">
+            <legend>Öffentliche Spielports</legend>
+            <div class="opnsense-fields__grid">
+                <label>Öffentliche IPv4 für Spieler
+                    <input class="form-input" name="public_ip" value="{{ values.public_ip|default('') }}" placeholder="203.0.113.10" required>
+                </label>
+                <label>WAN-Interface
+                    <input class="form-input" name="interface" value="{{ values.interface|default('wan') }}" required>
+                </label>
+            </div>
+            <label>Abweichende Ziel-IPv4 am WAN <span class="opnsense-form__hint">(optional)</span>
+                <input class="form-input" name="destination" value="{{ values.destination is defined and values.destination != values.public_ip|default('') ? values.destination : '' }}" placeholder="Bei vorgelagertem NAT">
+            </label>
+            <div class="opnsense-fields__grid" aria-describedby="opnsense-port-hint">
+                <label>Erster reservierter Port
+                    <input class="form-input" type="number" min="1" max="65535" name="start" value="{{ values.start|default('') }}" required>
+                </label>
+                <label>Letzter reservierter Port
+                    <input class="form-input" type="number" min="1" max="65535" name="end" value="{{ values.end|default('') }}" required>
+                </label>
+            </div>
+            <p class="opnsense-form__hint" id="opnsense-port-hint">Reserviere denselben Bereich in den Gameserver-Portpools. Berücksichtige bestehende WAN-Regeln mit Aliasen und Netzbereichen.</p>
+            <label>Öffentliche Port-Rollen laut Vorlage
+                <input class="form-input" name="roles" value="{{ values.roles is defined ? (values.roles is iterable ? values.roles|join(', ') : values.roles) : 'game, game_tcp' }}" required>
+            </label>
+            <p class="opnsense-form__hint">Trage nur Rollen ein, die Spieler benötigen. Port und Protokoll kommen aus der Gameserver-Zuweisung.</p>
+        </fieldset>
+
+        <fieldset class="opnsense-fields">
+            <legend>Interne Node-Adressen über VPN</legend>
+            <p class="opnsense-form__hint">Spielverkehr muss über den Tunnel hin- und zurücklaufen. Lass Nodes ohne öffentliche Freigaben leer.</p>
+            <div class="opnsense-fields__grid">
+                {% for agent in agents %}
+                    <label>{{ agent.name ?? agent.id }}
+                        <input class="form-input" name="nodes[{{ agent.id }}]" value="{{ values.nodes[agent.id]|default('') }}" placeholder="Intern belassen">
+                    </label>
+                {% else %}
+                    <p class="opnsense-form__hint">Es sind noch keine Nodes registriert.</p>
+                {% endfor %}
+            </div>
+        </fieldset>
+
+        <div class="opnsense-form__actions">
+            <button type="submit" class="ui-button ui-button--primary">Einstellungen speichern</button>
+        </div>
+    </form>
+</section>

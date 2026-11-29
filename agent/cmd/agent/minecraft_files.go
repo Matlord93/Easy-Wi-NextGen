@@ -33,6 +33,14 @@ func publishInstanceFile(dir, name string, reader io.Reader, mode os.FileMode) e
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	owner, err := root.Stat(".")
+	if err != nil {
+		return err
+	}
+	return publishInstanceRootFile(root, name, reader, mode, owner)
+}
+
+func publishInstanceRootFile(root *os.Root, name string, reader io.Reader, mode os.FileMode, owner os.FileInfo) error {
 	parent := filepath.Dir(name)
 	if err := root.MkdirAll(parent, 0755); err != nil {
 		return err
@@ -55,12 +63,7 @@ func publishInstanceFile(dir, name string, reader io.Reader, mode os.FileMode) e
 		_ = f.Close()
 		return err
 	}
-	info, err := root.Stat(".")
-	if err != nil {
-		_ = f.Close()
-		return err
-	}
-	uid, gid := fileOwnerIDs(info)
+	uid, gid := fileOwnerIDs(owner)
 	if uid >= 0 {
 		if err := f.Chown(uid, gid); err != nil {
 			_ = f.Close()

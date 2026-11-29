@@ -1,97 +1,135 @@
 {% extends 'customer/base.html.twig' %}
 
 {% set activeNav = 'gameservers' %}
-{% block title %}{{ t('customer_instances_title', page_locale()) }} · Easy-Wi NextGen{% endblock %}
+{% set locale = page_locale() %}
+
+{% block head %}
+    <link rel="stylesheet" href="{{ asset('css/gameserver-list.css') }}">
+    <link rel="stylesheet" href="{{ asset('css/gameserver-list-card.css') }}">
+{% endblock %}
 
 {% block content %}
-<div class="cust-page">
-
-    {# ── Hero ── #}
-    <div class="cust-hero">
-        <div class="cust-hero__inner">
-            <div>
-                <div class="cust-hero__label">{{ t('customer_instances_infrastructure', page_locale()) }}</div>
-                <h1 class="cust-hero__title">{{ t('customer_instances_title', page_locale()) }}</h1>
-                <p class="cust-hero__desc">{{ t('customer_instances_intro', page_locale()) }}</p>
-            </div>
-            <div class="cust-hero__actions">
-                <button id="gs-instances-refresh" type="button" class="ui-button ui-button--ghost">
-                    <svg viewBox="0 0 16 16" fill="currentColor" width="14" height="14"><path d="M11.534 7h3.932a.25.25 0 0 1 .192.41l-1.966 2.36a.25.25 0 0 1-.384 0l-1.966-2.36a.25.25 0 0 1 .192-.41zm-11 2h3.932a.25.25 0 0 0 .192-.41L2.692 6.23a.25.25 0 0 0-.384 0L.342 8.59A.25.25 0 0 0 .534 9z"/><path fill-rule="evenodd" d="M8 3c-1.552 0-2.94.707-3.857 1.818a.5.5 0 1 1-.771-.636A6.002 6.002 0 0 1 13.917 7H12.9A5.002 5.002 0 0 0 8 3zM3.1 9a5.002 5.002 0 0 0 8.757 2.182.5.5 0 1 1 .771.636A6.002 6.002 0 0 1 2.083 9H3.1z"/></svg>
-                    {{ t('customer_instances_refresh_now', page_locale()) }}
-                </button>
-                <button id="gs-instances-restart-selected" type="button" class="ui-button ui-button--ghost" {{ instances is empty ? 'disabled' : '' }}>
-                    {{ t('customer_instances_restart_selected', page_locale()) }}
-                </button>
-                <button id="gs-instances-restart-all" type="button" class="ui-button ui-button--danger" {{ instances is empty ? 'disabled' : '' }}>
-                    {{ t('customer_instances_restart_all', page_locale()) }}
-                </button>
-            </div>
+{% set onlineCount = instances|filter(instance => (instance.display_status ?? instance.status) in ['running', 'online'])|length %}
+{% set offlineCount = instances|filter(instance => (instance.display_status ?? instance.status) in ['stopped', 'offline'])|length %}
+{% set queryLabels = {} %}
+{% for status in ['online', 'offline', 'lan', 'crashed', 'unknown'] %}
+    {% set queryLabels = queryLabels|merge({(status): t('customer_instance_query_status_' ~ status, locale)}) %}
+{% endfor %}
+{% set queryLabels = queryLabels|merge({'unsupported': t('customer_instance_query_unsupported', locale)}) %}
+<div class="cust-page gs-list-page">
+    <header class="gs-list-header">
+        <div>
+            <h1 class="gs-list-header__title">{{ t('customer_instances_listing_title', locale) }}</h1>
+            <p class="gs-list-header__description">{{ t('customer_instances_listing_description', locale) }}</p>
         </div>
+        <button id="gs-instances-refresh" type="button" class="ui-button ui-button--ghost" {% if instances is empty %}disabled{% endif %}>
+            <svg viewBox="0 0 16 16" fill="currentColor" width="16" height="16" aria-hidden="true"><path d="M11.534 7h3.932a.25.25 0 0 1 .192.41l-1.966 2.36a.25.25 0 0 1-.384 0l-1.966-2.36a.25.25 0 0 1 .192-.41zm-11 2h3.932a.25.25 0 0 0 .192-.41L2.692 6.23a.25.25 0 0 0-.384 0L.342 8.59A.25.25 0 0 0 .534 9z"/><path fill-rule="evenodd" d="M8 3c-1.552 0-2.94.707-3.857 1.818a.5.5 0 1 1-.771-.636A6.002 6.002 0 0 1 13.917 7H12.9A5.002 5.002 0 0 0 8 3zM3.1 9a5.002 5.002 0 0 0 8.757 2.182.5.5 0 1 1 .771.636A6.002 6.002 0 0 1 2.083 9H3.1z"/></svg>
+            {{ t('customer_instances_refresh_now', locale) }}
+        </button>
+    </header>
 
-        {# KPI stats #}
-        {% set onlineCount = instances|filter(i => (i.display_status ?? i.status) in ['running', 'online'])|length %}
-        {% set offlineCount = instances|filter(i => (i.display_status ?? i.status) in ['stopped', 'offline'])|length %}
-        <div class="cust-hero__stats" style="grid-template-columns:repeat(3,1fr);">
-            <div class="cust-hero__stat">
-                <div class="cust-hero__stat-label">{{ t('customer_instances_kpi_total', page_locale()) }}</div>
-                <div class="cust-hero__stat-value">{{ instances|length }}</div>
-                <div class="cust-hero__stat-sub">{{ t('customer_instances_kpi_total_sub', page_locale()) }}</div>
+    <dl class="gs-list-stats">
+        {% for stat in [
+            {key: 'total', label: 'customer_instances_listing_total', count: instances|length},
+            {key: 'online', label: 'customer_instance_status_running', count: onlineCount},
+            {key: 'offline', label: 'customer_instance_status_stopped', count: offlineCount},
+            {key: 'attention', label: 'customer_instances_listing_other', count: instances|length - onlineCount - offlineCount},
+        ] %}
+            <div class="gs-list-stat gs-list-stat--{{ stat.key }}">
+                <span class="gs-list-stat__icon" aria-hidden="true">
+                    {% if stat.key == 'total' %}
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6m-6 10h6"/></svg>
+                    {% elseif stat.key == 'online' %}
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="m10 8.5 5.5 3.5-5.5 3.5z"/></svg>
+                    {% elseif stat.key == 'offline' %}
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><rect x="9" y="9" width="6" height="6" rx=".8"/></svg>
+                    {% else %}
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 8v4m0 4h.01"/></svg>
+                    {% endif %}
+                </span>
+                <div>
+                    <dt>{{ t(stat.label, locale) }}</dt>
+                    <dd id="gs-instances-status-count-{{ stat.key }}">{{ stat.count }}</dd>
+                </div>
             </div>
-            <div class="cust-hero__stat">
-                <div class="cust-hero__stat-label">{{ t('customer_instances_kpi_online', page_locale()) }}</div>
-                <div class="cust-hero__stat-value" style="color:#4ade80;">{{ onlineCount }}</div>
-                <div class="cust-hero__stat-sub">{{ t('customer_instances_kpi_online_sub', page_locale()) }}</div>
-            </div>
-            <div class="cust-hero__stat">
-                <div class="cust-hero__stat-label">{{ t('customer_instances_kpi_offline', page_locale()) }}</div>
-                <div class="cust-hero__stat-value" style="color:#f87171;">{{ offlineCount }}</div>
-                <div class="cust-hero__stat-sub">{{ t('customer_instances_kpi_offline_sub', page_locale()) }}</div>
-            </div>
-        </div>
-    </div>
+        {% endfor %}
+    </dl>
 
-    {# ── Error banner ── #}
     <div id="gs-instances-restart-status" class="cust-alert" role="status" hidden></div>
     <div id="gs-instances-list-error" class="cust-alert cust-alert--error hidden" role="alert"></div>
 
-    {# ── Server list ── #}
-    <div class="cust-panel">
-        <div class="cust-panel__head">
-            <div>
-                <h3 class="cust-panel__title">{{ t('customer_instances_panel_title', page_locale()) }}</h3>
-                <p class="cust-panel__sub">{{ t('customer_instances_panel_sub', page_locale()) }}</p>
+    <section class="gs-list-section" aria-labelledby="gs-instances-heading">
+        <header class="gs-list-section__header">
+            <h2 id="gs-instances-heading">{{ t('customer_instances_panel_title', locale) }}</h2>
+            {% if instances is not empty %}
+                <div class="gs-list-bulk">
+                    <button id="gs-instances-restart-selected" type="button" class="ui-button ui-button--ghost">
+                        {{ t('customer_instances_restart_selected', locale) }}
+                    </button>
+                    <button id="gs-instances-restart-all" type="button" class="ui-button ui-button--danger">
+                        {{ t('customer_instances_restart_all', locale) }}
+                    </button>
+                </div>
+            {% endif %}
+        </header>
+        {% if instances is not empty %}
+            <div id="gs-instances-filters" class="gs-list-filters" hidden>
+                <label class="gs-list-field gs-list-field--search">
+                    <span>{{ t('customer_instances_listing_search', locale) }}</span>
+                    <span class="gs-list-search">
+                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
+                        <input id="gs-instances-search" type="search" autocomplete="off" placeholder="{{ t('customer_instances_listing_search_placeholder', locale) }}">
+                    </span>
+                </label>
+                <label class="gs-list-field">
+                    <span>{{ t('customer_instances_listing_filter', locale) }}</span>
+                    <select id="gs-instances-status-filter">
+                        <option value="all">{{ t('customer_instances_listing_all_statuses', locale) }}</option>
+                        <option value="online">{{ t('customer_instance_status_running', locale) }}</option>
+                        <option value="offline">{{ t('customer_instance_status_stopped', locale) }}</option>
+                        <option value="attention">{{ t('customer_instances_listing_other', locale) }}</option>
+                    </select>
+                </label>
+                <p id="gs-instances-visible-count" class="gs-list-visible" role="status"></p>
             </div>
+        {% endif %}
+        <div
+            id="gameserver-instances-list"
+            class="gs-list-grid"
+            data-poll-base-ms="12000"
+            data-query-status-labels="{{ queryLabels|json_encode|e('html_attr') }}"
+            data-label-filter-count="{{ t('customer_instances_listing_visible_count', locale) }}"
+            data-label-process-running="{{ t('customer_instance_status_running', locale) }}"
+            data-label-process-stopped="{{ t('customer_instance_status_stopped', locale) }}"
+            data-label-process-crashed="{{ t('customer_instance_query_status_crashed', locale) }}"
+            data-label-query-unsupported="{{ t('customer_instance_query_unsupported', locale) }}"
+            data-label-query-unknown="{{ t('customer_instance_query_status_unknown', locale) }}"
+            data-label-query-player-unknown="{{ t('customer_instance_players_unknown', locale) }}"
+            data-label-power-working="{{ t('customer_instances_power_working', locale) }}"
+            data-label-power-queued="{{ t('customer_instances_power_queued', locale) }}"
+            data-label-restart-none-selected="{{ t('customer_instances_restart_none_selected', locale) }}"
+            data-label-restart-none-available="{{ t('customer_instances_restart_none_available', locale) }}"
+            data-label-restart-bulk-queued="{{ t('customer_instances_restart_bulk_queued', locale) }}"
+            data-label-restart-bulk-finished="{{ t('customer_instances_restart_bulk_finished', locale) }}"
+            data-label-restart-bulk-failed="{{ t('customer_instances_restart_bulk_failed', locale) }}"
+        >
+            {% for instance in instances %}
+                <div id="instance-card-{{ instance.id }}" class="gs-list-grid__item" data-server-item>
+                    {% include 'customer/instances/_summary_card.html.twig' with { instance: instance } %}
+                </div>
+            {% else %}
+                <p class="gs-list-empty">{{ t('customer_instances_empty', locale) }}</p>
+            {% endfor %}
         </div>
-        <div class="cust-panel__body">
-            <div
-                id="gameserver-instances-list"
-                data-poll-base-ms="12000"
-                data-label-query-unsupported="{{ t('customer_instance_query_unsupported', page_locale()) }}"
-                data-label-query-unknown="{{ t('customer_instance_query_status_unknown', page_locale()) }}"
-                data-label-query-player-unknown="{{ t('customer_instance_players_unknown', page_locale()) }}"
-                data-label-power-working="{{ t('customer_instances_power_working', page_locale()) }}"
-                data-label-power-queued="{{ t('customer_instances_power_queued', page_locale()) }}"
-                data-label-restart-none-selected="{{ t('customer_instances_restart_none_selected', page_locale()) }}"
-                data-label-restart-none-available="{{ t('customer_instances_restart_none_available', page_locale()) }}"
-                data-label-restart-bulk-queued="{{ t('customer_instances_restart_bulk_queued', page_locale()) }}"
-                data-label-restart-bulk-finished="{{ t('customer_instances_restart_bulk_finished', page_locale()) }}"
-                data-label-restart-bulk-failed="{{ t('customer_instances_restart_bulk_failed', page_locale()) }}"
-                class="cust-server-grid"
-            >
-                {% for instance in instances %}
-                    <div id="instance-card-{{ instance.id }}">
-                        {% include 'customer/instances/_summary_card.html.twig' with { instance: instance } %}
-                    </div>
-                {% else %}
-                    <div class="cust-empty" style="grid-column:1/-1;">
-                        <svg viewBox="0 0 16 16" fill="currentColor"><path d="M11.5 6.027a.5.5 0 1 1-1 0 .5.5 0 0 1 1 0zm-1.5 1.5a.5.5 0 1 0 0-1 .5.5 0 0 0 0 1zm2.5-.5a.5.5 0 1 1-1 0 .5.5 0 0 1 1 0zm-1.5 1.5a.5.5 0 1 0 0-1 .5.5 0 0 0 0 1zm-6.5-3h1v1h1v1h-1v1h-1v-1h-1v-1h1v-1z"/></svg>
-                        {{ t('customer_instances_empty', page_locale()) }}
-                    </div>
-                {% endfor %}
+        {% if instances is not empty %}
+            <div id="gs-instances-no-matches" class="gs-list-empty" hidden>
+                <p>{{ t('customer_instances_listing_no_matches', locale) }}</p>
+                <button id="gs-instances-clear-filters" class="ui-button ui-button--ghost" type="button">
+                    {{ t('customer_instances_listing_clear_filters', locale) }}
+                </button>
             </div>
-        </div>
-    </div>
-
+        {% endif %}
+    </section>
 </div>
 <script src="{{ asset('js/gameserver/shared/domMount.js') }}"></script>
 <script src="{{ asset('js/gameserver/shared/errors.js') }}"></script>

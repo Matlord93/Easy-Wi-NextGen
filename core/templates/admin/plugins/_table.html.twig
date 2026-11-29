@@ -21,7 +21,12 @@
                         <span class="ui-badge ui-badge--neutral">{{ plugin.template.game_key|upper }}</span>
                         <div style="margin-top:4px;font-size:11px;color:var(--text-muted);">{{ t('admin_plugins_game_key_hint', page_locale()) }}</div>
                     </td>
-                    <td>{{ plugin.version }}</td>
+                    <td>
+                        {{ plugin.upstream_version ?? plugin.version }}
+                        {% if plugin.tracks_release and plugin.upstream_version is null %}
+                            <span class="ng-text-muted">{{ t('customer_instance_addons_check_unavailable', page_locale()) }}</span>
+                        {% endif %}
+                    </td>
                     <td style="font-family:monospace;font-size:12px;">{{ plugin.checksum }}</td>
                     <td>{{ plugin.updated_at ? plugin.updated_at|date('Y-m-d H:i') : '—' }}</td>
                     <td style="text-align:right;white-space:nowrap;">

@@ -22,6 +22,7 @@ use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Core\Domain\Enum\InstanceUpdatePolicy;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Gameserver\Application\GameServerInstallPathManager;
+use App\Module\Gameserver\Application\OpnsenseEndpoints;
 use App\Module\Ports\Application\PortLeaseManagerInterface;
 use App\Module\Ports\Domain\Entity\PortAllocation;
 use App\Module\Ports\Domain\Entity\PortBlock;
@@ -56,6 +57,7 @@ final class InstanceApiController
         private readonly EntityManagerInterface $entityManager,
         private readonly GameServerInstallPathManager $installPathManager,
         private readonly TranslatorInterface $translator,
+        private readonly OpnsenseEndpoints $opnsenseEndpoints,
         private readonly ?\App\Module\Gameserver\Application\MinecraftCatalogService $minecraftCatalog = null,
         private readonly ?\App\Module\Gameserver\Application\MinecraftPortReservations $minecraftReservations = null,
     ) {
@@ -576,8 +578,9 @@ final class InstanceApiController
         foreach ($instances as $instance) {
             $node = $instance->getNode();
             $template = $instance->getTemplate();
-            $host = $node->getLastHeartbeatIp();
-            $port = $instance->getAssignedPort();
+            $public = $this->opnsenseEndpoints->customerEndpoint($instance);
+            $host = $public === null ? $node->getLastHeartbeatIp() : $public['host'];
+            $port = $public === null ? $instance->getAssignedPort() : $public['port'];
             $gameAddress = ($host !== null && $port !== null && $port > 0) ? sprintf('%s:%d', $host, $port) : null;
             $payload[] = [
                 'id' => $instance->getId(),

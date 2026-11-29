@@ -1,0 +1,174 @@
+{% extends 'admin/base.html.twig' %}
+
+{% set pageTitle = 'OPNsense' %}
+{% set configured = config.url is defined %}
+{% set confirmed = configured and state.revision|default(null) == config.revision|default(null) and not state.dirty|default(false) %}
+{% set rules = rules|default(state.rules|default([])) %}
+{% set conflicts = state.conflicts|default([]) %}
+{% set health = health|default(null) %}
+{% set sync = sync|default(null) %}
+
+{% block title %}{{ pageTitle }}{% endblock %}
+
+{% block head %}
+    {{ parent() }}
+    {% include 'admin/opnsense/_styles.html.twig' only %}
+{% endblock %}
+
+{% block content %}
+<div class="opnsense-page">
+    <header class="pm-page-head opnsense-page__header">
+        <div>
+            <h1>{{ activation ? 'OPNsense-Modul' : 'OPNsense Gameserver-NAT' }}</h1>
+            {% if not activation %}
+                <p>Öffentliche Spielports über die Firewall im Rechenzentrum verwalten.</p>
+            {% endif %}
+        </div>
+        {% if not activation %}
+            <form method="post" action="{{ path('admin_opnsense_test') }}">
+                <input type="hidden" name="_token" value="{{ csrf_token('opnsense_test') }}">
+                <button type="submit" class="ui-button ui-button--primary" {{ configured ? '' : 'disabled' }}>API-Verbindung testen</button>
+            </form>
+        {% endif %}
+    </header>
+
+    {% if error %}
+        <div class="ui-alert ui-alert--danger" role="alert">{{ error }}</div>
+    {% endif %}
+    {% if notice|default(null) %}
+        <div class="ui-alert ui-alert--info" role="status">{{ notice }}</div>
+    {% endif %}
+
+    {% if activation %}
+        <section class="cust-panel opnsense-activation" aria-labelledby="opnsense-activation-heading">
+            <div class="cust-panel__head opnsense-panel__head">
+                <h2 class="cust-panel__title" id="opnsense-activation-heading">Modulstatus</h2>
+                <span class="ui-badge ui-badge--{{ enabled ? 'success' : 'neutral' }}">{{ enabled ? 'Aktiv' : 'Deaktiviert' }}</span>
+            </div>
+            <div class="cust-panel__body opnsense-stack">
+                {% if enabled %}
+                    <p>Beim Deaktivieren entfernt der Systemzeitplan die vom Panel verwalteten Freigaben. Die Änderung wird nach erfolgreicher Synchronisierung wirksam.</p>
+                {% elseif state.dirty|default(false) or rules is not empty %}
+                    <p role="status">Die Entfernung der verwalteten Freigaben steht noch aus. Den Fortschritt findest du im Systemzeitplan „OPNsense Gameserver-NAT“.</p>
+                {% else %}
+                    <p>Aktiviere das Modul, um die OPNsense-Verbindung und die Portfreigaben in der Administration zu konfigurieren.</p>
+                {% endif %}
+                <div class="opnsense-actions">
+                    <form method="post" action="{{ path('admin_opnsense_activation') }}">
+                        <input type="hidden" name="_token" value="{{ csrf_token('opnsense_activation') }}">
+                        <input type="hidden" name="enabled" value="{{ enabled ? '0' : '1' }}">
+                        <button type="submit" class="ui-button ui-button--{{ enabled ? 'danger' : 'primary' }}">{{ enabled ? 'Deaktivieren' : 'Aktivieren' }}</button>
+                    </form>
+                    {% if enabled %}
+                        <a class="ui-button ui-button--ghost" href="{{ path('admin_opnsense_settings') }}">OPNsense konfigurieren</a>
+                    {% endif %}
+                </div>
+            </div>
+        </section>
+        {% if not enabled and history|default([]) is not empty %}
+            {% include 'admin/opnsense/_history.html.twig' %}
+        {% endif %}
+    {% else %}
+        <section class="opnsense-status" aria-label="OPNsense-Status">
+            <article class="cust-panel opnsense-status__card">
+                <h2>API-Verbindung</h2>
+                {% set apiLabel = health ? (health.ok ? 'Erreichbar' : 'Fehler') : (configured ? 'Ungeprüft' : 'Einrichtung offen') %}
+                <span class="ui-badge ui-badge--{{ health ? (health.ok ? 'success' : 'danger') : 'neutral' }}">{{ apiLabel }}</span>
+                {% if health %}
+                    <p>{{ health.message }}</p>
+                    <div class="opnsense-status__meta">
+                        <time datetime="{{ health.at }}">{{ health.at|date('d.m.Y, H:i:s', 'Europe/Berlin') }}</time>
+                        {% if health.duration_ms is defined %}<span>{{ health.duration_ms }} ms</span>{% endif %}
+                    </div>
+                {% else %}
+                    <p>{{ configured ? 'Die gespeicherte Verbindung kann jetzt geprüft werden.' : 'Speichere die Zugangsdaten, um die API zu testen.' }}</p>
+                {% endif %}
+            </article>
+
+            <article class="cust-panel opnsense-status__card">
+                <h2>Synchronisierung</h2>
+                {% if not configured %}
+                    <span class="ui-badge ui-badge--neutral">Einrichtung offen</span>
+                    <p>Die Synchronisierung startet nach der Einrichtung.</p>
+                {% elseif sync and not sync.ok %}
+                    <span class="ui-badge ui-badge--danger">Fehler</span>
+                    <p>{{ sync.message }}</p>
+                {% elseif not confirmed %}
+                    <span class="ui-badge ui-badge--warning">Ausstehend</span>
+                    <p>Die aktuelle Konfiguration wartet auf Bestätigung durch OPNsense.</p>
+                {% elseif conflicts is not empty %}
+                    <span class="ui-badge ui-badge--warning">Portkonflikte</span>
+                    <p>{{ conflicts|length }} Konflikte bei der letzten Synchronisierung gemeldet.</p>
+                {% else %}
+                    <span class="ui-badge ui-badge--success">Bestätigt</span>
+                    {% if sync %}<p>{{ sync.message }}</p>{% endif %}
+                {% endif %}
+                {% if sync %}
+                    <div class="opnsense-status__meta">
+                        <time datetime="{{ sync.at }}">{{ sync.at|date('d.m.Y, H:i:s', 'Europe/Berlin') }}</time>
+                    </div>
+                {% endif %}
+            </article>
+
+            <article class="cust-panel opnsense-status__card">
+                <h2>Bestätigte Portfreigaben</h2>
+                <strong class="opnsense-status__count">{{ confirmed ? rules|length : '—' }}</strong>
+                {% if config.public_ip|default(null) %}
+                    <p>Öffentliche IPv4 <code>{{ config.public_ip }}</code></p>
+                {% endif %}
+                {% if rules is not empty %}
+                    <a class="opnsense-status__link" href="#opnsense-rules">Portfreigaben ansehen</a>
+                {% endif %}
+            </article>
+        </section>
+
+        {% if conflicts is not empty %}
+            <section class="ui-alert ui-alert--warning opnsense-conflicts" aria-labelledby="opnsense-conflicts">
+                <h2 id="opnsense-conflicts">Portkonflikte</h2>
+                <ul>
+                    {% for conflict in conflicts %}<li>{{ conflict }}</li>{% endfor %}
+                </ul>
+            </section>
+        {% endif %}
+
+        <div class="opnsense-workspace">
+            {% include 'admin/opnsense/_settings.html.twig' %}
+            {% include 'admin/opnsense/_history.html.twig' %}
+        </div>
+
+        <section class="cust-panel" id="opnsense-rules" aria-labelledby="opnsense-rules-heading">
+            <div class="cust-panel__head opnsense-panel__head">
+                <h2 class="cust-panel__title" id="opnsense-rules-heading">Verwaltete Portfreigaben</h2>
+                {% if not confirmed and rules is not empty %}<span class="ui-badge ui-badge--warning">Zuletzt bestätigter Stand</span>{% endif %}
+            </div>
+            {% if rules is empty %}
+                <p class="opnsense-empty">Es sind noch keine Portfreigaben bestätigt.</p>
+            {% else %}
+                <div class="cust-ws-table-wrap opnsense-table" tabindex="0" role="region" aria-labelledby="opnsense-rules-heading">
+                    <table class="cust-table">
+                        <thead>
+                            <tr>
+                                <th scope="col">Gameserver</th>
+                                <th scope="col">Protokoll</th>
+                                <th scope="col">Öffentliche Verbindung</th>
+                                <th scope="col">Internes VPN-Ziel</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for rule in rules %}
+                                {% set publicIp = rule.public_ip|default(confirmed ? config.public_ip : null) %}
+                                <tr>
+                                    <td><a href="{{ path('admin_instances_edit', {id: rule.instance}) }}">#{{ rule.instance }}</a></td>
+                                    <td><span class="ui-badge ui-badge--neutral">{{ rule.protocol|upper }}</span></td>
+                                    <td><code>{{ publicIp ? publicIp ~ ':' ~ rule.port : rule.port }}</code></td>
+                                    <td><code>{{ rule.target }}:{{ rule.port }}</code></td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% endif %}
+        </section>
+    {% endif %}
+</div>
+{% endblock %}

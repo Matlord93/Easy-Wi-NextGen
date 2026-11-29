@@ -17,6 +17,9 @@
             <p style="font-size:12px;color:var(--text-muted);">
                 {{ t('admin_plugins_preview_version', 'de') }} / {{ t('admin_plugins_preview_version', 'en') }}:
                 {{ plugin.version }}
+                {% if plugin.upstream_version %}
+                    <span class="ng-text-muted">({{ t('customer_instance_addons_available_version', page_locale()) }} {{ plugin.upstream_version }})</span>
+                {% endif %}
             </p>
             <p style="font-size:12px;color:var(--text-muted);">
                 {{ t('admin_plugins_preview_checksum', 'de') }} / {{ t('admin_plugins_preview_checksum', 'en') }}:

@@ -689,8 +689,6 @@ final class AgentApiController
         unset($output['one_time_credential']);
 
         $this->applyInstanceSftpCredentialUpdatesFromJob($job, $resultStatus, $agent->getId(), $output, $completedAt);
-        $this->appendJobLogsFromOutput($job, $output);
-
         $jobResult = new JobResult($job, $resultStatus, $output, $completedAt);
         $this->applyJobFailureContext($job, $resultStatus, $output);
         $job->transitionTo(match ($resultStatus) {
@@ -698,6 +696,7 @@ final class AgentApiController
             JobResultStatus::Failed => JobStatus::Failed,
             JobResultStatus::Cancelled => JobStatus::Cancelled,
         });
+        $this->appendJobLogsFromOutput($job, $output);
         $this->jobLogger->log($job, sprintf('Job %s.', $resultStatus->value), 100);
 
         $lockToken = $job->getLockToken();
@@ -829,7 +828,7 @@ final class AgentApiController
     private function appendJobLogsFromOutput(\App\Module\Core\Domain\Entity\Job $job, array $output): void
     {
         $candidates = [];
-        $keys = ['logs_tail', 'install_log', 'log_text', 'output', 'message'];
+        $keys = ['logs_tail', 'install_log', 'log_text', 'output', 'message', 'error'];
         foreach ($keys as $key) {
             if (isset($output[$key]) && is_string($output[$key]) && trim($output[$key]) !== '') {
                 $candidates[] = $output[$key];
@@ -864,7 +863,7 @@ final class AgentApiController
             }
         }
 
-        $lines = array_slice($lines, 0, 200);
+        $lines = array_slice($lines, -200);
         foreach ($lines as $line) {
             $this->jobLogger->log($job, $line, null);
         }
@@ -2268,6 +2267,15 @@ final class AgentApiController
             return;
         }
 
+        if ($resultStatus === JobResultStatus::Succeeded && in_array($job->getType(), ['instance.addon.install', 'instance.addon.update', 'instance.addon.remove'], true)) {
+            $fields = JsonMap::strings($payload);
+            $addonId = (int) ScalarValue::text($payload['plugin_id'] ?? null);
+            $version = $fields['plugin_version'] ?? '';
+            if ($addonId > 0 && ($job->getType() === 'instance.addon.remove' || $version !== '')) {
+                $instance->recordAddonInstallation($addonId, $job->getType() === 'instance.addon.remove' ? null : $version);
+            }
+        }
+
         if ($instance->getStatus() === InstanceStatus::Suspended) {
             return;
         }
@@ -2300,17 +2308,17 @@ final class AgentApiController
             ]);
         }
 
-        if ($newStatus !== null && in_array($job->getType(), ['instance.start', 'instance.restart', 'sniper.update'], true)) {
-            $cache = $instance->getQueryStatusCache();
+        if ($resultStatus === JobResultStatus::Succeeded && in_array($job->getType(), ['instance.create', 'instance.start', 'instance.restart', 'instance.stop', 'instance.reinstall', 'sniper.install', 'sniper.update'], true)) {
+            $invalidatedAt = (new DateTimeImmutable())->format(DATE_RFC3339_EXTENDED);
             if ($newStatus === \App\Module\Core\Domain\Enum\InstanceStatus::Running) {
-                $cache['status'] = 'running';
-                unset($cache['queued_at']);
-                $instance->setQueryStatusCache($cache);
+                $instance->setQueryStatusCache(['status' => 'running', 'invalidated_at' => $invalidatedAt]);
                 $instance->setQueryCheckedAt(null);
             } elseif ($newStatus === \App\Module\Core\Domain\Enum\InstanceStatus::Stopped) {
-                $cache['status'] = 'offline';
-                unset($cache['queued_at']);
-                $instance->setQueryStatusCache($cache);
+                $instance->setQueryStatusCache([
+                    'status' => 'offline',
+                    'runtime_status' => 'offline',
+                    'invalidated_at' => $invalidatedAt,
+                ]);
                 $instance->setQueryCheckedAt($completedAt);
             }
             $this->entityManager->persist($instance);
@@ -2318,6 +2326,10 @@ final class AgentApiController
 
         if ($resultStatus !== JobResultStatus::Succeeded) {
             return;
+        }
+
+        if ($job->getType() === 'instance.reinstall') {
+            $instance->resetAddonInstallations();
         }
 
         if (in_array($job->getType(), ['instance.create', 'instance.start', 'instance.restart', 'instance.reinstall'], true)) {
@@ -2862,8 +2874,22 @@ final class AgentApiController
         }
 
         $instance = $this->instanceRepository->find((int) $instanceId);
-        if ($instance === null) {
+        if ($instance === null || $instance->getNode()->getId() !== $agentId || $instance->getQueryCheckedAt() > $completedAt) {
             return;
+        }
+
+        $cache = $instance->getQueryStatusCache();
+        $invalidatedAt = JsonMap::strings($cache)['invalidated_at'] ?? '';
+        if ($invalidatedAt !== '' && $job->getCreatedAt() < new DateTimeImmutable($invalidatedAt)) {
+            return;
+        }
+
+        $runtimeProbe = ($payload['runtime_status_check'] ?? false) === true;
+        $runtimeStatus = $resultStatus !== JobResultStatus::Cancelled && $runtimeProbe
+            ? JsonMap::strings($output)['runtime_status'] ?? null
+            : null;
+        if (!in_array($runtimeStatus, ['running', 'offline', 'starting', 'lan', 'crashed'], true)) {
+            $runtimeStatus = null;
         }
 
         $rawStatus = is_string($output['status'] ?? null) ? strtolower((string) $output['status']) : null;
@@ -2878,13 +2904,14 @@ final class AgentApiController
             JobResultStatus::Cancelled => 'unknown',
         };
 
-        if ($this->shouldQueueA2sFallbackAttempt($resultStatus, $payload, $output)) {
+        if (!in_array($runtimeStatus, ['offline', 'crashed', 'starting'], true) && $this->shouldQueueA2sFallbackAttempt($resultStatus, $payload, $output)) {
             $this->queueA2sFallbackAttempt($instance, $payload, $completedAt);
             return;
         }
 
-        $cache = $instance->getQueryStatusCache();
         $cache['status'] = $status;
+        $cache['runtime_status'] = $runtimeStatus;
+        $cache['runtime_checked_at'] = $runtimeProbe ? $completedAt->format(DATE_ATOM) : null;
         $cache['players'] = $resultStatus === JobResultStatus::Succeeded && is_numeric($output['players'] ?? null)
             ? (int) $output['players']
             : null;
@@ -3019,9 +3046,7 @@ final class AgentApiController
         $this->entityManager->persist(new Job('instance.query.check', $fallbackPayload));
 
         $cache = $instance->getQueryStatusCache();
-        $cache['status'] = 'queued';
         $cache['queued_at'] = $completedAt->format(DATE_ATOM);
-        $cache['message'] = 'Primary query port unreachable, retrying with fallback port.';
         $instance->setQueryStatusCache($cache);
         $this->entityManager->persist($instance);
 

@@ -11,6 +11,7 @@ use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Gameserver\Application\InstanceQueryService;
+use App\Module\Gameserver\Application\OpnsenseEndpoints;
 use App\Module\Gameserver\Application\Query\InstanceQuerySpec;
 use App\Module\Gameserver\Application\Query\InvalidInstanceQueryConfiguration;
 use App\Module\Ports\Infrastructure\Repository\PortBlockRepositoryInterface;
@@ -33,6 +34,7 @@ final class CustomerInstanceQueryApiController
         private readonly PortBlockRepositoryInterface $portBlockRepository,
         private readonly InstanceQueryService $instanceQueryService,
         private readonly TranslatorInterface $translator,
+        private readonly OpnsenseEndpoints $opnsenseEndpoints,
     ) {
     }
 
@@ -55,6 +57,7 @@ final class CustomerInstanceQueryApiController
             );
         }
 
+        $managed = $this->opnsenseEndpoints->manages($instance);
         $portBlock = $this->portBlockRepository->findByInstance($instance);
 
         try {
@@ -63,34 +66,48 @@ final class CustomerInstanceQueryApiController
             $errorCode = str_contains($exception->getMessage(), 'Query host is missing') ? 'INVALID_INSTANCE_HOST' : 'INVALID_QUERY_CONFIG';
             $message = $errorCode === 'INVALID_INSTANCE_HOST'
                 ? sprintf('Cannot resolve query host for instance %d (missing bind_ip/node_ip)', $id)
-                : $exception->getMessage();
+                : ($managed ? $this->translator->trans('customer_instances_query_error', [], 'portal') : $exception->getMessage());
 
             return $this->apiError($request, $errorCode, $message, JsonResponse::HTTP_UNPROCESSABLE_ENTITY);
         }
 
+        $resolvedSpec = $spec->toSafeArray();
+        if ($managed) {
+            $resolvedSpec['host'] = null;
+        }
+        $snapshot = $this->instanceQueryService->getSnapshot($instance, $portBlock, true);
         if (!$spec->isSupported()) {
             return $this->apiOk($request, [
                 'query' => [
                     'supported' => false,
                     'type' => null,
                     'target' => null,
+                    'display_status' => $snapshot['display_status'] ?? null,
+                    'runtime_status' => $snapshot['runtime_status'] ?? null,
+                    'checked_at' => $snapshot['checked_at'] ?? null,
                 ],
-                'resolved_spec' => $spec->toSafeArray(),
+                'resolved_spec' => $resolvedSpec,
             ]);
         }
-
-        $snapshot = $this->instanceQueryService->getSnapshot($instance, $portBlock, true);
 
         $normalized = JsonArray::orEmpty($snapshot['result'] ?? null);
         $reported = JsonArray::orEmpty($normalized['reported'] ?? null);
 
         $debug = $this->buildDebugContext($instance, $spec, $normalized);
+        $rawError = is_string($normalized['error'] ?? null) ? $normalized['error'] : null;
+        $errorCode = $rawError === null ? null : $this->resolveQueryErrorCode($rawError);
+        if ($managed) {
+            $debug['resolved_host'] = null;
+            $debug['last_error_message'] = $errorCode;
+        }
 
         $queryPayload = [
             'supported' => true,
             'type' => $spec->getType(),
-            'target' => sprintf('%s:%d', (string) $spec->getHost(), (int) $spec->getPort()),
+            'target' => $managed ? null : sprintf('%s:%d', (string) $spec->getHost(), (int) $spec->getPort()),
             'status' => $this->resolveQueryStatus($snapshot['status'] ?? null, $normalized['status'] ?? null, $normalized['online'] ?? null),
+            'display_status' => $snapshot['display_status'] ?? null,
+            'runtime_status' => $snapshot['runtime_status'] ?? null,
             'latency_ms' => isset($normalized['latency_ms']) && is_numeric($normalized['latency_ms']) ? (int) $normalized['latency_ms'] : null,
             'online' => isset($normalized['online']) ? (bool) $normalized['online'] : null,
             'players' => [
@@ -100,13 +117,12 @@ final class CustomerInstanceQueryApiController
             'map' => is_string($reported['map'] ?? null) ? $reported['map'] : null,
             'version' => is_string($reported['version'] ?? null) ? $reported['version'] : null,
             'checked_at' => is_string($snapshot['checked_at'] ?? null) ? $snapshot['checked_at'] : null,
-            'error' => is_string($normalized['error'] ?? null) ? $normalized['error'] : null,
+            'error' => $managed ? $errorCode : $rawError,
             'debug' => $debug + ['request_id' => $this->resolveRequestId($request)],
         ];
 
-        if ($queryPayload['error'] !== null) {
-            $errorCode = $this->resolveQueryErrorCode((string) $queryPayload['error']);
-            $errorMessage = $this->resolveQueryErrorMessage((string) $queryPayload['error'], $errorCode, $id);
+        if ($rawError !== null && $errorCode !== null) {
+            $errorMessage = $managed ? $errorCode : $this->resolveQueryErrorMessage($rawError, $errorCode, $id);
 
             // Config-level errors (misconfiguration, auth) → API error response
             // Server-offline errors (timeout, refused, DNS) → normal response with status in query payload
@@ -123,7 +139,7 @@ final class CustomerInstanceQueryApiController
 
         return $this->apiOk($request, [
             'query' => $queryPayload,
-            'resolved_spec' => $spec->toSafeArray(),
+            'resolved_spec' => $resolvedSpec,
         ]);
     }
 

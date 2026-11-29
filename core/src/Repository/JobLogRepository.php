@@ -38,4 +38,11 @@ final class JobLogRepository extends ServiceEntityRepository
         return EntityQueryResult::all($builder->getQuery(), \App\Module\Core\Domain\Entity\JobLog::class);
     }
 
+    /** @return list<JobLog> */
+    public function findLatestByJob(Job $job, int $limit = 200): array
+    {
+        return array_reverse(EntityQueryResult::all($this->createQueryBuilder('log')
+            ->where('log.job = :job')->setParameter('job', $job->getId())
+            ->orderBy('log.id', 'DESC')->setMaxResults($limit)->getQuery(), JobLog::class));
+    }
 }

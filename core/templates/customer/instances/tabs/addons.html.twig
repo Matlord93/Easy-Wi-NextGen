@@ -3,6 +3,7 @@
     id="gameserver-addons"
     data-url-health="{{ path('customer_instance_addons_health', {id: instance.id}) }}"
     data-url-list="{{ path('customer_instance_addons_list', {id: instance.id}) }}"
+    data-url-update-policy="{{ path('customer_instance_addons_update_policy_v1', {id: instance.id}) }}"
     data-url-install-template="{{ path('customer_instance_addons_install_v2', {id: instance.id, addonId: '__ADDON_ID__'}) }}"
     data-url-update-template="{{ path('customer_instance_addons_update_v2', {id: instance.id, addonId: '__ADDON_ID__'}) }}"
     data-url-remove-template="{{ path('customer_instance_addons_remove_v2', {id: instance.id, addonId: '__ADDON_ID__'}) }}"
@@ -19,6 +20,10 @@
         'actionQueued': t('customer_instance_addons_action_queued', locale),
         'install': t('customer_instance_addons_install', locale),
         'update': t('customer_instance_addons_update', locale),
+        'reinstall': t('customer_instance_addons_reinstall', locale),
+        'availableVersion': t('customer_instance_addons_available_version', locale),
+        'checkUnavailable': t('customer_instance_addons_check_unavailable', locale),
+        'policySaved': t('customer_instance_addons_policy_saved', locale),
         'remove': t('customer_instance_addons_remove', locale)
     }|json_encode|e('html_attr') }}"
 >
@@ -33,6 +38,13 @@
                 </div>
             </div>
             <p id="gs-addons-meta" style="font-size:.8rem;color:var(--ng-text-muted)">{{ t('common_loading', page_locale()) }}</p>
+        </div>
+        <div class="cust-panel__body" id="gs-addons-policy" hidden>
+            <label for="gs-addons-auto-update">
+                <input type="checkbox" id="gs-addons-auto-update" disabled aria-describedby="gs-addons-auto-update-hint">
+                {{ t('customer_instance_addons_auto_update', locale) }}
+            </label>
+            <p id="gs-addons-auto-update-hint" class="ng-text-muted">{{ t('customer_instance_addons_auto_update_hint', locale) }}</p>
         </div>
         <div id="gs-addons-error" class="ng-alert ng-alert--danger" style="display:none"></div>
     </div>

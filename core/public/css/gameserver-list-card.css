@@ -1,0 +1,310 @@
+.gs-overview-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+    min-width: 0;
+    height: 100%;
+    padding: 1rem;
+    container: gameserver-card / inline-size;
+    border: 1px solid var(--ng-border);
+    border-radius: var(--ng-radius-lg);
+    background: var(--ng-surface);
+    color: var(--ng-text);
+    transition: border-color var(--ng-transition);
+}
+
+.gs-overview-card:hover,
+.gs-overview-card:focus-within {
+    border-color: var(--ng-border-strong);
+}
+
+.gs-overview-card__header {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 0.7rem;
+    align-items: start;
+}
+
+.gs-overview-card__icon {
+    display: grid;
+    place-items: center;
+    width: 2.6rem;
+    height: 2.6rem;
+    border-radius: var(--ng-radius);
+    background: var(--ng-primary-soft);
+    color: var(--ng-primary);
+}
+
+.gs-overview-card__game-icon {
+    width: 1.5rem;
+    height: 1.5rem;
+}
+
+.gs-overview-card__identity h3 {
+    margin: 0.15rem 0 0.3rem;
+    color: var(--ng-text);
+    font-size: 1.05rem;
+    line-height: 1.25;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+}
+
+.gs-overview-card__game,
+.gs-overview-card__label,
+.gs-overview-card__metrics dt,
+.gs-overview-card__details dt,
+.gs-overview-card__query-date {
+    margin: 0;
+    color: var(--ng-text-muted);
+    font-size: 0.75rem;
+    line-height: 1.35;
+}
+
+.gs-overview-card__game {
+    overflow-wrap: anywhere;
+}
+
+.gs-overview-card__badge {
+    --badge-color: var(--ng-text-muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 0.38rem;
+    max-width: 100%;
+    padding: 0.2rem 0.52rem;
+    border-radius: 999px;
+    color: var(--ng-text);
+    background: color-mix(in srgb, var(--badge-color) 13%, var(--ng-surface));
+    font-size: 0.73rem;
+    font-weight: 600;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+}
+
+.gs-overview-card__badge::before {
+    content: "";
+    flex: 0 0 auto;
+    width: 0.45rem;
+    height: 0.45rem;
+    border-radius: 50%;
+    background: var(--badge-color);
+}
+
+.gs-overview-card__badge:is([data-state="running"], [data-state="online"], [data-query-state="running"], [data-query-state="online"]) {
+    --badge-color: var(--ng-success);
+}
+
+.gs-overview-card__badge:is([data-state="stopped"], [data-state="offline"], [data-state="pending_setup"], [data-query-state="stopped"], [data-query-state="offline"]) {
+    --badge-color: var(--ng-warning);
+}
+
+.gs-overview-card__badge:is([data-state="suspended"], [data-state="error"], [data-state="crashed"], [data-query-state="crashed"], [data-query-state="error"]) {
+    --badge-color: var(--ng-danger);
+}
+
+.gs-overview-card__badge:is([data-state="provisioning"], [data-query-state="lan"]) {
+    --badge-color: var(--ng-info);
+}
+
+.gs-overview-card__connection {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.65rem 1.5rem;
+    padding: 0.75rem;
+    border: 1px solid var(--ng-border);
+    border-radius: var(--ng-radius);
+    background: var(--ng-surface-soft);
+}
+
+.gs-overview-card__connection > div {
+    min-width: 0;
+}
+
+.gs-overview-card__address {
+    display: block;
+    margin-top: 0.15rem;
+    font-family: ui-monospace, monospace;
+    font-size: 0.82rem;
+    font-weight: 700;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+.gs-overview-card__metrics {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.45rem;
+    margin: 0;
+}
+
+.gs-overview-card__metrics > div {
+    min-width: 0;
+    padding: 0.55rem 0.6rem;
+    border: 1px solid var(--ng-border);
+    border-radius: var(--ng-radius);
+}
+
+.gs-overview-card__metrics dd,
+.gs-overview-card__details dd {
+    margin: 0.2rem 0 0;
+    color: var(--ng-text);
+    font-size: 0.8rem;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.gs-overview-card__metrics small {
+    display: block;
+    margin-top: 0.18rem;
+    color: var(--ng-text-muted);
+    font-size: 0.72rem;
+    font-weight: 400;
+}
+
+.gs-overview-card__metrics dd[data-disk-state="warning"] {
+    color: color-mix(in srgb, var(--ng-text) 55%, var(--ng-warning));
+}
+
+.gs-overview-card__metrics dd:is([data-disk-state="over_limit"], [data-disk-state="hard_block"]) {
+    color: color-mix(in srgb, var(--ng-text) 65%, var(--ng-danger));
+}
+
+.gs-overview-card__query {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem 0.5rem;
+}
+
+.gs-overview-card__query-date {
+    margin-inline-start: auto;
+}
+
+.gs-overview-card__hint {
+    margin: 0;
+    padding: 0.4rem 0.6rem;
+    border-radius: 0.45rem;
+    background: var(--ng-surface-soft);
+    color: var(--ng-text-muted);
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
+}
+
+.gs-overview-card__hint[data-query-error] {
+    background: color-mix(in srgb, var(--ng-warning) 12%, var(--ng-surface));
+    color: var(--ng-text);
+}
+
+.gs-overview-card__details {
+    padding-top: 0.55rem;
+    border-top: 1px solid var(--ng-border);
+}
+
+.gs-overview-card__details summary {
+    width: fit-content;
+    padding: 0.28rem 0;
+    color: var(--ng-text-muted);
+    cursor: pointer;
+    font-size: 0.78rem;
+    font-weight: 600;
+}
+
+.gs-overview-card__details summary:hover {
+    color: var(--ng-text);
+}
+
+.gs-overview-card__details dl {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
+    margin: 0.55rem 0 0;
+    padding: 0.7rem;
+    border-radius: var(--ng-radius);
+    background: var(--ng-surface-soft);
+}
+
+.gs-overview-card__path {
+    font-family: ui-monospace, monospace;
+}
+
+.gs-overview-card__footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.55rem;
+    margin-top: auto;
+    padding-top: 0.65rem;
+    border-top: 1px solid var(--ng-border);
+}
+
+.gs-overview-card__power {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
+
+.gs-overview-card__power [data-power-action="start"]:not(:disabled) {
+    border-color: color-mix(in srgb, var(--ng-success) 35%, var(--ng-border));
+    color: color-mix(in srgb, var(--ng-text) 65%, var(--ng-success));
+}
+
+.gs-overview-card__power [data-power-action="stop"]:not(:disabled) {
+    border-color: color-mix(in srgb, var(--ng-danger) 35%, var(--ng-border));
+    color: color-mix(in srgb, var(--ng-text) 65%, var(--ng-danger));
+}
+
+.gs-overview-card__select {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-height: 1.9rem;
+    color: var(--ng-text-muted);
+    cursor: pointer;
+    font-size: 0.75rem;
+}
+
+.gs-overview-card__select input {
+    width: 1rem;
+    height: 1rem;
+    margin: 0;
+    accent-color: var(--ng-primary);
+}
+
+.gs-overview-card__select input:disabled {
+    cursor: not-allowed;
+}
+
+.gs-overview-card :is(summary, input):focus-visible {
+    outline: 2px solid var(--ng-primary);
+    outline-offset: 2px;
+}
+
+@container gameserver-card (max-width: 22rem) {
+    .gs-overview-card__query-date {
+        flex-basis: 100%;
+        margin-inline-start: 0;
+    }
+
+    .gs-overview-card__power .ui-button,
+    .gs-overview-card__open {
+        min-height: 2.5rem;
+    }
+}
+
+@container gameserver-card (max-width: 16rem) {
+    .gs-overview-card__header {
+        grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .gs-overview-card__open {
+        grid-column: 1 / -1;
+    }
+
+    .gs-overview-card__metrics {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .gs-overview-card__metrics > div:last-child {
+        grid-column: 1 / -1;
+    }
+}

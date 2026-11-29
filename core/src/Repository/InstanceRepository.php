@@ -79,4 +79,13 @@ final class InstanceRepository extends ServiceEntityRepository implements Instan
             ->setMaxResults(max(1, min($limit, 1000)))
             ->getQuery(), \App\Module\Core\Domain\Entity\Instance::class);
     }
+
+    #[\Override]
+    public function findStoppedWithAddonAutoUpdates(int $afterId, int $limit): array
+    {
+        return EntityQueryResult::all($this->createQueryBuilder('i')
+            ->where('i.addonAutoUpdate = true')->andWhere('i.status = :stopped')->andWhere('i.id > :afterId')
+            ->setParameter('stopped', InstanceStatus::Stopped->value)->setParameter('afterId', $afterId)
+            ->orderBy('i.id', 'ASC')->setMaxResults($limit)->getQuery(), Instance::class);
+    }
 }

@@ -57,6 +57,7 @@ final class RunSchedulesCommand extends Command implements SignalableCommandInte
         private readonly BackupTargetRepository $backupTargetRepository,
         private readonly AppSettingsServiceInterface $appSettingsService,
         private readonly CentralSchedulerRunner $centralSchedulerRunner,
+        private readonly \App\Module\Gameserver\Application\OpnsenseProvisioningSubscriber $opnsenseProvisioning,
         private readonly ?\App\Module\Gameserver\Application\MinecraftCatalogSynchronizer $minecraftCatalogSynchronizer = null,
     ) {
         parent::__construct();
@@ -111,6 +112,7 @@ final class RunSchedulesCommand extends Command implements SignalableCommandInte
                 $this->appSettingsService->reset();
                 $this->writeSchedulerHeartbeat('running');
                 $this->runSchedulePass($output);
+                $this->opnsenseProvisioning->synchronizeCommittedChanges();
                 $this->writeSchedulerHeartbeat('success');
                 $this->entityManager->clear();
 

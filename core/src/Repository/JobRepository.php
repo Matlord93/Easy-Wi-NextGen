@@ -8,7 +8,11 @@ use App\Module\Core\Domain\Entity\Job;
 use App\Module\Core\Application\JobHistoryPolicy;
 use App\Module\Core\Domain\Enum\JobStatus;
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\LockMode;
+use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
+use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\Persistence\ManagerRegistry;
 
 /**
@@ -31,6 +35,39 @@ final class JobRepository extends ServiceEntityRepository implements JobReposito
         return EntityQueryResult::all($this->createQueryBuilder('job')
             ->andWhere('job.type <> :background')->setParameter('background', 'instance.query.check')
             ->orderBy('job.createdAt', 'DESC')->setMaxResults($limit)->getQuery(), Job::class);
+    }
+
+    #[\Override]
+    public function findLatestForInstance(int $instanceId, int $limit = 100, array $types = [], array $statuses = []): array
+    {
+        $connection = $this->getEntityManager()->getConnection();
+        // Both integer and string IDs are present in historical job payloads.
+        $instance = match (true) {
+            $connection->getDatabasePlatform() instanceof AbstractMySQLPlatform => "JSON_UNQUOTE(JSON_EXTRACT(payload, '$.instance_id'))",
+            $connection->getDatabasePlatform() instanceof PostgreSQLPlatform => "payload ->> 'instance_id'",
+            $connection->getDatabasePlatform() instanceof SQLitePlatform => "CASE WHEN JSON_TYPE(payload, '$.instance_id') IN ('text', 'integer') THEN CAST(JSON_EXTRACT(payload, '$.instance_id') AS TEXT) END",
+            default => throw new \LogicException('Unsupported database platform for instance job history.'),
+        };
+        $query = $connection->createQueryBuilder()->select('id')->from('jobs')
+            ->where($instance.' = :instance')->setParameter('instance', (string) $instanceId)
+            ->orderBy('created_at', 'DESC')->addOrderBy('id', 'DESC')->setMaxResults($limit);
+        if ($types === []) {
+            $query->andWhere('type <> :background')->setParameter('background', 'instance.query.check');
+        } else {
+            $query->andWhere('type IN (:types)')->setParameter('types', $types, ArrayParameterType::STRING);
+        }
+        if ($statuses !== []) {
+            $query->andWhere('status IN (:statuses)')->setParameter('statuses', array_map(static fn (JobStatus $status): string => $status->value, $statuses), ArrayParameterType::STRING);
+        }
+
+        $ids = $query->fetchFirstColumn();
+        if ($ids === []) {
+            return [];
+        }
+
+        return EntityQueryResult::all($this->createQueryBuilder('job')
+            ->where('job.id IN (:ids)')->setParameter('ids', $ids, ArrayParameterType::STRING)
+            ->orderBy('job.createdAt', 'DESC')->addOrderBy('job.id', 'DESC')->getQuery(), Job::class);
     }
 
     #[\Override]

@@ -15,6 +15,7 @@ use App\Module\Core\Application\GameTemplateSeeder;
 use App\Module\Core\Domain\Entity\GamePlugin;
 use App\Module\Core\Domain\Entity\Template;
 use App\Module\Core\Domain\Entity\User;
+use App\Module\Gameserver\Application\GithubReleaseAssetUrlResolver;
 use App\Repository\GamePluginRepository;
 use App\Repository\TemplateRepository;
 use Doctrine\ORM\EntityManagerInterface;
@@ -35,6 +36,7 @@ final class AdminPluginCatalogController
         private readonly GameTemplateSeeder $templateSeeder,
         private readonly Environment $twig,
         private readonly TranslatorInterface $translator,
+        private readonly GithubReleaseAssetUrlResolver $releaseAssets,
     ) {
     }
 
@@ -686,34 +688,25 @@ final class AdminPluginCatalogController
      */
     private function normalizePlugins(array $plugins): array
     {
-        return array_map(static function (GamePlugin $plugin): array {
-            return [
-                'id' => $plugin->getId(),
-                'name' => $plugin->getName(),
-                'version' => $plugin->getVersion(),
-                'checksum' => $plugin->getChecksum(),
-                'download_url' => $plugin->getDownloadUrl(),
-                'description' => $plugin->getDescription(),
-                'template' => [
-                    'id' => $plugin->getTemplate()->getId(),
-                    'name' => $plugin->getTemplate()->getDisplayName(),
-                    'game_key' => strtolower(trim($plugin->getTemplate()->getGameKey())),
-                ],
-                'updated_at' => $plugin->getUpdatedAt(),
-            ];
-        }, $plugins);
+        return array_map(fn (GamePlugin $plugin): array => $this->normalizePlugin($plugin) + ['updated_at' => $plugin->getUpdatedAt()], $plugins);
     }
 
     /**
      * @return array{id: int|null, name: string, version: string, checksum: string, download_url: string,
-     * description: null|string, template: array{id: int|null, name: string, game_key: string}}
+     * description: null|string, upstream_version: ?string, tracks_release: bool, template: array{id: int|null, name: string, game_key: string}}
      */
     private function normalizePlugin(GamePlugin $plugin): array
     {
+        $source = GithubReleaseAssetUrlResolver::sourceFor($plugin);
+        $tracksRelease = GithubReleaseAssetUrlResolver::requiresResolution($source);
+        $release = $tracksRelease ? $this->releaseAssets->resolve($source) : null;
+
         return [
             'id' => $plugin->getId(),
             'name' => $plugin->getName(),
             'version' => $plugin->getVersion(),
+            'upstream_version' => $release['version'] ?? null,
+            'tracks_release' => $tracksRelease,
             'checksum' => $plugin->getChecksum(),
             'download_url' => $plugin->getDownloadUrl(),
             'description' => $plugin->getDescription(),

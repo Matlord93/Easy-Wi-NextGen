@@ -26,6 +26,7 @@ final class InstanceAddonResolverContractTest extends TestCase
 
         self::assertStringContainsString("getConfigOverrides()['addons']", $resolver);
         self::assertStringContainsString("'installed' => \$installed", $resolver);
-        self::assertStringContainsString("'update_available' => \$installed && \$installedVersion !== \$plugin->getVersion()", $resolver);
+        self::assertStringContainsString('getAddonInstallations()', $resolver);
+        self::assertStringContainsString('self::isNewerVersion($availableVersion, $installedVersion)', $resolver);
     }
 }

@@ -15,6 +15,13 @@ interface JobRepositoryInterface extends \App\Repository\EntityRepositoryQueryIn
      */
     public function findLatest(int $limit = 50): array;
 
+    /**
+     * @param list<string> $types
+     * @param list<JobStatus> $statuses
+     * @return list<Job>
+     */
+    public function findLatestForInstance(int $instanceId, int $limit = 100, array $types = [], array $statuses = []): array;
+
     /** @return list<Job> */
     public function findLatestHistory(int $limit = 50): array;
 

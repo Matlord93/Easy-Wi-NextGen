@@ -27,4 +27,7 @@ interface InstanceRepositoryInterface extends \App\Repository\EntityRepositoryQu
      * @return Instance[]
      */
     public function findWatchdogEnabledBatchAfterId(int $afterId, int $limit): array;
+
+    /** @return list<Instance> */
+    public function findStoppedWithAddonAutoUpdates(int $afterId, int $limit): array;
 }

@@ -17,13 +17,22 @@
     const restartSelectedButton = document.getElementById('gs-instances-restart-selected');
     const restartAllButton = document.getElementById('gs-instances-restart-all');
     const restartStatus = document.getElementById('gs-instances-restart-status');
+    const filters = document.getElementById('gs-instances-filters');
+    const searchField = document.getElementById('gs-instances-search');
+    const statusFilter = document.getElementById('gs-instances-status-filter');
+    const visibleCount = document.getElementById('gs-instances-visible-count');
+    const noMatches = document.getElementById('gs-instances-no-matches');
+    const clearFilters = document.getElementById('gs-instances-clear-filters');
+    const statusCounts = {
+        online: document.getElementById('gs-instances-status-count-online'),
+        offline: document.getElementById('gs-instances-status-count-offline'),
+        attention: document.getElementById('gs-instances-status-count-attention'),
+    };
     const bulkButtons = [restartSelectedButton, restartAllButton].filter(Boolean);
     const baseInterval = Number(root.dataset.pollBaseMs || 12000);
     const backoffSteps = [baseInterval, 30000, 60000];
 
     const labels = {
-        queryUnsupported: root.dataset.labelQueryUnsupported || 'Unsupported',
-        queryUnknown: root.dataset.labelQueryUnknown || 'Unknown',
         queryPlayerUnknown: root.dataset.labelQueryPlayerUnknown || 'Unknown',
         powerWorking: root.dataset.labelPowerWorking || 'Working…',
         powerQueued: root.dataset.labelPowerQueued || 'Power action queued',
@@ -32,11 +41,34 @@
         restartBulkQueued: root.dataset.labelRestartBulkQueued || 'Bulk restart started.',
         restartBulkFinished: root.dataset.labelRestartBulkFinished || 'Restarts queued for %queued% gameservers.',
         restartBulkFailed: root.dataset.labelRestartBulkFailed || '%queued% restarts queued, %failed% failed.',
+        filterCount: root.dataset.labelFilterCount || '%visible% of %total% gameservers',
     };
+    const defaultQueryStatusLabels = {
+        online: 'Online',
+        offline: 'Offline',
+        lan: 'LAN mode',
+        crashed: 'Crashed',
+    };
+    const processStatusLabels = {
+        running: root.dataset.labelProcessRunning || 'Running',
+        stopped: root.dataset.labelProcessStopped || 'Stopped',
+        crashed: root.dataset.labelProcessCrashed || 'Crashed',
+    };
+    let queryStatusLabels = {};
+    try {
+        queryStatusLabels = JSON.parse(root.dataset.queryStatusLabels || '{}') ?? {};
+    } catch (_) {
+        // Use the default labels if the mount data cannot be decoded.
+    }
+
+    const normalizeSearch = (value) => String(value || '').trim().toLowerCase();
 
     const getRestartButton = (card) => card.querySelector('[data-power-action="restart"]');
     const cards = Array.from(root.querySelectorAll('[data-instance-card]')).map((card) => ({
         el: card,
+        item: card.closest?.('[data-server-item]') || card,
+        searchText: normalizeSearch(card.dataset.serverSearch),
+        filterStatus: Object.hasOwn(statusCounts, card.dataset.serverStatus) ? card.dataset.serverStatus : 'attention',
         id: card.dataset.instanceId,
         queryUrl: card.dataset.queryUrl,
         queryHealthUrl: card.dataset.queryHealthUrl,
@@ -44,6 +76,7 @@
         powerBlocked: card.dataset.powerBlocked === '1',
         powerPending: false,
         restartAllowedAtLoad: getRestartButton(card)?.disabled === false,
+        runtimeStatus: null,
         failCount: 0,
         nextDelay: backoffSteps[0],
         running: false,
@@ -54,6 +87,39 @@
     if (cards.length === 0) {
         return;
     }
+
+    const filterCards = () => {
+        const terms = normalizeSearch(searchField?.value).split(/\s+/).filter(Boolean);
+        const status = statusFilter?.value || 'all';
+        const counts = {online: 0, offline: 0, attention: 0};
+        let shown = 0;
+        for (const card of cards) {
+            const matches = (status === 'all' || status === card.filterStatus)
+                && terms.every((term) => card.searchText.includes(term));
+            card.item.hidden = !matches;
+            counts[card.filterStatus] += 1;
+            if (matches) shown += 1;
+        }
+        for (const [group, target] of Object.entries(statusCounts)) {
+            if (target) target.textContent = String(counts[group]);
+        }
+        if (visibleCount) {
+            visibleCount.textContent = labels.filterCount.replace('%visible%', shown).replace('%total%', cards.length);
+        }
+        if (noMatches) noMatches.hidden = shown !== 0;
+    };
+
+    searchField?.addEventListener('input', filterCards);
+    statusFilter?.addEventListener('change', filterCards);
+    clearFilters?.addEventListener('click', () => {
+        if (searchField) searchField.value = '';
+        if (statusFilter) statusFilter.value = 'all';
+        filterCards();
+        searchField?.focus();
+    });
+    filterCards();
+    if (filters && searchField && statusFilter) filters.hidden = false;
+
     let bulkRunning = false;
 
     const getRestartSelection = (cardState) => cardState.el.querySelector('[data-bulk-select-restart]');
@@ -65,17 +131,55 @@
         }
     };
 
-    const updateRestartAvailability = (cardState, status, checkedAt) => {
+    const isFreshQuery = (checkedAt) => {
+        const lastCheck = Date.parse(checkedAt);
+        return Number.isFinite(lastCheck) && Date.now() - lastCheck <= 90000;
+    };
+
+    const isRuntimeRunning = (runtimeStatus) => {
+        if (['running', 'lan'].includes(runtimeStatus)) return true;
+        if (['offline', 'crashed'].includes(runtimeStatus)) return false;
+        return null;
+    };
+
+    const updateProcessStatus = (cardState) => {
+        const runtimeRunning = isRuntimeRunning(cardState.runtimeStatus);
+        if (runtimeRunning === null || cardState.el.dataset.processStatusLocked === '1') return;
+
+        const processBadge = cardState.el.querySelector('[data-process-status]');
+        if (!processBadge) return;
+        const crashed = cardState.runtimeStatus === 'crashed';
+        const processState = runtimeRunning ? 'running' : (crashed ? 'crashed' : 'stopped');
+        const filterStatus = runtimeRunning ? 'online' : (crashed ? 'attention' : 'offline');
+        if (processBadge.dataset.state !== processState) {
+            processBadge.dataset.state = processState;
+            processBadge.textContent = processStatusLabels[processState];
+        }
+        if (cardState.filterStatus !== filterStatus) {
+            cardState.filterStatus = filterStatus;
+            cardState.el.dataset.serverStatus = filterStatus;
+            filterCards();
+        }
+    };
+
+    const updatePowerAvailability = (cardState, status, checkedAt) => {
         if (cardState.powerBlocked || cardState.powerPending) {
             return;
         }
-        const lastCheck = Date.parse(checkedAt);
-        const freshOnline = ['online', 'running'].includes(status) && Number.isFinite(lastCheck) && Date.now() - lastCheck <= 90000;
-        const disabled = !cardState.restartAllowedAtLoad && !freshOnline;
+        const runtimeRunning = isRuntimeRunning(cardState.runtimeStatus);
+        const freshOnline = ['online', 'running'].includes(status) && isFreshQuery(checkedAt);
+        const disabled = !(runtimeRunning ?? (cardState.restartAllowedAtLoad || freshOnline));
         const restart = getRestartButton(cardState.el);
         const selection = getRestartSelection(cardState);
         if (restart) restart.disabled = disabled;
         if (selection) selection.disabled = disabled;
+
+        if (runtimeRunning !== null) {
+            const start = cardState.el.querySelector('[data-power-action="start"]');
+            const stop = cardState.el.querySelector('[data-power-action="stop"]');
+            if (start) start.disabled = runtimeRunning;
+            if (stop) stop.disabled = !runtimeRunning;
+        }
     };
 
     const fmtDate = (value) => {
@@ -84,21 +188,36 @@
         return Number.isNaN(parsed.getTime()) ? '—' : parsed.toISOString().slice(0, 16).replace('T', ' ');
     };
 
-    const statusClass = (status) => {
-        const normalized = String(status || '').toLowerCase();
-        if (['running', 'online'].includes(normalized)) return 'bg-emerald-100 text-emerald-700';
-        if (['starting', 'queued'].includes(normalized)) return 'bg-sky-100 text-sky-700';
-        if (['stopped', 'offline'].includes(normalized)) return 'bg-amber-100 text-amber-700';
-        if (['crashed', 'error'].includes(normalized)) return 'bg-rose-100 text-rose-700';
-        if (normalized === 'unsupported') return 'bg-slate-200 text-slate-700';
-        return 'bg-slate-100 text-slate-700';
+    const getQueryCheckedAt = (query) => query.last_query_at || query.checked_at || query.debug?.last_query_at;
+
+    const setQueryCheckedAt = (cardState, checkedAt) => {
+        cardState.el.querySelector('[data-query-checked]')?.replaceChildren(document.createTextNode(fmtDate(checkedAt)));
     };
 
-    const setStatusBadge = (cardState, text, stateClass) => {
+    const setStatusBadge = (cardState, status) => {
         const badge = cardState.el.querySelector('[data-query-status]');
-        if (!badge) return;
-        badge.textContent = text;
-        badge.className = `text-xs font-semibold rounded-full px-2 py-1 ${stateClass}`;
+        if (!badge || !Object.hasOwn(defaultQueryStatusLabels, status)) return;
+        const localized = Object.hasOwn(queryStatusLabels, status) ? queryStatusLabels[status] : null;
+        badge.textContent = localized || defaultQueryStatusLabels[status];
+        badge.dataset.queryState = status;
+    };
+
+    const getQueryDisplayStatus = (query, status, lastQuery) => {
+        if (Object.hasOwn(query, 'display_status')) return query.display_status;
+        if (!isFreshQuery(lastQuery)) return null;
+
+        if (['online', 'running', 'up'].includes(status)) return 'online';
+        if (['offline', 'stopped', 'down'].includes(status)) return 'offline';
+        if (['lan', 'lan_mode'].includes(status)) return 'lan';
+        if (status === 'crashed') return 'crashed';
+        return null;
+    };
+
+    const numericPlayerCount = (value) => {
+        if (typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')) {
+            return Number(value);
+        }
+        return NaN;
     };
 
     const updateDebug = (cardState, debug = {}) => {
@@ -119,28 +238,23 @@
 
     const applyQuery = (cardState, query = {}, clientLatencyMs = null) => {
         const supported = query.supported !== false;
-        if (!supported) {
-            updateRestartAvailability(cardState, 'unknown');
-            setStatusBadge(cardState, labels.queryUnsupported, statusClass('unsupported'));
-            const unsupported = cardState.el.querySelector('[data-query-unsupported]');
-            if (unsupported) unsupported.classList.remove('hidden');
-            cardState.failCount = 0;
-            cardState.nextDelay = backoffSteps[0];
-            return;
-        }
+        const status = String(query.status || 'unknown').trim().toLowerCase();
+        const lastQuery = getQueryCheckedAt(query);
+        cardState.runtimeStatus = query.runtime_status ?? null;
+        updateProcessStatus(cardState);
+        updatePowerAvailability(cardState, supported ? status : 'unknown', lastQuery);
+        setStatusBadge(cardState, getQueryDisplayStatus(query, status, lastQuery));
+        setQueryCheckedAt(cardState, lastQuery);
+        cardState.el.querySelector('[data-query-unsupported]')?.classList.toggle('hidden', supported);
+        if (!supported) return;
 
-        const status = (query.status || 'unknown').toLowerCase();
-        const players = Number.isFinite(Number(query.players?.online)) ? Number(query.players.online) : Number(query.players ?? NaN);
-        const maxPlayers = Number.isFinite(Number(query.players?.max)) ? Number(query.players.max) : Number(query.max_players ?? NaN);
-        const lastQuery = query.last_query_at || query.checked_at || query.debug?.last_query_at;
+        const players = numericPlayerCount(query.players?.online ?? query.players);
+        const maxPlayers = numericPlayerCount(query.players?.max ?? query.max_players);
 
-        updateRestartAvailability(cardState, status, lastQuery);
-        setStatusBadge(cardState, status, statusClass(status));
         cardState.el.querySelector('[data-query-players]')?.replaceChildren(document.createTextNode(Number.isFinite(players) && Number.isFinite(maxPlayers) && maxPlayers > 0 ? `${players} / ${maxPlayers}` : labels.queryPlayerUnknown));
         cardState.el.querySelector('[data-query-map]')?.replaceChildren(document.createTextNode(query.map || '—'));
         const latencyDisplay = Number.isFinite(clientLatencyMs) ? `${Math.round(clientLatencyMs)} ms` : (query.latency_ms != null ? `${query.latency_ms} ms` : '—');
         cardState.el.querySelector('[data-query-latency]')?.replaceChildren(document.createTextNode(latencyDisplay));
-        cardState.el.querySelector('[data-query-checked]')?.replaceChildren(document.createTextNode(fmtDate(lastQuery)));
 
         updateDebug(cardState, query.debug || {});
 
@@ -150,18 +264,24 @@
             error.textContent = message ? `[${query.debug?.last_error_code || 'QUERY_ERROR'}] ${message}` : '';
             error.classList.toggle('hidden', !message);
         }
-
-        if (['online', 'running', 'starting', 'queued'].includes(status)) {
-            cardState.failCount = 0;
-            cardState.nextDelay = backoffSteps[0];
-        }
     };
 
     const applyFailureBackoff = (cardState, error) => {
+        const query = error?.context?.query;
+        const hasRuntimeStatus = isRuntimeRunning(query?.runtime_status) !== null;
+        if (hasRuntimeStatus) cardState.runtimeStatus = query.runtime_status;
+        if (query && (hasRuntimeStatus || Object.hasOwn(defaultQueryStatusLabels, query.display_status))) {
+            setStatusBadge(cardState, query.display_status);
+            const checkedAt = getQueryCheckedAt(query);
+            if (checkedAt) setQueryCheckedAt(cardState, checkedAt);
+        }
+
         cardState.failCount += 1;
+        if (hasRuntimeStatus) updateProcessStatus(cardState);
+        if (hasRuntimeStatus || cardState.failCount >= 3) {
+            updatePowerAvailability(cardState, 'unknown');
+        }
         if (cardState.failCount >= 3) {
-            setStatusBadge(cardState, labels.queryUnknown, statusClass('unknown'));
-            updateRestartAvailability(cardState, 'unknown');
             cardState.nextDelay = cardState.failCount >= 5 ? backoffSteps[2] : backoffSteps[1];
         }
         errors.showAll(inlineError, error);
@@ -176,6 +296,8 @@
             const finishedAt = window.performance?.now ? window.performance.now() : Date.now();
             const clientLatencyMs = Number(finishedAt - startedAt);
             applyQuery(cardState, payload.data?.query || {}, clientLatencyMs);
+            cardState.failCount = 0;
+            cardState.nextDelay = backoffSteps[0];
             errors.clearInline(inlineError);
         } catch (error) {
             applyFailureBackoff(cardState, error);
@@ -224,6 +346,9 @@
             cardState.powerPending = false;
             button.disabled = false;
             button.textContent = oldLabel;
+            if (isRuntimeRunning(cardState.runtimeStatus) !== null) {
+                updatePowerAvailability(cardState, 'unknown');
+            }
         }
     };
 

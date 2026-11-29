@@ -107,17 +107,6 @@ func handleInstanceAddonInstallUpdate(job jobs.Job, isUpdate bool) (jobs.Result,
 		destDir = filepath.Join(instanceDir, cleanSubdir)
 	}
 
-	if isUpdate {
-		manifestPath := addonManifestPath(instanceDir, pluginID)
-		manifest, err := readAddonManifest(manifestPath)
-		if err == nil {
-			if err := removeAddonEntries(instanceDir, manifest.Entries); err != nil {
-				return failureResult(job.ID, err)
-			}
-			_ = os.Remove(manifestPath)
-		}
-	}
-
 	tempDir, err := os.MkdirTemp("", "easywi-addon-")
 	if err != nil {
 		return failureResult(job.ID, fmt.Errorf("create temp dir: %w", err))
@@ -133,6 +122,17 @@ func handleInstanceAddonInstallUpdate(job jobs.Job, isUpdate bool) (jobs.Result,
 
 	if err := verifyAddonChecksum(archivePath, checksum); err != nil {
 		return failureResult(job.ID, err)
+	}
+
+	if isUpdate {
+		manifestPath := addonManifestPath(instanceDir, pluginID)
+		manifest, err := readAddonManifest(manifestPath)
+		if err == nil {
+			if err := removeAddonEntries(instanceDir, manifest.Entries); err != nil {
+				return failureResult(job.ID, err)
+			}
+			_ = os.Remove(manifestPath)
+		}
 	}
 
 	var entries []string
@@ -181,6 +181,11 @@ func handleInstanceAddonInstallUpdate(job jobs.Job, isUpdate bool) (jobs.Result,
 
 	if err := chownAddonEntries(instanceDir, job.Payload, entries); err != nil {
 		return failureResult(job.ID, err)
+	}
+	if cleanSubdir == filepath.Join("game", "csgo") && strings.Contains(strings.ToLower(pluginName), "metamod") {
+		if err := ensureCS2MetamodSearchPath(instanceDir); err != nil {
+			return failureResult(job.ID, fmt.Errorf("update CS2 gameinfo.gi: %w", err))
+		}
 	}
 
 	manifest := addonManifest{

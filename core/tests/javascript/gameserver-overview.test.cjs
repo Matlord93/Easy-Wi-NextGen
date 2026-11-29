@@ -5,9 +5,14 @@ const vm = require('node:vm');
 const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../../public/js/gameserver/overview-app.js'), 'utf8');
 
-async function overview() {
+async function overview(initialQuery = {online: false}) {
     const handlers = new Map(), requests = [], navigation = [], toasts = [], failures = [];
     const state = {textContent: 'stopped'};
+    const liveState = {textContent: 'Unbekannt'};
+    const queryCard = {
+        dataset: {queryStatusLabels: JSON.stringify({online: 'Online', offline: 'Offline', lan: 'LAN-Modus', crashed: 'Abgestürzt', unknown: 'Unbekannt'})},
+        querySelectorAll: selector => selector === '[data-query-status]' ? [liveState] : [],
+    };
     const buttons = ['start', 'stop', 'restart'].map(action => ({
         dataset: {powerAction: action}, disabled: false, textContent: action,
         classList: {toggle() {}},
@@ -19,15 +24,18 @@ async function overview() {
         dataset: {powerUrl: '/power', powerRedirectUrl: '/instances/1/tasks', urlQuery: '/query'},
         querySelectorAll: () => buttons,
     };
-    let resolvePower, rejectPower;
+    let resolvePower, rejectPower, poll;
+    let query = initialQuery;
     const window = {
         location: {assign: url => navigation.push(url)},
-        setInterval: () => 1, clearInterval() {}, addEventListener() {},
+        setInterval: callback => {poll = callback; return 1;}, clearInterval() {}, addEventListener() {},
         EasyWiGameserver: {
             domMount: {mount: () => root},
             errors: {clearInline() {}, showToast: notice => toasts.push(notice), showAll: (element, error) => failures.push(error)},
             apiClient: {request: (url, options) => {
-                if (url === '/query') return Promise.resolve({data: {query: {online: false}}});
+                if (url === '/query') {
+                    return query.errorEnvelope ? Promise.reject(query.errorEnvelope) : Promise.resolve({data: {query}});
+                }
                 requests.push({url, action: JSON.parse(options.body).action, method: options.method});
                 return new Promise((resolve, reject) => {resolvePower = resolve; rejectPower = reject;});
             }},
@@ -35,10 +43,10 @@ async function overview() {
     };
     vm.runInNewContext(source, {
         window,
-        document: {hidden: false, querySelector: () => null, getElementById: id => id === 'gameserver-overview-state' ? state : {}, addEventListener() {}},
+        document: {hidden: false, querySelector: () => queryCard, getElementById: id => id === 'gameserver-overview-state' ? state : {}, addEventListener() {}},
     });
-    await Promise.resolve();
-    return {buttons, state, requests, navigation, toasts, failures, click: action => handlers.get(action)(), succeed: data => resolvePower({data, request_id: 'power-request'}), fail: error => rejectPower(error)};
+    await new Promise(resolve => setImmediate(resolve));
+    return {buttons, state, liveState, requests, navigation, toasts, failures, click: action => handlers.get(action)(), succeed: data => resolvePower({data, request_id: 'power-request'}), fail: error => rejectPower(error), poll: nextQuery => {query = nextQuery; return poll();}};
 }
 
 for (const action of ['start', 'stop', 'restart']) {
@@ -73,4 +81,29 @@ test('a rejected power action stays visible on the overview without a success no
     assert.equal(app.toasts.length, 0);
     assert.equal(app.state.textContent, 'stopped');
     assert.equal(app.buttons.every(button => !button.disabled), true);
+});
+
+test('live status keeps the last measurement during queued checks and updates on confirmed states', async () => {
+    const app = await overview({supported: true, display_status: 'online'});
+    assert.equal(app.liveState.textContent, 'Online');
+    await app.poll({supported: true, status: 'queued', online: false});
+    assert.equal(app.liveState.textContent, 'Online');
+    await app.poll({supported: true, status: 'starting', display_status: null, online: false});
+    assert.equal(app.liveState.textContent, 'Online');
+    await app.poll({supported: true, status: 'offline', display_status: 'lan', online: false});
+    assert.equal(app.liveState.textContent, 'LAN-Modus');
+    await app.poll({supported: false, display_status: 'crashed'});
+    assert.equal(app.liveState.textContent, 'Abgestürzt');
+    await app.poll({supported: true, display_status: 'offline'});
+    assert.equal(app.liveState.textContent, 'Offline');
+});
+
+test('a measured status in a query error response still updates the live status', async () => {
+    const app = await overview({supported: true, display_status: 'online'});
+    const failure = {message: 'Protocol error', context: {query: {supported: true, display_status: 'crashed'}}};
+
+    await app.poll({errorEnvelope: failure});
+
+    assert.equal(app.liveState.textContent, 'Abgestürzt');
+    assert.deepEqual(app.failures, [failure]);
 });

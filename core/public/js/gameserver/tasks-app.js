@@ -30,6 +30,9 @@
         logs: 'Logs',
         cancel: 'Cancel',
         loadingLogs: 'Loading logs for %id%…',
+        waitingForLogs: 'Waiting for the first log entry…',
+        noLogs: 'No logs were saved for this task.',
+        logsUnavailable: 'The logs could not be loaded.',
         cancelConfirm: 'Cancel task %id%?',
     };
     let i18n = defaultI18n;
@@ -45,8 +48,7 @@
 
     const jobsBody = document.getElementById('gs-tasks-list');
     const logsBox = document.getElementById('gs-tasks-logs');
-    let selectedTaskId = null;
-    let cursor = '';
+    let selection = null;
     let poll = null;
 
     const taskLabel = (task) => `${task.type || 'task'} #${task.id}`;
@@ -62,7 +64,6 @@
         }
         items.forEach((entry) => {
             const line = document.createElement('div');
-            line.className = 'text-xs text-slate-300';
             line.textContent = `[${entry.created_at || '-'}] ${entry.message || ''}`;
             logsBox.appendChild(line);
         });
@@ -110,21 +111,38 @@
         });
     };
 
-    const loadLogs = async () => {
-        if (!selectedTaskId) {
+    const loadLogs = async (current) => {
+        if (!mount.isConnected) {
             return;
         }
         try {
-            const query = cursor
-                ? `?task_id=${encodeURIComponent(selectedTaskId)}&cursor=${encodeURIComponent(cursor)}`
-                : `?task_id=${encodeURIComponent(selectedTaskId)}`;
-            const payload = await apiClient.request(`${mount.dataset.urlLogs}${query}`);
+            const query = new URLSearchParams({ task_id: current.id, cursor: current.cursor });
+            const payload = await apiClient.request(`${mount.dataset.urlLogs}?${query}`);
+            if (selection !== current) {
+                return;
+            }
             errors.clearInline(errorPanel);
             const data = payload.data || {};
             appendLogs(data.logs || []);
-            cursor = data.cursor || cursor;
+            if (data.failure) {
+                appendLogs([data.failure]);
+            }
+            current.cursor = data.cursor || current.cursor;
+            if (logsBox.dataset.empty === '1') {
+                logsBox.textContent = tr(data.finished ? 'noLogs' : 'waitingForLogs');
+            }
+            if (data.has_more || !data.finished) {
+                poll = window.setTimeout(() => loadLogs(current), data.has_more ? 0 : 2000);
+            } else {
+                await loadTasks();
+            }
         } catch (error) {
-            errors.showAll(errorPanel, error);
+            if (selection === current) {
+                if (logsBox.dataset.empty === '1') {
+                    logsBox.textContent = tr('logsUnavailable');
+                }
+                errors.showAll(errorPanel, error);
+            }
         }
     };
 
@@ -141,15 +159,11 @@
     mount.addEventListener('click', async (event) => {
         const openBtn = event.target.closest('[data-open]');
         if (openBtn) {
-            selectedTaskId = openBtn.dataset.open;
-            cursor = '';
+            window.clearTimeout(poll);
+            selection = { id: openBtn.dataset.open, cursor: '' };
             logsBox.dataset.empty = '1';
-            logsBox.textContent = tr('loadingLogs', { id: selectedTaskId });
-            await loadLogs();
-            if (poll) {
-                window.clearInterval(poll);
-            }
-            poll = window.setInterval(loadLogs, 2000);
+            logsBox.textContent = tr('loadingLogs', { id: selection.id });
+            await loadLogs(selection);
             return;
         }
 

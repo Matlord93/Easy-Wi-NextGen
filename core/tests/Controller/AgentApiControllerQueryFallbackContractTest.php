@@ -4,6 +4,18 @@ declare(strict_types=1);
 
 namespace App\Tests\Controller;
 
+use App\Module\Core\Application\AuditLoggerInterface;
+use App\Module\Core\Domain\Entity\Agent;
+use App\Module\Core\Domain\Entity\Instance;
+use App\Module\Core\Domain\Entity\Job;
+use App\Module\Core\Domain\Entity\Template;
+use App\Module\Core\Domain\Entity\User;
+use App\Module\Core\Domain\Enum\InstanceStatus;
+use App\Module\Core\Domain\Enum\JobResultStatus;
+use App\Module\Core\Domain\Enum\UserType;
+use App\Module\PanelCustomer\UI\Controller\Api\AgentApiController;
+use App\Repository\InstanceRepositoryInterface;
+use Doctrine\ORM\EntityManagerInterface;
 use PHPUnit\Framework\TestCase;
 
 final class AgentApiControllerQueryFallbackContractTest extends TestCase
@@ -29,6 +41,41 @@ final class AgentApiControllerQueryFallbackContractTest extends TestCase
 
         self::assertStringContainsString('$job->getStatus()->isTerminal()', $controller);
         self::assertStringContainsString('Job is already completed by another agent.', $controller);
+    }
+
+    public function testQueryRuntimeObservationIsIndependentOfNetworkStatus(): void
+    {
+        $instance = $this->createInstance();
+        $method = new \ReflectionMethod(AgentApiController::class, 'applyInstanceQueryUpdatesFromJob');
+        $job = new Job('instance.query.check', ['instance_id' => '1', 'runtime_status_check' => true]);
+        $completedAt = new \DateTimeImmutable();
+
+        $method->invoke($this->createQueryController($instance), $job, JobResultStatus::Failed, 'node-1', [
+            'status' => 'unknown',
+            'message' => 'Unsupported query type',
+            'runtime_status' => 'crashed',
+        ], $completedAt);
+
+        self::assertSame('unknown', $instance->getQueryStatusCache()['status']);
+        self::assertSame('crashed', $instance->getQueryStatusCache()['runtime_status']);
+        self::assertSame($completedAt, $instance->getQueryCheckedAt());
+    }
+
+    public function testResultsFromQueriesQueuedBeforePowerActionDoNotRestoreOldStatus(): void
+    {
+        $instance = $this->createInstance();
+        $job = new Job('instance.query.check', ['instance_id' => '1', 'runtime_status_check' => true]);
+        $invalidatedAt = $job->getCreatedAt()->modify('+1 second');
+        $cache = ['status' => 'offline', 'invalidated_at' => $invalidatedAt->format(DATE_RFC3339_EXTENDED)];
+        $instance->setQueryStatusCache($cache);
+        $method = new \ReflectionMethod(AgentApiController::class, 'applyInstanceQueryUpdatesFromJob');
+
+        $method->invoke($this->createQueryController($instance), $job, JobResultStatus::Succeeded, 'node-1', [
+            'status' => 'online',
+            'runtime_status' => 'running',
+        ], $invalidatedAt->modify('+1 second'));
+
+        self::assertSame($cache, $instance->getQueryStatusCache());
     }
 
 
@@ -81,4 +128,29 @@ final class AgentApiControllerQueryFallbackContractTest extends TestCase
         self::assertStringContainsString('Job lock expired; marked failed without retry.', $controller);
     }
 
+    private function createInstance(): Instance
+    {
+        return new Instance(
+            new User('customer@example.test', UserType::Customer),
+            new Template('cs2', 'Counter-Strike 2', null, null, null, [], '', [], [], [], [], '', '', [], []),
+            new Agent('node-1', []),
+            100,
+            4096,
+            20,
+            null,
+            InstanceStatus::Running,
+        );
+    }
+
+    private function createQueryController(Instance $instance): AgentApiController
+    {
+        $controller = (new \ReflectionClass(AgentApiController::class))->newInstanceWithoutConstructor();
+        $repository = $this->createStub(InstanceRepositoryInterface::class);
+        $repository->method('find')->willReturn($instance);
+        new \ReflectionProperty($controller, 'instanceRepository')->setValue($controller, $repository);
+        new \ReflectionProperty($controller, 'entityManager')->setValue($controller, $this->createStub(EntityManagerInterface::class));
+        new \ReflectionProperty($controller, 'auditLogger')->setValue($controller, $this->createStub(AuditLoggerInterface::class));
+
+        return $controller;
+    }
 }

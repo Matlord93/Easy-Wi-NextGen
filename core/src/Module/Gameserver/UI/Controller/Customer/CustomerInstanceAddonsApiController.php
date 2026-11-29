@@ -14,16 +14,20 @@ use App\Module\Core\Application\DiskEnforcementService;
 use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Core\Domain\Entity\Job;
 use App\Module\Core\Domain\Entity\User;
+use App\Module\Core\Domain\Enum\JobStatus;
 use App\Module\Core\Domain\Enum\UserType;
-use App\Module\Gameserver\Application\GithubReleaseAssetUrlResolver;
+use App\Module\Gameserver\Application\InstanceAddonJobPayload;
 use App\Module\Gameserver\Application\InstanceAddonResolver;
 use App\Repository\InstanceRepositoryInterface;
 use App\Repository\JobRepositoryInterface;
+use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Exception\JsonException;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\HttpKernel\Exception\UnauthorizedHttpException;
+use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\Messenger\Stamp\HandledStamp;
 use Symfony\Component\Routing\Attribute\Route;
@@ -38,7 +42,9 @@ final class CustomerInstanceAddonsApiController
         private readonly DiskEnforcementService $diskEnforcementService,
         private readonly InstanceAddonResolver $instanceAddonResolver,
         private readonly MessageBusInterface $messageBus,
-        private readonly ?GithubReleaseAssetUrlResolver $githubReleaseAssetUrlResolver = null,
+        private readonly InstanceAddonJobPayload $jobPayload,
+        private readonly EntityManagerInterface $entityManager,
+        private readonly LockFactory $locks,
     ) {
     }
 
@@ -55,7 +61,39 @@ final class CustomerInstanceAddonsApiController
 
         return $this->apiOk($request, [
             'addons' => $this->instanceAddonResolver->resolve($instance),
+            'auto_update' => $instance->isAddonAutoUpdate(),
+            'job_pending' => $this->jobRepository->findLatestForInstance($id, 1, [
+                'instance.addon.install', 'instance.addon.update', 'instance.addon.remove',
+            ], [JobStatus::Queued, JobStatus::Claimed, JobStatus::Running]) !== [],
         ]);
+    }
+
+    #[Route(path: '/api/v1/customer/instances/{id}/addons/update-policy', name: 'customer_instance_addons_update_policy_v1', methods: ['PUT'])]
+    public function updatePolicy(Request $request, int $id): JsonResponse
+    {
+        try {
+            $instance = $this->findCustomerInstance($this->requireCustomer($request), $id);
+            $enabled = $request->toArray()['auto_update'] ?? null;
+        } catch (JsonException) {
+            return $this->apiError($request, 'INVALID_INPUT', 'Invalid JSON payload.', JsonResponse::HTTP_UNPROCESSABLE_ENTITY);
+        } catch (\Throwable $exception) {
+            return $this->mapException($request, $exception);
+        }
+        if (!is_bool($enabled)) {
+            return $this->apiError($request, 'INVALID_INPUT', 'auto_update must be true or false.', JsonResponse::HTTP_UNPROCESSABLE_ENTITY);
+        }
+        $lock = $this->locks->createLock('gameserver.addon.'.$id);
+        if (!$lock->acquire()) {
+            return $this->apiError($request, 'CONFLICT', 'Another update is being queued. Try again in a moment.', JsonResponse::HTTP_CONFLICT);
+        }
+        try {
+            $instance->setAddonAutoUpdate($enabled);
+            $this->entityManager->flush();
+        } finally {
+            $lock->release();
+        }
+
+        return $this->apiOk($request, ['auto_update' => $instance->isAddonAutoUpdate()]);
     }
 
     #[Route(path: '/api/instances/{id}/addons/health', name: 'customer_instance_addons_health', methods: ['GET'])]
@@ -69,7 +107,7 @@ final class CustomerInstanceAddonsApiController
             return $this->mapException($request, $exception);
         }
 
-        $addons = $this->instanceAddonResolver->resolve($instance);
+        $addons = $this->instanceAddonResolver->resolve($instance, checkUpdates: false);
 
         return $this->apiOk($request, [
             'supports_addons' => $addons !== [],
@@ -106,7 +144,7 @@ final class CustomerInstanceAddonsApiController
             $customer = $this->requireCustomer($request);
             $instance = $this->findCustomerInstance($customer, $id);
             $payload = $request->toArray();
-        } catch (\JsonException) {
+        } catch (JsonException) {
             return $this->apiError($request, 'INVALID_INPUT', 'Invalid JSON payload.', JsonResponse::HTTP_UNPROCESSABLE_ENTITY);
         } catch (\Throwable $exception) {
             return $this->mapException($request, $exception);
@@ -151,7 +189,7 @@ final class CustomerInstanceAddonsApiController
             return $this->apiError($request, 'NOT_INSTALLED', 'Addon is not installed on this instance.', JsonResponse::HTTP_CONFLICT);
         }
 
-        if ($action === 'update' && ($addonState['update_available'] ?? false) !== true) {
+        if ($action === 'update' && ($addonState['update_available'] ?? false) !== true && ($payload['reinstall'] ?? false) !== true) {
             return $this->apiError($request, 'CONFLICT', 'No update is available for this addon.', JsonResponse::HTTP_CONFLICT);
         }
 
@@ -186,28 +224,19 @@ final class CustomerInstanceAddonsApiController
             return $this->apiError($request, 'CONFLICT', $blockMessage, JsonResponse::HTTP_CONFLICT);
         }
 
-        $resolvedDownloadUrl = $this->githubReleaseAssetUrlResolver?->resolve($addon->getDownloadUrl()) ?? $addon->getDownloadUrl();
-        if (str_starts_with($addon->getDownloadUrl(), 'github://') && $resolvedDownloadUrl === $addon->getDownloadUrl()) {
+        $jobPayload = $this->jobPayload->build($instance, $addon, $action);
+        if ($jobPayload === null) {
             return $this->apiError($request, 'UPSTREAM_ERROR', 'Unable to resolve GitHub latest-release asset URL for this addon.', JsonResponse::HTTP_BAD_GATEWAY);
         }
 
-        $payload = [
-            'instance_id' => (string) ($instance->getId() ?? ''),
-            'customer_id' => (string) $customer->getId(),
-            'node_id' => $instance->getNode()->getId(),
-            'agent_id' => $instance->getNode()->getId(),
-            'plugin_id' => (string) ($addon->getId() ?? ''),
-            'plugin_name' => $addon->getName(),
-            'plugin_version' => $addon->getVersion(),
-            'plugin_checksum' => $addon->getChecksum(),
-            'plugin_download_url' => $resolvedDownloadUrl,
-            'plugin_install_mode' => $addon->getInstallMode(),
-            'plugin_extract_subdir' => $addon->getExtractSubdir() ?? '',
-        ] + $this->buildCs2MetamodGameInfoPatchPayload($instance, $addon, $action);
+        $jobPayload += $this->buildCs2MetamodGameInfoPatchPayload($instance, $addon, $action);
 
-        $message = new InstanceActionMessage(sprintf('instance.addon.%s', $action), EntityIdentifier::require($customer->getId()), EntityIdentifier::require($instance->getId()), $payload);
+        $message = new InstanceActionMessage(sprintf('instance.addon.%s', $action), EntityIdentifier::require($customer->getId()), EntityIdentifier::require($instance->getId()), $jobPayload);
 
         $result = $this->dispatch($message);
+        if (($result['conflict'] ?? null) === true) {
+            return $this->apiError($request, 'CONFLICT', 'Another operation is already running on this instance.', JsonResponse::HTTP_CONFLICT);
+        }
         if (!is_array($result) || !is_string($result['job_id'] ?? null)) {
             return $this->apiError($request, 'INTERNAL_ERROR', 'Unable to queue addon action.', JsonResponse::HTTP_INTERNAL_SERVER_ERROR);
         }

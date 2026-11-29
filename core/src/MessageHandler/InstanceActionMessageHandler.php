@@ -22,8 +22,10 @@ use App\Repository\BackupDefinitionRepository;
 use App\Repository\BackupRepository;
 use App\Repository\InstanceRepositoryInterface;
 use App\Repository\InstanceScheduleRepository;
+use App\Repository\JobRepositoryInterface;
 use App\Repository\UserRepositoryInterface;
 use Doctrine\ORM\EntityManagerInterface;
+use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Messenger\Attribute\AsMessageHandler;
 
 #[AsMessageHandler]
@@ -38,6 +40,8 @@ final class InstanceActionMessageHandler
         private readonly AuditLoggerInterface $auditLogger,
         private readonly JobLogger $jobLogger,
         private readonly EntityManagerInterface $entityManager,
+        private readonly JobRepositoryInterface $jobRepository,
+        private readonly LockFactory $locks,
     ) {
     }
 
@@ -60,8 +64,44 @@ final class InstanceActionMessageHandler
             'instance.schedule.update' => $this->handleScheduleUpdate($instance, $actor, $payload),
             'instance.backup.create' => $this->handleBackupCreate($instance, $actor, $payload),
             'instance.backup.restore' => $this->handleBackupRestore($instance, $actor, $payload),
+            'instance.addon.install', 'instance.addon.update', 'instance.addon.remove' => $this->handleAddonJob($instance, $actor, $action, $payload),
             default => $this->handleAgentJob($instance, $actor, $action, $payload),
         };
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     * @return array{job_id: string}|array{conflict: true}
+     */
+    private function handleAddonJob(Instance $instance, ?\App\Module\Core\Domain\Entity\User $actor, string $action, array $payload): array
+    {
+        $id = $instance->getId() ?? 0;
+        $lock = $this->locks->createLock('gameserver.addon.'.$id);
+        if (!$lock->acquire()) {
+            return ['conflict' => true];
+        }
+
+        try {
+            if (($payload['automatic'] ?? false) === true) {
+                $this->entityManager->refresh($instance);
+                if (!$instance->isAddonAutoUpdate() || $instance->getStatus() !== \App\Module\Core\Domain\Enum\InstanceStatus::Stopped) {
+                    return ['conflict' => true];
+                }
+            }
+
+            $blocking = $this->jobRepository->findLatestForInstance($id, 1, [
+                'instance.addon.install', 'instance.addon.update', 'instance.addon.remove',
+                'instance.start', 'instance.stop', 'instance.restart', 'instance.reinstall',
+                'sniper.install', 'sniper.update', 'instance.backup.create', 'instance.backup.restore',
+            ], [JobStatus::Queued, JobStatus::Claimed, JobStatus::Running]);
+            if ($blocking !== []) {
+                return ['conflict' => true];
+            }
+
+            return $this->handleAgentJob($instance, $actor, $action, $payload);
+        } finally {
+            $lock->release();
+        }
     }
 
     /**
