@@ -22,6 +22,7 @@ class Agent
     public const string STATUS_ACTIVE = 'active';
     public const string STATUS_OFFLINE = 'offline';
     public const string STATUS_DECOMMISSIONED = 'decommissioned';
+    public const int ACTIVE_HEARTBEAT_TIMEOUT_SECONDS = 180;
 
     #[ORM\Id]
     #[ORM\Column(length: 64)]
@@ -477,7 +478,7 @@ class Agent
 
         $now = $now ?? new \DateTimeImmutable();
         $secondsSinceHeartbeat = $now->getTimestamp() - $heartbeatAt->getTimestamp();
-        if ($secondsSinceHeartbeat <= 180) {
+        if ($secondsSinceHeartbeat <= self::ACTIVE_HEARTBEAT_TIMEOUT_SECONDS) {
             return self::STATUS_ACTIVE;
         }
 

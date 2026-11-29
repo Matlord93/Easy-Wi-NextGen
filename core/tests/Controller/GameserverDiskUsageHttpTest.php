@@ -9,6 +9,7 @@ use App\Module\Core\Application\EncryptionServiceInterface;
 use App\Module\Core\Application\Scheduler\CentralSchedulerRunner;
 use App\Module\Core\Domain\Entity\Job;
 use App\Module\Core\Domain\Enum\JobStatus;
+use App\Repository\AgentRepositoryInterface;
 use App\Repository\JobRepositoryInterface;
 use Doctrine\ORM\EntityManagerInterface;
 use PHPUnit\Framework\Attributes\WithEnvironmentVariable;
@@ -32,10 +33,10 @@ final class GameserverDiskUsageHttpTest extends AbstractWebTestCase
         $node = $instance->getNode();
         $node->setSecretPayload(self::getContainer()->get(EncryptionServiceInterface::class)->encrypt(self::SECRET));
         $node->setDiskScanIntervalSeconds(60);
-        $node->recordHeartbeat(['os' => 'linux'], 'test', null, status: 'active');
         $instance->setInstanceBaseDir('/srv/game volume');
         $instance->setInstallPath('/srv/game volume/customer/game');
         self::getContainer()->get(EntityManagerInterface::class)->flush();
+        $this->heartbeat($client, 40, 'ok');
 
         $client->request('GET', '/');
         $client->request('POST', '/login', ['email' => 'instance-customer@example.test', 'password' => 'P@ssw0rd!']);
@@ -56,6 +57,7 @@ final class GameserverDiskUsageHttpTest extends AbstractWebTestCase
         $this->assertDiskCard($client, $url, 'current', '2.0 MB');
         self::assertSame('skipped', $scheduler->runNow('core.disk_scan', 'system', 'core.disk_scan', $now->modify('+30 seconds'))->status);
 
+        $this->heartbeat($client, 87, 'warning');
         $next = $now->modify('+61 seconds');
         self::assertSame('success', $scheduler->runNow('core.disk_scan', 'system', 'core.disk_scan', $next)->status);
         $second = $jobs->findActiveByTypeAndPayloadField('instance.disk.scan', 'instance_id', (string) $id);
@@ -64,6 +66,7 @@ final class GameserverDiskUsageHttpTest extends AbstractWebTestCase
         $this->reportUsage($client, $second, $next, '-1');
         $this->assertDiskCard($client, $url, 'stale', '2.0 MB');
 
+        $this->heartbeat($client, 98, 'critical');
         $retry = $next->modify('+61 seconds');
         self::assertSame('success', $scheduler->runNow('core.disk_scan', 'system', 'core.disk_scan', $retry)->status);
         $third = $jobs->findActiveByTypeAndPayloadField('instance.disk.scan', 'instance_id', (string) $id);
@@ -71,6 +74,7 @@ final class GameserverDiskUsageHttpTest extends AbstractWebTestCase
         self::assertNotSame($second->getId(), $third->getId());
         $this->reportUsage($client, $third, $retry, '3145728');
         $this->assertDiskCard($client, $url, 'current', '3.0 MB');
+        self::assertSame('skipped', $scheduler->runNow('core.disk_scan', 'system', 'core.disk_scan', $retry->modify('+10 minutes'))->status);
     }
 
     private function assertDiskCard(KernelBrowser $client, string $url, string $state, ?string $value = null): void
@@ -94,13 +98,26 @@ final class GameserverDiskUsageHttpTest extends AbstractWebTestCase
         self::getContainer()->get(EntityManagerInterface::class)->flush();
 
         $id = $job->getId();
-        $path = '/api/v1/agent/jobs/'.$id.'/result';
-        $body = json_encode([
+        $this->postAsAgent($client, '/api/v1/agent/jobs/'.$id.'/result', [
             'job_id' => $id,
             'status' => 'success',
             'output' => ['used_bytes' => $bytes],
             'completed_at' => $completedAt->format(DATE_RFC3339),
-        ], JSON_THROW_ON_ERROR);
+        ]);
+    }
+
+    private function heartbeat(KernelBrowser $client, int $diskPercent, string $status): void
+    {
+        $this->postAsAgent($client, '/api/v1/agent/heartbeat', [
+            'version' => 'test',
+            'stats' => ['os' => 'linux', 'metrics' => ['disk' => ['percent' => $diskPercent]]],
+        ]);
+        self::assertSame($status, self::getContainer()->get(AgentRepositoryInterface::class)->find(self::NODE)?->getStatus());
+    }
+
+    private function postAsAgent(KernelBrowser $client, string $path, array $payload): void
+    {
+        $body = json_encode($payload, JSON_THROW_ON_ERROR);
 
         $nonce = bin2hex(random_bytes(16));
         $now = time();

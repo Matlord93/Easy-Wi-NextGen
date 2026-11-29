@@ -26,7 +26,7 @@ type diskEntry struct {
 }
 
 func handleInstanceDiskScan(job jobs.Job) (jobs.Result, func() error) {
-	instanceDir, err := resolveInstanceDir(job.Payload)
+	instanceDir, err := resolveInstanceDiskScanDir(job.Payload, "/home")
 	if err != nil {
 		return failureResult(job.ID, err)
 	}
@@ -64,6 +64,31 @@ func handleInstanceDiskScan(job jobs.Job) (jobs.Result, func() error) {
 		},
 		Completed: time.Now().UTC(),
 	}, nil
+}
+
+func resolveInstanceDiskScanDir(payload map[string]any, legacyBaseDir string) (string, error) {
+	instanceDir, err := resolveInstanceDir(payload)
+	if err == nil {
+		return instanceDir, nil
+	}
+
+	// Provisioning permits existing account directories below /home even after a custom base was set.
+	legacyPath := payloadValue(payload, "instance_dir", "install_path", "root_path", "instance_root")
+	customerID, customerErr := strconv.ParseUint(payloadValue(payload, "customer_id"), 10, 63)
+	instanceID, instanceErr := strconv.ParseUint(payloadValue(payload, "instance_id"), 10, 63)
+	if customerErr != nil || customerID == 0 || instanceErr != nil || instanceID == 0 {
+		return "", err
+	}
+	account := buildInstanceUsername(strconv.FormatUint(customerID, 10), strconv.FormatUint(instanceID, 10))
+	home, ok := gameserverHome(legacyBaseDir, legacyPath, account)
+	if !ok {
+		return "", err
+	}
+	if err := validateGameserverDirectoryPath(home, legacyPath); err != nil {
+		return "", err
+	}
+
+	return filepath.Clean(legacyPath), nil
 }
 
 func handleInstanceDiskTop(job jobs.Job) (jobs.Result, func() error) {

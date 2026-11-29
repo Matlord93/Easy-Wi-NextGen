@@ -1,0 +1,7 @@
+<dd id="gs-instances-disk-{{ instance.id }}" data-disk-state="{{ instance.disk_state }}"
+    data-disk-measurement="{{ instance.disk_measurement_state }}"{% if swap_oob|default(false) %} hx-swap-oob="outerHTML"{% endif %}>
+    {{ instance.disk_used_human }} / {{ instance.disk_limit_human }}
+    {% if instance.disk_measurement_state != 'current' %}
+        <small>{{ ('workspace_disk_' ~ instance.disk_measurement_state)|trans({}, 'panel_modules') }}</small>
+    {% endif %}
+</dd>

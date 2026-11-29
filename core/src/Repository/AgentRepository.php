@@ -26,6 +26,17 @@ final class AgentRepository extends ServiceEntityRepository implements AgentRepo
     }
 
     #[\Override]
+    public function findWithActiveHeartbeat(\DateTimeImmutable $now): array
+    {
+        return EntityQueryResult::all($this->createQueryBuilder('agent')
+            ->where('agent.lastHeartbeatAt >= :cutoff')
+            ->andWhere('agent.status NOT IN (:inactive)')
+            ->setParameter('cutoff', $now->modify(sprintf('-%d seconds', Agent::ACTIVE_HEARTBEAT_TIMEOUT_SECONDS)), \Doctrine\DBAL\Types\Types::DATETIME_IMMUTABLE)
+            ->setParameter('inactive', [Agent::STATUS_REGISTERED, Agent::STATUS_DECOMMISSIONED])
+            ->orderBy('agent.name', 'ASC')->getQuery(), Agent::class);
+    }
+
+    #[\Override]
     public function countHeartbeatStates(\DateTimeImmutable $onlineSince, \DateTimeImmutable $degradedSince): array
     {
         $row = MetricSampleRow::row($this->createQueryBuilder('agent')

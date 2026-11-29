@@ -50,12 +50,11 @@ final readonly class DiskScanScheduler
         $activeScans = $this->jobRepository->findActivePayloadValues('instance.disk.scan', 'instance_id');
         $activeStats = $this->jobRepository->findActivePayloadValues('node.disk.stat', 'node_id');
 
-        $nodes = array_filter($this->agentRepository->findActive(), static function (Agent $node) use ($now): bool {
+        $nodes = array_filter($this->agentRepository->findWithActiveHeartbeat($now), static function (Agent $node): bool {
             $stats = JsonMap::strings($node->getLastHeartbeatStats());
             $metadata = JsonMap::strings($node->getMetadata());
 
-            return $node->resolveLifecycleStatus($now) === Agent::STATUS_ACTIVE
-                && strtolower($stats['os'] ?? $metadata['os'] ?? $metadata['os_type'] ?? 'linux') !== 'windows';
+            return strtolower($stats['os'] ?? $metadata['os'] ?? $metadata['os_type'] ?? 'linux') !== 'windows';
         });
         $instances = $this->instanceRepository->findScanCandidates(array_values($nodes), $now, self::DEFAULT_BATCH_LIMIT, array_keys($activeScans));
         foreach ($instances as $instance) {

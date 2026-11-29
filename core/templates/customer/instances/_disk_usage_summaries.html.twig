@@ -1,0 +1,3 @@
+{% for instance in instances %}
+    {% include 'customer/instances/_disk_usage_summary.html.twig' with {instance: instance, swap_oob: true} only %}
+{% endfor %}

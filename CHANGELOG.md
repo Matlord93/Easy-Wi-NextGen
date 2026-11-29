@@ -9,6 +9,7 @@
 - Die Gameserver-Übersicht zeigt Spieladresse, Spielerzahl, Karte und Speicherbelegung in responsiven Karten. Hell- und Dunkelmodus verwenden die vorhandenen Panel-Farben.
 - Die Suche findet Gameserver nach Name, Spiel, Adresse oder Server-ID. Statusfilter und Zähler folgen dem bestätigten Prozesszustand. Start, Stopp und Neustart sind in jeder Karte erreichbar. Ausgewählte oder alle laufenden Gameserver lassen sich gesammelt neu starten.
 - Übersicht und Detailansicht unterscheiden Online, Offline, LAN-Modus und Abgestürzt. Während einer laufenden Abfrage bleibt der zuletzt bestätigte Status sichtbar. Das Panel verwirft verspätete Ergebnisse von Abfragen, die vor einem Start oder Stopp eingereiht wurden.
+- Die Speicherbelegung in der Gameserver-Übersicht lädt den gespeicherten Messwert einmal pro Minute und beim manuellen Aktualisieren. Der Scheduler plant die Messungen anhand aktueller Agenten-Heartbeats ein, auch bei hoher Auslastung des Agenten.
 
 ### Aufgaben und Logs
 
@@ -23,6 +24,7 @@
 ### Linux-Agent
 
 - Der Agent ermittelt Stopps und Abstürze anhand des systemd-Dienstzustands. Bei unterstützten Source-Servern erkennt er den LAN-Modus anhand der Startkonfiguration. Diese Statusmeldungen stehen nach dem Update von Panel und Linux-Agent zur Verfügung.
+- Linux-Agenten messen bestehende Gameserver unter `/home` auch dann am gespeicherten Installationspfad, wenn inzwischen ein anderer Basisordner konfiguriert ist.
 
 ## 2026-11-26 · v1.0.0-dev.20261126.2
 

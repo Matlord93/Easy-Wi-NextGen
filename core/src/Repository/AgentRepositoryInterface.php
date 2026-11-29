@@ -12,6 +12,9 @@ interface AgentRepositoryInterface extends \App\Repository\EntityRepositoryQuery
     /** @return Agent[] */
     public function findActive(): array;
 
+    /** @return list<Agent> */
+    public function findWithActiveHeartbeat(\DateTimeImmutable $now): array;
+
     /** @return array{total:int,online:int,degraded:int,offline:int} */
     public function countHeartbeatStates(\DateTimeImmutable $onlineSince, \DateTimeImmutable $degradedSince): array;
 }

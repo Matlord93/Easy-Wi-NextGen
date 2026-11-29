@@ -76,12 +76,7 @@
         </div>
         <div>
             <dt>{{ t('customer_instance_disk_used', locale) }}</dt>
-            <dd data-disk-state="{{ instance.disk_state }}">
-                {{ instance.disk_used_human }} / {{ instance.disk_limit_human }}
-                {% if instance.disk_measurement_state != 'current' %}
-                    <small>{{ ('workspace_disk_' ~ instance.disk_measurement_state)|trans({}, 'panel_modules') }}</small>
-                {% endif %}
-            </dd>
+            {% include 'customer/instances/_disk_usage_summary.html.twig' with {instance: instance} only %}
         </div>
     </dl>
 

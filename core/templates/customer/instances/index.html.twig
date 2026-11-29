@@ -73,6 +73,10 @@
             {% endif %}
         </header>
         {% if instances is not empty %}
+            <div id="gs-instances-disk-refresh" hidden
+                 hx-get="{{ path('customer_instances_disk_usage') }}"
+                 hx-trigger="every 60s, click from:#gs-instances-refresh"
+                 hx-swap="none"></div>
             <div id="gs-instances-filters" class="gs-list-filters" hidden>
                 <label class="gs-list-field gs-list-field--search">
                     <span>{{ t('customer_instances_listing_search', locale) }}</span>

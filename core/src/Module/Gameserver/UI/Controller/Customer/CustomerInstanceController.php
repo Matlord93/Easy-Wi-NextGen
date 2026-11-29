@@ -121,6 +121,21 @@ final class CustomerInstanceController
         ]));
     }
 
+    #[Route(path: '/disk-usage', name: 'customer_instances_disk_usage', methods: ['GET'], priority: 1)]
+    public function listDiskUsage(Request $request): Response
+    {
+        $customer = $this->requireCustomer($request);
+        $instances = $this->instanceRepository->findByCustomer($customer);
+        $measurements = array_map(fn (Instance $instance): array => [
+            'id' => $instance->getId(),
+            'disk_state' => $instance->getDiskState()->value,
+        ] + $this->diskUsageFormatter->describeInstance($instance), $instances);
+
+        return new Response($this->twig->render('customer/instances/_disk_usage_summaries.html.twig', [
+            'instances' => $measurements,
+        ]), headers: ['Cache-Control' => 'private, no-store']);
+    }
+
     #[Route(path: '/{id}', name: 'customer_instance_detail', methods: ['GET'])]
     public function show(Request $request, int $id): Response
     {
