@@ -29,7 +29,7 @@ final class OpnsenseTwigExtension extends AbstractExtension
 
     public function enabled(): bool
     {
-        return $this->settings->read()['enabled'] ?? false;
+        return $this->settings->readConfig()['enabled'] ?? false;
     }
 
     public function internalEndpoint(Instance $instance): ?string

@@ -359,7 +359,7 @@ final class AdminChangelogController
         }, $entries);
     }
 
-    private function toDateTime(mixed $value): ?\DateTimeImmutable
+    private function toDateTime(string|int|float|bool|null $value): ?\DateTimeImmutable
     {
         if (!is_string($value) || trim($value) === '') {
             return null;

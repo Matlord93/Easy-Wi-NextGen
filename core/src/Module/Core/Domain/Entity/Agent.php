@@ -436,7 +436,7 @@ class Agent
         } elseif (isset($this->metadata['instance_runtime_limits']) || isset($this->metadata['gameserver_runtime_status'])) {
             // An older agent may omit metadata altogether. Do not retain support
             // for newer runtime operations after a downgrade.
-            $retainedMetadata = $this->metadata;
+            $retainedMetadata = $this->metadata ?? [];
             unset($retainedMetadata['instance_runtime_limits'], $retainedMetadata['gameserver_runtime_status']);
             $this->setMetadata($retainedMetadata);
         }

@@ -11,6 +11,7 @@ use App\Module\Core\Domain\Entity\Site;
 use Symfony\Component\HttpFoundation\IpUtils;
 use Symfony\Component\HttpFoundation\Request;
 
+/** @psalm-import-type SettingValue from AppSettingsService */
 final class CmsMaintenanceService
 {
     public function __construct(private readonly AppSettingsServiceInterface $settingsService)
@@ -108,6 +109,7 @@ final class CmsMaintenanceService
         return array_values($parts);
     }
 
+    /** @param SettingValue $value */
     private function parseDateTime(mixed $value): ?\DateTimeImmutable
     {
         if (!is_string($value)) {

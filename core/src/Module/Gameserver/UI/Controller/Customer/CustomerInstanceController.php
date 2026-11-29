@@ -1277,9 +1277,11 @@ final class CustomerInstanceController
     /** @param array<string, mixed> $querySnapshot */
     private function freshObservedRuntimeStatus(array $querySnapshot): ?string
     {
-        $status = $querySnapshot['runtime_status'] ?? null;
+        if (!isset($querySnapshot['runtime_status']) || !is_string($querySnapshot['runtime_status'])) {
+            return null;
+        }
 
-        return is_string($status) && $this->hasFreshQueryRuntimeStatus($querySnapshot) ? $status : null;
+        return $this->hasFreshQueryRuntimeStatus($querySnapshot) ? $querySnapshot['runtime_status'] : null;
     }
 
 

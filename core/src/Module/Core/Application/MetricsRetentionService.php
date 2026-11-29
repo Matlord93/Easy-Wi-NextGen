@@ -8,6 +8,7 @@ use App\Module\Nodes\Application\Monitoring\InfrastructureHistoryStore;
 use App\Module\Nodes\Application\Monitoring\InfrastructureMonitoringSettings;
 use Symfony\Component\Lock\LockFactory;
 
+/** @psalm-import-type SettingValue from AppSettingsService */
 final readonly class MetricsRetentionService
 {
     public function __construct(private AppSettingsServiceInterface $settings, private RetentionBatchDelete $delete, private InfrastructureHistoryStore $infrastructure, private InfrastructureMonitoringSettings $monitoring, private LockFactory $locks, private \App\Repository\InstanceMetricSampleRepository $instances) {}
@@ -36,6 +37,7 @@ final readonly class MetricsRetentionService
         }
     }
 
+    /** @param SettingValue $value */
     private static function days(mixed $value, int $default): int
     {
         $days = filter_var($value, FILTER_VALIDATE_INT);

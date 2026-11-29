@@ -550,9 +550,10 @@ final class WebinterfaceUpdateService implements WebinterfaceUpdateServiceInterf
         );
     }
 
-    private function createManifestFromPayload(mixed $payload): ?UpdateManifest
+    /** @param array<array-key, mixed>|null $payload */
+    private function createManifestFromPayload(?array $payload): ?UpdateManifest
     {
-        if (!is_array($payload)) {
+        if ($payload === null) {
             return null;
         }
 

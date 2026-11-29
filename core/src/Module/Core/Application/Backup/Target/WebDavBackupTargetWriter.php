@@ -249,6 +249,7 @@ final class WebDavBackupTargetWriter implements BackupArchiveStorageInterface
         return sprintf('%s with status %d (%s).', $prefix, $statusCode, $reason);
     }
 
+    /** @param array<array-key, mixed>|scalar|null $value */
     private static function configText(mixed $value): string
     {
         if (null === $value || is_scalar($value)) {

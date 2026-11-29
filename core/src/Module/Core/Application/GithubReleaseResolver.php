@@ -839,9 +839,10 @@ final class GithubReleaseResolver
         return null;
     }
 
-    private function detectRepositoryVisibility(mixed $payload): string
+    /** @param list<mixed>|null $payload */
+    private function detectRepositoryVisibility(?array $payload): string
     {
-        if (!is_array($payload)) {
+        if ($payload === null) {
             return 'unknown';
         }
         foreach (array_keys($payload) as $index) {

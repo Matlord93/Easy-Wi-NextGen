@@ -917,8 +917,9 @@ final class CustomerInstanceActionApiController
         $lastLog = $normalized === [] ? null : $normalized[array_key_last($normalized)];
         $nextCursor = $lastLog !== null ? (string) $lastLog['id'] : $cursor;
         $failure = null;
-        if (!$hasMore && $job->getStatus() === JobStatus::Failed && $job->getLastError() !== null) {
-            $message = $this->jobPayloadMasker->maskText($job->getLastError());
+        $lastError = $job->getLastError();
+        if (!$hasMore && $job->getStatus() === JobStatus::Failed && $lastError !== null) {
+            $message = $this->jobPayloadMasker->maskText($lastError);
             if (!in_array($message, array_column($normalized, 'message'), true)) {
                 $failure = ['message' => $message, 'created_at' => $job->getUpdatedAt()->format(DATE_ATOM)];
             }

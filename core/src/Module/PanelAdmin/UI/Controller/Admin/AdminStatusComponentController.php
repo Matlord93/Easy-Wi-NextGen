@@ -384,7 +384,7 @@ final class AdminStatusComponentController
         }, $components);
     }
 
-    private function toDateTime(mixed $value): ?\DateTimeImmutable
+    private function toDateTime(string|int|float|bool|null $value): ?\DateTimeImmutable
     {
         if (!is_string($value)) {
             return null;

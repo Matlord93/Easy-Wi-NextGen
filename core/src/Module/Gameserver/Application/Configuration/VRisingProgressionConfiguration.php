@@ -79,7 +79,7 @@ final class VRisingProgressionConfiguration
         return $matches[0] ?? $key;
     }
 
-    private static function value(\stdClass $data, string $key, mixed $default): mixed
+    private static function value(\stdClass $data, string $key, int|bool|null $default): mixed
     {
         $name = self::property($data, $key);
 

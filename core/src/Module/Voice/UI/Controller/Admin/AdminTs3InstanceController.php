@@ -340,7 +340,7 @@ final class AdminTs3InstanceController
     }
 
     /** @param list<string> $errors */
-    private function parsePort(mixed $value, string $label, array &$errors): int
+    private function parsePort(string|int|float|bool|null $value, string $label, array &$errors): int
     {
         if ($value === null || $value === '' || !is_numeric($value)) {
             $errors[] = sprintf('%s must be numeric.', $label);

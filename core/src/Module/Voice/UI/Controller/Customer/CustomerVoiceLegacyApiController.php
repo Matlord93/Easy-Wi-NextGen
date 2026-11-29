@@ -815,9 +815,10 @@ final class CustomerVoiceLegacyApiController
         return trim($requestId);
     }
 
-    private function extractSnapshotContent(mixed $payload): ?string
+    /** @param array<array-key, mixed>|null $payload */
+    private function extractSnapshotContent(?array $payload): ?string
     {
-        if (!is_array($payload)) {
+        if ($payload === null) {
             return null;
         }
 
@@ -846,9 +847,10 @@ final class CustomerVoiceLegacyApiController
         return null;
     }
 
-    private function extractAgentError(mixed $payload): string
+    /** @param array<array-key, mixed>|null $payload */
+    private function extractAgentError(?array $payload): string
     {
-        if (!is_array($payload)) {
+        if ($payload === null) {
             return '';
         }
 

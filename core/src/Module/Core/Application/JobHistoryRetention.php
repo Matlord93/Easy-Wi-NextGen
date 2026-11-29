@@ -8,6 +8,7 @@ use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Symfony\Component\Lock\LockFactory;
 
+/** @psalm-import-type SettingValue from AppSettingsService */
 final readonly class JobHistoryRetention
 {
     public function __construct(private Connection $db, private AppSettingsServiceInterface $settings, private JobHistoryPolicy $policy, private LockFactory $locks) {}
@@ -86,6 +87,7 @@ final readonly class JobHistoryRetention
         }
     }
 
+    /** @param SettingValue $value */
     private static function days(mixed $value, int $default): int
     {
         $days = filter_var($value, FILTER_VALIDATE_INT);

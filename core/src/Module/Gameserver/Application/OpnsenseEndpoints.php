@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Module\Gameserver\Application;
 
+use App\Infrastructure\Config\JsonArray;
 use App\Module\Core\Domain\Entity\Instance;
 
 final readonly class OpnsenseEndpoints
@@ -17,8 +18,10 @@ final readonly class OpnsenseEndpoints
     public function manages(Instance $instance): bool
     {
         $config = $this->settings->read();
+        $nodes = JsonArray::orEmpty($config['nodes'] ?? null);
 
-        return ($config['enabled'] ?? false) && isset($config['nodes'][$instance->getNode()->getId()]);
+        // Keep customer addresses hidden until the configured forwarding has been confirmed.
+        return !empty($config['enabled']) && isset($nodes[$instance->getNode()->getId()]);
     }
 
     /**
@@ -30,20 +33,20 @@ final readonly class OpnsenseEndpoints
             return null;
         }
         $pending = ['host' => null, 'port' => null];
-        $config = $this->settings->read();
-        $state = $this->settings->read('state');
-        if (($state['revision'] ?? null) !== $config['revision']) {
+        $config = $this->settings->readConfig();
+        $state = $this->settings->readState();
+        $target = $config['nodes'][$instance->getNode()->getId()] ?? null;
+        if (!isset($config['revision'], $config['public_ip']) || ($state['revision'] ?? null) !== $config['revision'] || $target === null) {
             return $pending;
         }
         $ports = $this->instancePorts->forInstance($instance);
         $primary = $instance->getAssignedPort() ?? ($ports[0]['port'] ?? null);
-        $target = $config['nodes'][$instance->getNode()->getId()];
-        foreach ($state['rules'] as $rule) {
+        foreach ($state['rules'] ?? [] as $rule) {
             if ($rule['instance'] !== $instance->getId() || $rule['target'] !== $target || $rule['port'] !== $primary) {
                 continue;
             }
             foreach ($ports as $port) {
-                if ($port['port'] === $primary && $port['protocol'] === $rule['protocol'] && in_array($port['role'], $config['roles'], true)) {
+                if ($port['port'] === $primary && $port['protocol'] === $rule['protocol'] && in_array($port['role'], $config['roles'] ?? [], true)) {
                     return ['host' => $config['public_ip'], 'port' => $primary];
                 }
             }
@@ -54,7 +57,7 @@ final readonly class OpnsenseEndpoints
 
     public function internalEndpoint(Instance $instance): ?string
     {
-        $config = $this->settings->read();
+        $config = $this->settings->readConfig();
         if (!($config['enabled'] ?? false)) {
             return null;
         }

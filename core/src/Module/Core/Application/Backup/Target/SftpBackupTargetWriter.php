@@ -249,6 +249,7 @@ final readonly class SftpBackupTargetWriter implements BackupArchiveStorageInter
         }
     }
 
+    /** @param array<array-key, mixed>|scalar|null $value */
     private static function text(mixed $value): string
     {
         if (null === $value || is_scalar($value)) {

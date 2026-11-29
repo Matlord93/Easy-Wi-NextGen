@@ -271,9 +271,10 @@ final class AgentJobController
         $this->entityManager->flush();
     }
 
-    private function applyViewerSnapshotCache(\App\Module\AgentOrchestrator\Domain\Entity\AgentJob $job, mixed $resultPayload): void
+    /** @param array<array-key, mixed>|null $resultPayload */
+    private function applyViewerSnapshotCache(AgentJob $job, ?array $resultPayload): void
     {
-        if (!is_array($resultPayload)) {
+        if ($resultPayload === null) {
             return;
         }
 
@@ -306,9 +307,10 @@ final class AgentJobController
         });
     }
 
-    private function applyServerGroupCache(\App\Module\AgentOrchestrator\Domain\Entity\AgentJob $job, mixed $resultPayload): void
+    /** @param array<array-key, mixed>|null $resultPayload */
+    private function applyServerGroupCache(AgentJob $job, ?array $resultPayload): void
     {
-        if (!is_array($resultPayload)) {
+        if ($resultPayload === null) {
             return;
         }
 
@@ -333,9 +335,10 @@ final class AgentJobController
         });
     }
 
-    private function applyServerSummaryCache(\App\Module\AgentOrchestrator\Domain\Entity\AgentJob $job, mixed $resultPayload): void
+    /** @param array<array-key, mixed>|null $resultPayload */
+    private function applyServerSummaryCache(AgentJob $job, ?array $resultPayload): void
     {
-        if (!is_array($resultPayload)) {
+        if ($resultPayload === null) {
             return;
         }
 
@@ -363,9 +366,10 @@ final class AgentJobController
         });
     }
 
-    private function applyServerQueryCache(\App\Module\AgentOrchestrator\Domain\Entity\AgentJob $job, mixed $resultPayload): void
+    /** @param array<array-key, mixed>|null $resultPayload */
+    private function applyServerQueryCache(AgentJob $job, ?array $resultPayload): void
     {
-        if (!is_array($resultPayload)) {
+        if ($resultPayload === null) {
             return;
         }
 

@@ -178,7 +178,7 @@ final class PublicServerController
         return 'unknown';
     }
 
-    private function normalizeFilter(mixed $value): ?string
+    private function normalizeFilter(string|int|float|bool|null $value): ?string
     {
         if (!is_string($value)) {
             return null;

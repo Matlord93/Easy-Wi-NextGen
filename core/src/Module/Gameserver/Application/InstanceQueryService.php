@@ -250,8 +250,9 @@ final class InstanceQueryService
         }
 
         $paths = [];
-        foreach ($template->getConfigFiles() as $file) {
-            $path = ScalarValue::text(JsonArray::orEmpty($file)['path'] ?? null);
+        $configFiles = $template->getConfigFiles();
+        foreach (array_keys($configFiles) as $index) {
+            $path = ScalarValue::text(JsonArray::orEmpty($configFiles[$index])['path'] ?? null);
             if (preg_match('~^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*cfg/server\.cfg$~iD', $path) === 1) {
                 $paths[$path] = $path;
             }
@@ -389,9 +390,9 @@ final class InstanceQueryService
     {
         $normalized = JsonArray::fromValue($cache['result'] ?? null)
             ?? QueryResultNormalizer::fromLegacyCache(JsonMap::fromValue($cache) ?? [], $type);
-        $status = $cache['status'] ?? 'unknown';
-        $runtimeStatus = is_string($cache['runtime_status'] ?? null) ? $cache['runtime_status'] : null;
-        $error = is_string($cache['message'] ?? null) ? $cache['message'] : null;
+        $status = isset($cache['status']) && is_string($cache['status']) ? $cache['status'] : 'unknown';
+        $runtimeStatus = isset($cache['runtime_status']) && is_string($cache['runtime_status']) ? $cache['runtime_status'] : null;
+        $error = isset($cache['message']) && is_string($cache['message']) ? $cache['message'] : null;
 
         if ($status === 'queued') {
             $status = match ($normalized['status'] ?? $normalized['online'] ?? null) {
@@ -403,11 +404,11 @@ final class InstanceQueryService
             };
 
             if ($error === 'Primary query port unreachable, retrying with fallback port.') {
-                $measuredError = $normalized['error'] ?? null;
+                $measuredError = isset($normalized['error']) && is_string($normalized['error']) ? $normalized['error'] : null;
                 if ($measuredError === $error) {
                     $normalized['error'] = null;
                 }
-                $error = is_string($measuredError) && $measuredError !== $error ? $measuredError : null;
+                $error = $measuredError !== $error ? $measuredError : null;
             }
         }
 
@@ -426,7 +427,7 @@ final class InstanceQueryService
         ];
     }
 
-    private function resolveDisplayStatus(mixed $status, ?string $runtimeStatus, string $type): ?string
+    private function resolveDisplayStatus(string $status, ?string $runtimeStatus, string $type): ?string
     {
         if (in_array($runtimeStatus, ['crashed', 'lan', 'offline'], true)) {
             return $runtimeStatus;

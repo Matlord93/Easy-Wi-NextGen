@@ -118,6 +118,7 @@ final class LocalBackupTargetWriter implements BackupTargetWriterInterface
         }
     }
 
+    /** @param array<array-key, mixed>|scalar|null $value */
     private static function configText(mixed $value): string
     {
         if (null === $value || is_scalar($value)) {

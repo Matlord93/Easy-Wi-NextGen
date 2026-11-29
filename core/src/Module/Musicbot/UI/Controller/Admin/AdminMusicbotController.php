@@ -839,7 +839,7 @@ final class AdminMusicbotController
     }
 
     /** @param list<string> $errors */
-    private function parsePositiveInt(mixed $value, string $label, array &$errors): int
+    private function parsePositiveInt(string|int|float|bool|null $value, string $label, array &$errors): int
     {
         if ($value === null || $value === '') {
             return 0;

@@ -94,7 +94,7 @@ final class CustomerInstanceQueryApiController
         $reported = JsonArray::orEmpty($normalized['reported'] ?? null);
 
         $debug = $this->buildDebugContext($instance, $spec, $normalized);
-        $rawError = is_string($normalized['error'] ?? null) ? $normalized['error'] : null;
+        $rawError = isset($normalized['error']) && is_string($normalized['error']) ? $normalized['error'] : null;
         $errorCode = $rawError === null ? null : $this->resolveQueryErrorCode($rawError);
         if ($managed) {
             $debug['resolved_host'] = null;

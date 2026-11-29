@@ -474,7 +474,7 @@ final class AdminPublicServerController
         $this->statusService->queueDueChecks($servers, 25);
     }
 
-    private function toInt(mixed $value): ?int
+    private function toInt(string|int|float|bool|null $value): ?int
     {
         if ($value === null || $value === '') {
             return null;

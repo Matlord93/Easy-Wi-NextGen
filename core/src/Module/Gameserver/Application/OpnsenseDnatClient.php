@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Module\Gameserver\Application;
 
+use App\Infrastructure\Config\JsonArray;
 use App\Module\Core\Application\EncryptionServiceInterface;
 use App\Module\Core\Application\SecretsCryptoInterface;
 use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
@@ -18,6 +19,11 @@ final readonly class OpnsenseDnatClient
     ) {
     }
 
+    /**
+     * @param array{url: string, key: string, secret: string|array<array-key, mixed>} $config
+     * @param array<array-key, mixed> $body
+     * @return array<array-key, mixed>
+     */
     public function request(array $config, string $action, array $body = []): array
     {
         try {
@@ -67,27 +73,38 @@ final readonly class OpnsenseDnatClient
         }
     }
 
+    /**
+     * @param array{url: string, key: string, secret: string|array<array-key, mixed>} $config
+     * @return array<array-key, array<array-key, mixed>>
+     */
     public function listRules(array $config, int $limit = -1): array
     {
         $response = $this->request($config, 'search_rule', ['current' => 1, 'rowCount' => $limit]);
-        if (!isset($response['rows'], $response['total']) || !is_array($response['rows']) || !is_numeric($response['total'])) {
+        $rawRows = JsonArray::fromValue($response['rows'] ?? null);
+        if ($rawRows === null || !is_numeric($response['total'] ?? null)) {
             throw new OpnsenseApiException('OPNsense hat keine gültige NAT-Regelliste geliefert.');
         }
 
         $expected = $limit < 0 ? (int) $response['total'] : min($limit, (int) $response['total']);
-        if (count($response['rows']) < $expected) {
+        if (count($rawRows) < $expected) {
             throw new OpnsenseApiException('OPNsense hat keine vollständige NAT-Regelliste geliefert.');
         }
-        foreach ($response['rows'] as $row) {
-            if (!is_array($row)) {
+        $rows = [];
+        foreach (array_keys($rawRows) as $key) {
+            $row = JsonArray::fromValue($rawRows[$key]);
+            if ($row === null) {
                 throw new OpnsenseApiException('OPNsense hat keine gültige NAT-Regel geliefert.');
             }
+            $rows[$key] = $row;
         }
 
-        return $response['rows'];
+        return $rows;
     }
 
-    /** @return array{revision: string, at: string, ok: bool, duration_ms: int, message: string} */
+    /**
+     * @param array{revision: string} $config
+     * @return array{revision: string, at: string, ok: bool, duration_ms: int, message: string}
+     */
     public function connectionStatus(array $config, int $started, ?OpnsenseApiException $error = null): array
     {
         return [

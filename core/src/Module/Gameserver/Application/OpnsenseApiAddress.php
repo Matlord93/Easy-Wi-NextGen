@@ -21,15 +21,15 @@ final class OpnsenseApiAddress
         }
 
         return strcasecmp($leftParts['host'], $rightParts['host']) === 0
-            && ($leftParts['port'] ?? ($leftParts['scheme'] === 'https' ? 443 : 80))
-                === ($rightParts['port'] ?? ($rightParts['scheme'] === 'https' ? 443 : 80));
+            && ($leftParts['port'] ?? (strtolower($leftParts['scheme'] ?? '') === 'https' ? 443 : 80))
+                === ($rightParts['port'] ?? (strtolower($rightParts['scheme'] ?? '') === 'https' ? 443 : 80));
     }
 
     public static function normalize(string $url): string
     {
         $parts = parse_url($url);
-        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
-        if (!filter_var($url, FILTER_VALIDATE_URL) || !in_array($scheme, ['http', 'https'], true)
+        $scheme = strtolower($parts['scheme'] ?? '');
+        if (!isset($parts['host']) || filter_var($url, FILTER_VALIDATE_URL) === false || !in_array($scheme, ['http', 'https'], true)
             || isset($parts['user']) || isset($parts['pass'])) {
             throw new \InvalidArgumentException('API-Basisadresse: Gib eine gültige HTTP- oder HTTPS-Adresse ein.');
         }

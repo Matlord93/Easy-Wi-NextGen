@@ -90,7 +90,7 @@ final class EasyWiUserImporter
         return new EasyWiMigrationResult('users', $imported, $skipped, $failed, $errors);
     }
 
-    private static function rowId(mixed $id): string
+    private static function rowId(bool|int|float|string|null $id): string
     {
         return is_int($id) || is_string($id) ? (string) $id : '?';
     }

@@ -120,6 +120,7 @@ final class BackupAgent
         return $key;
     }
 
+    /** @param array<array-key, mixed>|scalar|null $value */
     private static function configText(mixed $value): string
     {
         if ($value === null || is_scalar($value)) {

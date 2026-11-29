@@ -156,11 +156,6 @@ final class DatabaseTableService implements DatabaseTableServiceInterface
         return $value;
     }
 
-    private static function stringValue(mixed $value): string
-    {
-        return (string) self::databaseValue($value);
-    }
-
     private static function quote(\PDO $pdo, string $value): string
     {
         $quoted = $pdo->quote($value);
@@ -231,7 +226,7 @@ final class DatabaseTableService implements DatabaseTableServiceInterface
 
             $colDef = sprintf('`%s` %s %s', str_replace('`', '``', $name), $sqlType, $nullable ? 'NULL' : 'NOT NULL');
             if ($defaultValue !== null && $defaultValue !== '') {
-                $colDef .= ' DEFAULT ' . self::quote($pdo, self::stringValue($defaultValue));
+                $colDef .= ' DEFAULT ' . self::quote($pdo, (string) $defaultValue);
             }
             if ($autoIncrement) {
                 $colDef .= ' AUTO_INCREMENT';
@@ -421,7 +416,7 @@ final class DatabaseTableService implements DatabaseTableServiceInterface
             $rows = $stmt !== false ? self::fetchRows($stmt) : [];
             foreach ($rows as $row) {
                 $cols = array_map(static fn (int|string $col): string => sprintf('`%s`', str_replace('`', '``', (string) $col)), array_keys($row));
-                $vals = array_map(fn (mixed $v): string => $this->sqlValue($pdo, $v), array_values($row));
+                $vals = array_map(fn (bool|int|float|string|null $value): string => $this->sqlValue($pdo, $value), array_values($row));
                 $lines[] = sprintf('INSERT INTO %s (%s) VALUES (%s);', $qTable, implode(', ', $cols), implode(', ', $vals));
             }
             $offset += self::EXPORT_BATCH;
@@ -455,7 +450,7 @@ final class DatabaseTableService implements DatabaseTableServiceInterface
         return $out;
     }
 
-    private function sqlValue(\PDO $pdo, mixed $value): string
+    private function sqlValue(\PDO $pdo, bool|int|float|string|null $value): string
     {
         if ($value === null) {
             return 'NULL';
@@ -467,7 +462,7 @@ final class DatabaseTableService implements DatabaseTableServiceInterface
             return '0x' . strtoupper(bin2hex($value));
         }
 
-        return self::quote($pdo, self::stringValue($value));
+        return self::quote($pdo, (string) $value);
     }
 
     #[\Override]

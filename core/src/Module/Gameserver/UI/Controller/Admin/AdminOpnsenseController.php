@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Module\Gameserver\UI\Controller\Admin;
 
+use App\Infrastructure\Config\JsonArray;
+use App\Infrastructure\Config\ScalarValue;
 use App\Infrastructure\Http\RequestActor;
 use App\Module\Core\Application\AuditLoggerInterface;
 use App\Module\Core\Application\SecretsCryptoInterface;
@@ -26,6 +28,11 @@ use Symfony\Component\Security\Csrf\CsrfToken;
 use Symfony\Component\Security\Csrf\CsrfTokenManagerInterface;
 use Twig\Environment;
 
+/**
+ * @psalm-import-type Config from OpnsenseSettings
+ * @psalm-type FormValues = array{url?: string, key?: string, public_ip?: string, destination?: string,
+ * interface?: string, start?: string, end?: string, roles?: string, nodes?: array<array-key, string>}
+ */
 final readonly class AdminOpnsenseController
 {
     public function __construct(
@@ -50,7 +57,7 @@ final readonly class AdminOpnsenseController
         }
         $activation = $request->attributes->get('_route') === 'admin_opnsense_activation';
         if (!$request->isMethod('POST')) {
-            return $this->render($activation, $this->settings->read(), notice: match ($request->query->getString('notice')) {
+            return $this->render($activation, $this->settings->readConfig(), notice: match ($request->query->getString('notice')) {
                 'test' => 'Der Verbindungstest ist abgeschlossen. Das Ergebnis steht unter API-Verbindung.',
                 'saved' => 'Die OPNsense-Einstellungen wurden gespeichert.',
                 default => null,
@@ -65,14 +72,14 @@ final readonly class AdminOpnsenseController
         if (!$lock->acquire()) {
             return $this->render(
                 $activation,
-                $this->settings->read(),
+                $this->settings->readConfig(),
                 'Der NAT-Abgleich läuft gerade. Speichere gleich erneut. Das API-Secret muss bei Bedarf erneut eingegeben werden.',
                 values: $values,
                 status: Response::HTTP_CONFLICT,
             );
         }
         try {
-            $config = $this->settings->read();
+            $config = $this->settings->readConfig();
             if ($activation) {
                 $config['enabled'] = $request->request->getBoolean('enabled');
             } else {
@@ -86,11 +93,11 @@ final readonly class AdminOpnsenseController
                 }
             }
             $config['revision'] = bin2hex(random_bytes(16));
-            $this->audit->log($actor, $activation ? 'opnsense.module.toggled' : 'opnsense.settings.updated', ['enabled' => $config['enabled']]);
+            $this->audit->log($actor, $activation ? 'opnsense.module.toggled' : 'opnsense.settings.updated', ['enabled' => $config['enabled'] ?? false]);
             $this->settings->save($config);
             [$event, $message] = match (true) {
                 !$activation => ['settings_saved', 'Die OPNsense-Einstellungen wurden gespeichert.'],
-                $config['enabled'] => ['module_enabled', 'Das OPNsense-Modul wurde aktiviert.'],
+                ($config['enabled'] ?? false) => ['module_enabled', 'Das OPNsense-Modul wurde aktiviert.'],
                 default => ['module_disabled', 'Das OPNsense-Modul wurde deaktiviert. Der Zeitplan räumt verwaltete Regeln auf.'],
             };
             $this->settings->recordDiagnostics('settings', [['event' => $event, 'message' => $message]]);
@@ -115,22 +122,22 @@ final readonly class AdminOpnsenseController
             throw new ConflictHttpException('Die NAT-Synchronisierung läuft gerade. Starte den Verbindungstest erneut.');
         }
         try {
-            $config = $this->settings->read();
+            $config = $this->settings->readConfig();
             if (!($config['enabled'] ?? false)) {
                 throw new NotFoundHttpException();
             }
-            if (!isset($config['url'])) {
+            if (!isset($config['url'], $config['key'], $config['secret'], $config['revision'])) {
                 return $this->render(false, $config, 'Speichere die API-Einstellungen vor dem Verbindungstest.');
             }
 
             $started = hrtime(true);
             $failure = null;
             try {
-                $this->client->listRules($config, 1);
+                $this->client->listRules(['url' => $config['url'], 'key' => $config['key'], 'secret' => $config['secret']], 1);
             } catch (OpnsenseApiException $error) {
                 $failure = $error;
             }
-            $health = $this->client->connectionStatus($config, $started, $failure);
+            $health = $this->client->connectionStatus(['revision' => $config['revision']], $started, $failure);
             $this->settings->recordDiagnostics('manual', [[
                 'event' => $health['ok'] ? 'connection_test' : 'connection_failed',
                 'message' => $health['message'],
@@ -142,6 +149,10 @@ final readonly class AdminOpnsenseController
         return new RedirectResponse('/admin/gameservers/opnsense?notice=test', Response::HTTP_SEE_OTHER);
     }
 
+    /**
+     * @param Config $config
+     * @param FormValues|null $values
+     */
     private function render(
         bool $activation,
         array $config,
@@ -154,8 +165,8 @@ final readonly class AdminOpnsenseController
             throw new NotFoundHttpException();
         }
 
-        $state = $this->settings->read('state');
-        $diagnostics = $this->settings->read('diagnostics');
+        $state = $this->settings->readState();
+        $diagnostics = $this->settings->readDiagnostics();
         $health = $diagnostics['health'] ?? null;
         $sync = $diagnostics['sync'] ?? null;
         $revision = $config['revision'] ?? null;
@@ -177,17 +188,27 @@ final readonly class AdminOpnsenseController
         ]), $status ?? ($error === null ? Response::HTTP_OK : Response::HTTP_UNPROCESSABLE_ENTITY));
     }
 
+    /** @return FormValues */
     private function submittedValues(Request $request): array
     {
         $values = $request->request->all();
-        $fields = array_intersect_key($values, array_flip(['url', 'key', 'public_ip', 'destination', 'interface', 'start', 'end', 'roles']));
-        $fields = array_map(static fn (mixed $value): string => is_scalar($value) ? trim((string) $value) : '', $fields);
-        $nodes = is_array($values['nodes'] ?? null) ? $values['nodes'] : [];
-        $fields['nodes'] = array_map(static fn (mixed $value): string => is_scalar($value) ? trim((string) $value) : '', $nodes);
+        $fields = [];
+        foreach (['url', 'key', 'public_ip', 'destination', 'interface', 'start', 'end', 'roles'] as $key) {
+            if (array_key_exists($key, $values)) {
+                $fields[$key] = trim(ScalarValue::text($values[$key]));
+            }
+        }
+        $nodes = JsonArray::orEmpty($values['nodes'] ?? null);
+        $fields['nodes'] = array_map(static fn (mixed $value): string => trim(ScalarValue::text($value)), $nodes);
 
         return $fields;
     }
 
+    /**
+     * @param FormValues $values
+     * @param Config $previous
+     * @return Config
+     */
     private function parseSettings(array $values, #[\SensitiveParameter] string $secret, array $previous): array
     {
         $url = OpnsenseApiAddress::normalize($values['url'] ?? '');
@@ -198,7 +219,8 @@ final readonly class AdminOpnsenseController
         }
 
         $publicIp = $values['public_ip'] ?? '';
-        $destination = ($values['destination'] ?? '') ?: $publicIp;
+        $destination = $values['destination'] ?? '';
+        $destination = $destination === '' || $destination === '0' ? $publicIp : $destination;
         $interface = strtolower($values['interface'] ?? '');
         if (!$this->ipv4($publicIp)) {
             throw new \InvalidArgumentException('Öffentliche IPv4 für Spieler: Gib die öffentliche IPv4-Adresse des Rechenzentrums ein.');
@@ -215,12 +237,13 @@ final readonly class AdminOpnsenseController
         if ($start === false || $end === false || $start < 1 || $end < $start || $end > 65535) {
             throw new \InvalidArgumentException('Gib einen gültigen, reservierten Portbereich an.');
         }
-        $roles = array_values(array_unique(preg_split('/[\s,]+/', $values['roles'] ?? '', -1, PREG_SPLIT_NO_EMPTY) ?: []));
+        $splitRoles = preg_split('/[\s,]+/', $values['roles'] ?? '', -1, PREG_SPLIT_NO_EMPTY);
+        $roles = array_values(array_unique($splitRoles === false ? [] : $splitRoles));
         if ($roles === [] || preg_grep('/^[a-zA-Z0-9_-]{1,80}$/D', $roles, PREG_GREP_INVERT)) {
             throw new \InvalidArgumentException('Gib die Port-Rollen aus den Gameserver-Vorlagen an.');
         }
 
-        $targets = $values['nodes'];
+        $targets = $values['nodes'] ?? [];
         $nodes = [];
         foreach ($this->agents->findAll() as $agent) {
             $ip = $targets[$agent->getId()] ?? '';
@@ -239,7 +262,7 @@ final readonly class AdminOpnsenseController
             throw new \InvalidArgumentException('Gib API-Schlüssel und API-Secret für diese OPNsense an.');
         }
 
-        $encrypted = $previous['secret'] ?? null;
+        $encrypted = $previous['secret'] ?? '';
         if ($newSecret !== '') {
             try {
                 $encrypted = $this->crypto->encrypt($newSecret);

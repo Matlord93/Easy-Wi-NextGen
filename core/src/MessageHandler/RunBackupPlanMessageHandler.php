@@ -98,6 +98,7 @@ final class RunBackupPlanMessageHandler
         }
     }
 
+    /** @param array<array-key, mixed>|scalar|null $value */
     private static function ttl(mixed $value, int $default): int
     {
         $validated = filter_var($value, FILTER_VALIDATE_INT);

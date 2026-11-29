@@ -4,10 +4,18 @@ declare(strict_types=1);
 
 namespace App\Module\Gameserver\Application;
 
+use App\Infrastructure\Config\ScalarValue;
 use App\Repository\InstanceRepositoryInterface;
 use Symfony\Component\HttpFoundation\IpUtils;
 use Symfony\Component\Lock\LockFactory;
 
+/**
+ * @psalm-import-type Config from OpnsenseSettings
+ * @psalm-import-type State from OpnsenseSettings
+ * @psalm-import-type Rule from OpnsenseSettings
+ * @psalm-import-type DiagnosticEvent from OpnsenseSettings
+ * @psalm-import-type Health from OpnsenseSettings
+ */
 final readonly class OpnsensePortSync
 {
     public const LOCK = 'gameserver-opnsense';
@@ -28,21 +36,22 @@ final readonly class OpnsensePortSync
             return false;
         }
         try {
-            $config = $this->settings->read();
-            $previous = $this->settings->read('state');
-            if (!isset($config['url']) || (!($config['enabled'] ?? false) && empty($previous['dirty']) && empty($previous['rules']))) {
+            $config = $this->settings->readConfig();
+            $previous = $this->settings->readState();
+            if (!isset($config['url']) || (!($config['enabled'] ?? false) && !($previous['dirty'] ?? false) && ($previous['rules'] ?? []) === [])) {
                 return false;
             }
             $started = hrtime(true);
             $events = [];
             $health = null;
             $failure = null;
+            $revision = $config['revision'] ?? '';
             try {
                 $this->synchronize($config, $previous, $events, $health);
             } catch (\Throwable $error) {
                 $failure = $error;
                 if ($error instanceof OpnsenseApiException) {
-                    $health = $this->client->connectionStatus($config, $started, $error);
+                    $health = $this->client->connectionStatus(['revision' => $revision], $started, $error);
                 }
             }
             $message = match (true) {
@@ -51,14 +60,13 @@ final readonly class OpnsensePortSync
                 $events !== [] => 'NAT-Abgleich abgeschlossen.',
                 default => 'Die NAT-Regeln sind bereits aktuell.',
             };
-            $diagnostics = $this->settings->read('diagnostics');
-            $lastSync = $diagnostics['sync'] ?? [];
-            if ($failure !== null || $events !== [] || ($lastSync['revision'] ?? null) !== $config['revision']
+            $lastSync = $this->settings->readDiagnostics()['sync'] ?? null;
+            if ($failure !== null || $events !== [] || ($lastSync['revision'] ?? null) !== $revision
                 || !($lastSync['ok'] ?? false)) {
                 $events[] = ['event' => $failure === null ? 'sync_succeeded' : 'sync_failed', 'message' => $message];
             }
             $this->settings->recordDiagnostics($source, $events, $health, [
-                'revision' => $config['revision'],
+                'revision' => $revision,
                 'at' => (new \DateTimeImmutable())->format(DATE_ATOM),
                 'ok' => $failure === null,
                 'message' => $message,
@@ -74,34 +82,55 @@ final readonly class OpnsensePortSync
         }
     }
 
+    /**
+     * @param Config $config
+     * @param State $previous
+     * @param list<DiagnosticEvent> $events
+     * @param Health|null $health
+     * @param-out list<DiagnosticEvent> $events
+     * @param-out Health|null $health
+     */
     private function synchronize(array $config, array $previous, array &$events, ?array &$health): void
     {
+        if (!isset($config['url'], $config['key'], $config['secret'], $config['owner'], $config['revision'], $config['interface'], $config['destination'])
+            || $config['owner'] === '') {
+            throw new OpnsenseSyncException('Die OPNsense-Konfiguration für den NAT-Abgleich ist unvollständig.');
+        }
+
         $conflicts = [];
-        $desired = $config['enabled'] ? $this->desiredRules($config, $conflicts) : [];
+        $desired = [];
+        if ($config['enabled'] ?? false) {
+            if (!isset($config['start'], $config['end'], $config['roles'], $config['nodes'])) {
+                throw new OpnsenseSyncException('Der OPNsense-Portbereich oder die Portzuordnung ist unvollständig.');
+            }
+            $desired = $this->desiredRules($config, $conflicts);
+        }
         $prefix = 'Gameserver '.$config['owner'].' ';
         $owned = [];
         $foreign = [];
+        $apiConfig = ['url' => $config['url'], 'key' => $config['key'], 'secret' => $config['secret']];
         $started = hrtime(true);
-        $rows = $this->client->listRules($config);
-        $health = $this->client->connectionStatus($config, $started);
+        $rows = $this->client->listRules($apiConfig);
+        $health = $this->client->connectionStatus(['revision' => $config['revision']], $started);
         foreach ($rows as $row) {
-            $description = (string) ($row['descr'] ?? '');
+            $description = ScalarValue::text($row['descr'] ?? null);
+            $id = ScalarValue::text($row['uuid'] ?? null);
             if (str_starts_with($description, $prefix)
-                && preg_match('/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/Di', (string) ($row['uuid'] ?? ''))) {
-                $owned[$description][] = $row;
+                && preg_match('/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/Di', $id) === 1) {
+                $owned[$description][] = ['uuid' => $id, 'row' => $row];
             } else {
                 $foreign[] = $row;
             }
         }
 
         foreach ($foreign as $row) {
-            if (($row['disabled'] ?? '0') === '1' || !in_array($config['interface'], explode(',', (string) ($row['interface'] ?? '')), true)) {
+            if (($row['disabled'] ?? '0') === '1' || !in_array($config['interface'], explode(',', ScalarValue::text($row['interface'] ?? null)), true)) {
                 continue;
             }
-            if (!$this->matchesDestination($row, $config)) {
+            if (!$this->matchesDestination($row, $config['interface'], $config['destination'])) {
                 continue;
             }
-            $range = (string) ($row['destination.port'] ?? '');
+            $range = ScalarValue::text($row['destination.port'] ?? '', 'invalid');
             foreach ($desired as $description => $rule) {
                 if ($this->overlaps($row, $range, $rule)) {
                     $conflicts[] = $rule['protocol'].':'.$rule['port'].' ist durch eine vorhandene NAT-Regel belegt';
@@ -113,12 +142,12 @@ final readonly class OpnsensePortSync
         $confirmed = array_values($desired);
         $remove = [];
         foreach ($owned as $description => $rows) {
-            foreach ($rows as $row) {
+            foreach ($rows as ['uuid' => $id, 'row' => $row]) {
                 $rule = $desired[$description] ?? null;
-                if ($rule !== null && $this->matches($row, $config, $rule)) {
+                if ($rule !== null && $this->matches($row, $config['interface'], $config['destination'], $rule)) {
                     unset($desired[$description]);
                 } else {
-                    $remove[$row['uuid']] = $this->removedRule($description, $prefix, $row);
+                    $remove[$id] = $this->removedRule($description, $prefix, $row);
                 }
             }
         }
@@ -128,16 +157,16 @@ final readonly class OpnsensePortSync
             // A retry must reload the firewall even if an earlier run already saved every rule.
             $this->settings->save(['dirty' => true], 'state');
             foreach ($remove as $id => $rule) {
-                $this->expectResult($this->client->request($config, 'del_rule/'.$id), 'deleted');
+                $this->expectResult($this->client->request($apiConfig, 'del_rule/'.$id), 'deleted');
                 $entry = ['event' => 'rule_removed', 'message' => 'OPNsense hat die Weiterleitung aus der Konfiguration entfernt.'];
                 $events[] = $rule === null ? $entry : $entry + ['rule' => $rule];
             }
             if ($applyBeforeAdd) {
                 // Apply revocations even if an unrelated new rule cannot be saved.
-                $this->apply($config, $events);
+                $this->apply($apiConfig, $events);
             }
             foreach ($add as $description => $rule) {
-                $this->expectResult($this->client->request($config, 'add_rule', ['rule' => [
+                $this->expectResult($this->client->request($apiConfig, 'add_rule', ['rule' => [
                     'interface' => $config['interface'],
                     'ipprotocol' => 'inet',
                     'protocol' => $rule['protocol'],
@@ -155,7 +184,7 @@ final readonly class OpnsensePortSync
                 ];
             }
             if ($add !== []) {
-                $this->apply($config, $events);
+                $this->apply($apiConfig, $events);
             }
         }
         $state = ['revision' => $config['revision'], 'rules' => $confirmed];
@@ -170,6 +199,12 @@ final readonly class OpnsensePortSync
         }
     }
 
+    /**
+     * @param array{nodes: array<array-key, string>, roles: list<string>, start: int, end: int, owner: string, ...} $config
+     * @param list<string> $conflicts
+     * @param-out list<string> $conflicts
+     * @return array<string, Rule>
+     */
     private function desiredRules(array $config, array &$conflicts): array
     {
         if ($config['nodes'] === []) {
@@ -178,6 +213,11 @@ final readonly class OpnsensePortSync
         $rules = [];
         $owners = [];
         foreach ($this->instances->findBy(['node' => array_keys($config['nodes'])], ['id' => 'ASC']) as $instance) {
+            $id = $instance->getId();
+            $target = $config['nodes'][$instance->getNode()->getId()] ?? null;
+            if ($id === null || $target === null) {
+                continue;
+            }
             foreach ($this->instancePorts->forInstance($instance) as $definition) {
                 $port = $definition['port'];
                 $protocol = $definition['protocol'];
@@ -186,7 +226,6 @@ final readonly class OpnsensePortSync
                     continue;
                 }
                 $key = $protocol.':'.$port;
-                $id = $instance->getId();
                 $description = sprintf('Gameserver %s %d %s %d', $config['owner'], $id, $protocol, $port);
                 if (array_key_exists($key, $owners)) {
                     if ($owners[$key] !== null && $owners[$key] !== $description) {
@@ -201,7 +240,7 @@ final readonly class OpnsensePortSync
                     'instance' => $id,
                     'protocol' => $protocol,
                     'port' => $port,
-                    'target' => $config['nodes'][$instance->getNode()->getId()],
+                    'target' => $target,
                 ];
             }
         }
@@ -209,23 +248,28 @@ final readonly class OpnsensePortSync
         return $rules;
     }
 
-    private function matchesDestination(array $row, array $config): bool
+    /** @param array<array-key, mixed> $row */
+    private function matchesDestination(array $row, string $interface, string $destination): bool
     {
-        $network = (string) ($row['destination.network'] ?? '');
-        $negated = (string) ($row['destination.not'] ?? '0') === '1';
-        if (in_array($network, ['', 'any', '(self)', $config['interface'].'ip'], true)) {
+        $network = ScalarValue::text($row['destination.network'] ?? '', 'invalid');
+        $negated = ScalarValue::text($row['destination.not'] ?? null) === '1';
+        if (in_array($network, ['', 'any', '(self)', $interface.'ip'], true)) {
             return !$negated;
         }
         if (!filter_var(explode('/', $network, 2)[0], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
             return false;
         }
 
-        return IpUtils::checkIp($config['destination'], $network) !== $negated;
+        return IpUtils::checkIp($destination, $network) !== $negated;
     }
 
+    /**
+     * @param array<array-key, mixed> $row
+     * @param Rule $rule
+     */
     private function overlaps(array $row, string $range, array $rule): bool
     {
-        $protocol = strtolower((string) ($row['protocol'] ?? ''));
+        $protocol = strtolower(ScalarValue::text($row['protocol'] ?? '', 'invalid'));
         if (!in_array($protocol, ['', 'any', 'tcp/udp', $rule['protocol']], true) || ($row['ipprotocol'] ?? '') === 'inet6') {
             return false;
         }
@@ -239,31 +283,39 @@ final readonly class OpnsensePortSync
         return false;
     }
 
-    private function matches(array $row, array $config, array $rule): bool
+    /**
+     * @param array<array-key, mixed> $row
+     * @param Rule $rule
+     */
+    private function matches(array $row, string $interface, string $destination, array $rule): bool
     {
-        return ($row['interface'] ?? '') === $config['interface']
+        return ($row['interface'] ?? '') === $interface
             && ($row['ipprotocol'] ?? '') === 'inet'
-            && strtolower((string) ($row['protocol'] ?? '')) === $rule['protocol']
-            && ($row['destination.network'] ?? '') === $config['destination']
-            && (string) ($row['destination.port'] ?? '') === (string) $rule['port']
+            && strtolower(ScalarValue::text($row['protocol'] ?? null)) === $rule['protocol']
+            && ($row['destination.network'] ?? '') === $destination
+            && ScalarValue::text($row['destination.port'] ?? null) === (string) $rule['port']
             && ($row['target'] ?? '') === $rule['target']
-            && (string) ($row['local-port'] ?? '') === (string) $rule['port']
+            && ScalarValue::text($row['local-port'] ?? null) === (string) $rule['port']
             && ($row['pass'] ?? '') === 'rule'
             && ($row['natreflection'] ?? '') === 'disable'
             && in_array($row['source.network'] ?? '', ['', 'any'], true)
             && in_array($row['source.port'] ?? '', ['', 'any'], true)
-            && (string) ($row['source.not'] ?? '0') === '0'
-            && (string) ($row['destination.not'] ?? '0') === '0'
-            && (string) ($row['disabled'] ?? '0') === '0'
-            && (string) ($row['nordr'] ?? '0') === '0';
+            && ScalarValue::text($row['source.not'] ?? '0') === '0'
+            && ScalarValue::text($row['destination.not'] ?? '0') === '0'
+            && ScalarValue::text($row['disabled'] ?? '0') === '0'
+            && ScalarValue::text($row['nordr'] ?? '0') === '0';
     }
 
+    /**
+     * @param array<array-key, mixed> $row
+     * @return Rule|null
+     */
     private function removedRule(string $description, string $prefix, array $row): ?array
     {
         if (!preg_match('/^(\d+) (tcp|udp) (\d+)$/D', substr($description, strlen($prefix)), $fields)) {
             return null;
         }
-        $target = $row['target'] ?? null;
+        $target = ScalarValue::text($row['target'] ?? null);
 
         return [
             'instance' => (int) $fields[1],
@@ -273,14 +325,20 @@ final readonly class OpnsensePortSync
         ];
     }
 
-    private function apply(array $config, array &$events): void
+    /**
+     * @param array{url: string, key: string, secret: string|array<array-key, mixed>} $apiConfig
+     * @param list<DiagnosticEvent> $events
+     * @param-out list<DiagnosticEvent> $events
+     */
+    private function apply(array $apiConfig, array &$events): void
     {
-        if (trim((string) ($this->client->request($config, 'apply')['status'] ?? '')) !== 'OK') {
+        if (trim(ScalarValue::text($this->client->request($apiConfig, 'apply')['status'] ?? null)) !== 'OK') {
             throw new OpnsenseSyncException('OPNsense konnte die NAT-Regeln nicht anwenden.');
         }
         $events[] = ['event' => 'applied', 'message' => 'OPNsense hat das Anwenden der NAT-Konfiguration bestätigt.'];
     }
 
+    /** @param array<array-key, mixed> $response */
     private function expectResult(array $response, string $result): void
     {
         if (($response['result'] ?? '') !== $result) {

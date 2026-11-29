@@ -1465,7 +1465,7 @@ final class AdminNodeController
     }
 
     /** @param list<string> $errors */
-    private function parseOptionalPort(mixed $value, array &$errors, string $label): ?int
+    private function parseOptionalPort(string|int|float|bool|null $value, array &$errors, string $label): ?int
     {
         if ($value === null || $value === '') {
             return null;

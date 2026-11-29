@@ -70,10 +70,12 @@ final class MetricsLiveBuffer
      */
     public function fetchSamples(Agent $agent): array
     {
-        return self::sampleRows($this->cache->get($this->liveKey($agent), static function (ItemInterface $item): array {
+        $samples = JsonArray::orEmpty($this->cache->get($this->liveKey($agent), static function (ItemInterface $item): array {
             $item->expiresAfter(self::LIVE_TTL);
             return [];
         }));
+
+        return self::sampleRows($samples);
     }
 
     /**
@@ -115,12 +117,12 @@ final class MetricsLiveBuffer
         });
     }
 
-    /** @return list<array<string, mixed>> */
-    private static function sampleRows(mixed $value): array
+    /**
+     * @param array<array-key, mixed> $value
+     * @return list<array<string, mixed>>
+     */
+    private static function sampleRows(array $value): array
     {
-        if (!is_array($value)) {
-            return [];
-        }
         $rows = [];
         foreach (array_keys($value) as $key) {
             $row = JsonMap::fromValue($value[$key]);

@@ -10,6 +10,7 @@ use App\Module\Core\Application\PrivacyGdprBackgroundJobRunnerInterface;
 use Cron\CronExpression;
 use Psr\Log\LoggerInterface;
 
+/** @psalm-import-type SettingValue from AppSettingsService */
 final class PrivacyGdprScheduleHandler implements ScheduleHandlerInterface
 {
     public const TYPE = 'privacy.gdpr_background';
@@ -130,11 +131,13 @@ final class PrivacyGdprScheduleHandler implements ScheduleHandlerInterface
         return $lastRunAt < $previousRunAt;
     }
 
+    /** @param SettingValue $value */
     private static function optionalText(mixed $value): ?string
     {
         return is_string($value) ? $value : null;
     }
 
+    /** @param SettingValue $value */
     private function parseDate(mixed $value): ?\DateTimeImmutable
     {
         if (!is_string($value) || trim($value) === '') {

@@ -834,7 +834,7 @@ final class CustomerWebspaceController
         return null;
     }
 
-    private function findCustomerWebspace(User $customer, mixed $webspaceId): ?Webspace
+    private function findCustomerWebspace(User $customer, bool|int|float|string|null $webspaceId): ?Webspace
     {
         $id = is_numeric($webspaceId) ? (int) $webspaceId : 0;
         if ($id <= 0) {

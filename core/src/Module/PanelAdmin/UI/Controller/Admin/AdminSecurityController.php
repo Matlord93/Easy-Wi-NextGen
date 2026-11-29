@@ -858,7 +858,7 @@ final class AdminSecurityController
         ];
     }
 
-    private function parseDateFilter(mixed $value): ?\DateTimeImmutable
+    private function parseDateFilter(string|int|float|bool|null $value): ?\DateTimeImmutable
     {
         if (!is_string($value) || trim($value) === '') {
             return null;
@@ -871,7 +871,7 @@ final class AdminSecurityController
         }
     }
 
-    private function sanitizeFilterString(mixed $value): ?string
+    private function sanitizeFilterString(string|int|float|bool|null $value): ?string
     {
         if (!is_string($value)) {
             return null;

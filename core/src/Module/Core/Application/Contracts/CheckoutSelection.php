@@ -56,9 +56,9 @@ final readonly class CheckoutSelection
         return $options;
     }
 
-    public function registrationTarget(Request $request, mixed $target): ?string
+    public function registrationTarget(Request $request, ?string $target): ?string
     {
-        if (!is_string($target) || !preg_match('~^/shop/products/[1-9][0-9]*\?intent=[a-f0-9]{32}$~D', $target) || null === $this->resolve($request, $target)) {
+        if ($target === null || !preg_match('~^/shop/products/[1-9][0-9]*\?intent=[a-f0-9]{32}$~D', $target) || null === $this->resolve($request, $target)) {
             return null;
         }
 

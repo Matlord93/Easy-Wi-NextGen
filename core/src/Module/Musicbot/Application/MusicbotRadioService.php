@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Module\Musicbot\Application;
 
+use App\Infrastructure\Config\JsonArray;
 use App\Module\Core\Domain\Entity\User;
 use App\Module\Musicbot\Domain\Entity\MusicbotInstance;
 use App\Module\Musicbot\Domain\Entity\MusicbotPlaylist;
@@ -83,7 +84,7 @@ final class MusicbotRadioService
         $station->setCountry(isset($data['country']) && $data['country'] !== '' ? $data['country'] : null);
         $station->setLanguage(isset($data['language']) && $data['language'] !== '' ? $data['language'] : null);
         if (isset($data['tags'])) {
-            $station->setTags($this->stringTags($data['tags']));
+            $station->setTags($this->stringTags(JsonArray::orEmpty($data['tags'])));
         }
         if (isset($data['bitrate'])) {
             $station->setBitrate($data['bitrate'] ?: null);
@@ -310,10 +311,12 @@ final class MusicbotRadioService
         return $this->catalogService->normalize($station);
     }
 
-    /** @return list<string> */
-    private function stringTags(mixed $value): array
+    /**
+     * @param array<array-key, mixed> $tags
+     * @return list<string>
+     */
+    private function stringTags(array $tags): array
     {
-        $tags = \App\Infrastructure\Config\JsonArray::orEmpty($value);
         $result = [];
         foreach (array_keys($tags) as $key) {
             $tag = $tags[$key];
