@@ -12,6 +12,8 @@ import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "complete-published-release.py"
 TAG = "v1.0.0-dev.20261126.2"
+START = "<!-- easywi:release-changelog:start -->"
+END = "<!-- easywi:release-changelog:end -->"
 
 
 class PublishedReleaseTest(unittest.TestCase):
@@ -100,3 +102,33 @@ else:
             result = self.run_command("state", TAG)
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual(expected, result.stdout.strip())
+
+    def test_published_release_can_add_and_refresh_manual_notes_without_touching_assets(self):
+        manual = "Some extra release instructions\n\nFull Changelog: comparison link"
+        self.release["body"] = manual
+        self.release["assets"] = [{"name": "unrelated-release-asset.zip"}]
+        self.state.write_text(json.dumps(self.release))
+        notes = f"{START}\n\n## Erste Notizen\n\n{END}"
+        self.notes.write_text(notes, encoding="utf-8")
+        for _ in range(2):
+            result = self.run_command("notes", TAG, self.notes)
+            self.assertEqual(0, result.returncode, result.stderr)
+        actual = json.loads(self.state.read_text())
+        self.assertEqual(f"{notes}\n\n{manual}\n", actual["body"])
+        self.assertEqual(self.release["assets"], actual["assets"])
+        self.assertEqual(["notes"], [json.loads(line) for line in self.events.read_text().splitlines()])
+
+        updated_notes = notes.replace("Erste Notizen", "Überarbeitete Notizen")
+        self.notes.write_text(updated_notes, encoding="utf-8")
+        result = self.run_command("notes", TAG, self.notes)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(f"{updated_notes}\n\n{manual}\n", json.loads(self.state.read_text())["body"])
+        self.assertEqual(["notes", "notes"], [json.loads(line) for line in self.events.read_text().splitlines()])
+
+    def test_oversized_merged_body_blocks_package_mutations(self):
+        self.release["body"] = "x" * 125_000
+        self.state.write_text(json.dumps(self.release))
+        result = self.run_command("upload", TAG, self.staged, self.notes)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("size limit", result.stderr)
+        self.assertFalse(self.events.exists())

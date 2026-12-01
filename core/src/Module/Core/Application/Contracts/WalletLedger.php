@@ -20,7 +20,7 @@ final readonly class WalletLedger
     /** The caller holds the account write lock. */
     public function post(RentalAccount $account, string $kind, int $units, string $reference, string $description, ?User $actor = null, ?ShopContract $contract = null, ?Invoice $invoice = null): bool
     {
-        if (!in_array($kind, ['opening', 'topup', 'manual_credit', 'usage', 'correction', 'refund'], true) || strlen($reference) < 3 || strlen($reference) > 160 || '' === trim($description) || mb_strlen($description) > 500) {
+        if (!in_array($kind, ['opening', 'topup', 'manual_credit', 'usage', 'correction', 'refund', 'invoice_payment', 'invoice_refund'], true) || strlen($reference) < 3 || strlen($reference) > 160 || '' === trim($description) || mb_strlen($description) > 500) {
             throw new \InvalidArgumentException('Invalid wallet posting.');
         }
         $existing = $this->em->getRepository(WalletEntry::class)->findOneBy(['reference' => $reference]);

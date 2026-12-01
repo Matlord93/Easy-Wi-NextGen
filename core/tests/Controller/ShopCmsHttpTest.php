@@ -11,11 +11,13 @@ use App\Module\Core\Application\Billing\PaymentRecorder;
 use App\Module\Core\Domain\Entity\CustomerProfile;
 use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Core\Domain\Entity\Invoice;
+use App\Module\Core\Domain\Entity\InvoiceArchive;
 use App\Module\Core\Domain\Entity\InvoicePreferences;
 use App\Module\Core\Domain\Entity\ModuleSetting;
 use App\Module\Core\Domain\Entity\RentalAccount;
 use App\Module\Core\Domain\Entity\ShopCategory;
 use App\Module\Core\Domain\Entity\ShopContract;
+use App\Module\Core\Domain\Entity\ShopCoupon;
 use App\Module\Core\Domain\Entity\ShopOrder;
 use App\Module\Core\Domain\Entity\ShopProduct;
 use App\Module\Core\Domain\Entity\Site;
@@ -560,19 +562,7 @@ final class ShopCmsHttpTest extends AbstractWebTestCase
     public function testMonthlyPrepaidGameserverShowsOnlyFlatRateAndRejectsOtherBillingModes(): void
     {
         $client = self::createClient();
-        $customer = $this->loginAsRole($client, 'customer');
-        $customer->setCustomerAccessEnabled(true);
-        $em = self::getContainer()->get(EntityManagerInterface::class);
-        $instance = $this->seedInstance();
-        $site = $em->getRepository(Site::class)->findOneBy(['host' => 'localhost']);
-        $em->persist(new \App\Module\Core\Domain\Entity\RentalCapacityPool('agent:'.$instance->getNode()->getId(), ['cpu' => 1000, 'ram_mib' => 10000000, 'disk_mib' => 10000000, 'ports' => 10000, 'ipv4' => 1000, 'slots' => 10000, 'systems' => 1000]));
-        $category = new ShopCategory($site->getId(), 'Games', 'prepaid-games');
-        $product = new ShopProduct($site->getId(), $category, 'Gameserver monthly', '', 1299, $instance->getTemplate(), $instance->getNode(), 1, 2, 20);
-        $product->configureKind(ShopProductKind::Gameserver, ['billing_policy' => 'monthly_prepaid']);
-        $em->persist($category);
-        $em->persist($product);
-        $em->flush();
-
+        $product = $this->seedMonthlyPrepaidGameserverOffer($this->loginAsRole($client, 'customer'));
         $url = '/marketplace/contracts/new/'.$product->getId();
         $checkout = $client->request('GET', $url);
         self::assertResponseIsSuccessful();
@@ -590,6 +580,79 @@ final class ShopCmsHttpTest extends AbstractWebTestCase
         $client->request('POST', '/marketplace/order', ['_token' => $legacyToken, 'product_id' => $product->getId(), 'terms' => '1']);
         self::assertResponseRedirects($url, 303);
         self::assertSame(0, self::getContainer()->get(EntityManagerInterface::class)->getRepository(ShopOrder::class)->count([]));
+    }
+
+    public function testVoucherCoversTheFirstAdvanceInvoiceAndReplayingTheOrderShowsTheSameContract(): void
+    {
+        $client = self::createClient();
+        $product = $this->seedMonthlyPrepaidGameserverOffer($this->loginAsRole($client, 'customer'), withVoucher: true);
+        $url = '/marketplace/contracts/new/'.$product->getId();
+        $checkout = $client->request('GET', $url);
+        self::assertResponseIsSuccessful();
+        self::assertSame(['monthly_prepaid'], $checkout->filterXPath('//select[@name="billing_mode"]/option')->extract(['value']));
+        $preview = $checkout->filterXPath('//form[input[@name="stage" and @value="preview"]]')->form(['coupon' => 'FIRST-PERIOD']);
+        $checkout = $client->submit($preview);
+        self::assertResponseIsSuccessful();
+        self::assertStringContainsString('0,00 EUR für die ersten 30 Tage', $checkout->text());
+        self::assertStringContainsString('Danach kosten 30 Tage 12,99 EUR.', $checkout->text());
+        self::assertStringContainsString('Der Gutschein deckt die erste Rechnung vollständig ab.', $checkout->text());
+        $profile = $checkout->filterXPath('//form[input[@name="stage" and @value="profile"]]')->form([
+            'firstname' => 'Ada', 'lastname' => 'Lovelace', 'address' => 'Musterstraße 1',
+            'postal' => '10115', 'city' => 'Berlin', 'country' => 'DE',
+        ]);
+        $client->submit($profile);
+        self::assertResponseStatusCodeSame(303);
+        $checkout = $client->followRedirect();
+        $order = $checkout->selectButton('Mit Gutschein verbindlich bestellen')->form(['rental_terms' => true]);
+        $client->submit($order);
+        self::assertResponseStatusCodeSame(303);
+        $contractUrl = $client->getResponse()->headers->get('Location');
+        self::assertIsString($contractUrl);
+        $contractId = (int) basename($contractUrl);
+
+        try {
+            $contract = $client->followRedirect();
+            self::assertResponseIsSuccessful();
+            self::assertStringContainsString('Die Rechnung ist vollständig durch den Gutschein gedeckt.', $contract->text());
+            self::assertCount(1, $contract->selectButton('Bestellung aufheben'));
+            self::assertCount(1, $contract->selectLink('Meine Rechnungen'));
+            $client->submit($order);
+            self::assertResponseRedirects($contractUrl, 303);
+            self::assertSame(1, self::getContainer()->get(EntityManagerInterface::class)->getRepository(ShopOrder::class)->count([]));
+        } finally {
+            $em = self::getContainer()->get(EntityManagerInterface::class);
+            $created = $em->find(ShopContract::class, $contractId);
+            if ($created instanceof ShopContract && $created->getPrepaymentInvoice() !== null) {
+                $invoice = $created->getPrepaymentInvoice();
+                $archive = $em->getRepository(InvoiceArchive::class)->findOneBy(['invoice' => $invoice]);
+                if ($archive !== null) {
+                    $em->remove($archive);
+                }
+                $em->remove($created);
+                $em->remove($invoice);
+                $em->flush();
+            }
+        }
+    }
+
+    private function seedMonthlyPrepaidGameserverOffer(User $customer, bool $withVoucher = false): ShopProduct
+    {
+        $customer->setCustomerAccessEnabled(true);
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $instance = $this->seedInstance();
+        $site = $em->getRepository(Site::class)->findOneBy(['host' => 'localhost']);
+        $em->persist(new \App\Module\Core\Domain\Entity\RentalCapacityPool('agent:'.$instance->getNode()->getId(), ['cpu' => 1000, 'ram_mib' => 10000000, 'disk_mib' => 10000000, 'ports' => 10000, 'ipv4' => 1000, 'slots' => 10000, 'systems' => 1000]));
+        $category = new ShopCategory($site->getId(), 'Games', 'prepaid-games');
+        $product = new ShopProduct($site->getId(), $category, 'Gameserver monthly', '', 1299, $instance->getTemplate(), $instance->getNode(), 1, 2, 20);
+        $product->configureKind(ShopProductKind::Gameserver, ['billing_policy' => 'monthly_prepaid']);
+        $em->persist($category);
+        $em->persist($product);
+        if ($withVoucher) {
+            $em->persist(new ShopCoupon($site->getId(), 'FIRST-PERIOD', 'percent', 100, maximumUses: 1));
+        }
+        $em->flush();
+
+        return $product;
     }
 
     public function testCustomerCanPayTheirAdvanceInvoiceFromTheContract(): void

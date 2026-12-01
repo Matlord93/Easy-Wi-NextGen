@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -110,16 +111,18 @@ class ChangelogTest(unittest.TestCase):
         self.git("tag", "agent-v1.0.0")
         self.publish("agent-v1.0.0", "2026-01-02T12:30:00Z")
         body = self.root / "release-notes.md"
-        report, meta = self.changelog("--tag", "v1.1.0-beta.1", "--release-body", str(body))
+        plain = self.root / "release-changelog.md"
+        report, meta = self.changelog("--tag", "v1.1.0-beta.1", "--release-body", str(body), "--release-changelog", str(plain))
         self.assertEqual(self.source.read_text(), report)
         self.assertEqual("v1.0.0", meta["base_tag"])
         self.assertEqual(self.base, meta["base_sha"])
         notes = body.read_text()
-        self.assertTrue(notes.startswith("easywi-channel: beta\n\n"))
+        self.assertIn("\neasywi-channel: beta\n\n", notes)
         self.assertIn("### Panel\n\n- Paketprüfung verbessert.", notes)
         self.assertNotIn("Weitere Arbeiten.", notes)
         self.assertNotIn("Fallback content", notes)
-        self.assertIn("/releases/download/v1.1.0-beta.1/CHANGELOG.md", notes)
+        self.assertNotIn("/releases/download/v1.1.0-beta.1/CHANGELOG.md", notes)
+        self.assertEqual("## 2026-01-02 · v1.1.0-beta.1\n\n### Panel\n\n- Paketprüfung verbessert.\n", plain.read_text())
 
     def test_publication_date_limits_release_artifact_and_delta_base(self):
         self.git("tag", "v1.0.0-beta.1")
@@ -146,12 +149,80 @@ class ChangelogTest(unittest.TestCase):
         self.assertNotIn("Änderungen nach der Veröffentlichung.", report)
         self.assertIn("vom 2026-01-03 wurde veröffentlicht.", summary.read_text())
 
-    def test_missing_version_section_uses_a_link_to_the_manual_file(self):
+    def test_standalone_agent_falls_back_to_unassigned_manual_notes(self):
         body = self.root / "release-notes.md"
         self.changelog("--tag", "agent-v1.0.0", "--release-body", str(body))
         notes = body.read_text()
-        self.assertIn("/releases/download/agent-v1.0.0/CHANGELOG.md", notes)
-        self.assertNotIn("Erster redaktioneller Eintrag.", notes)
+        self.assertNotIn("/releases/download/agent-v1.0.0/CHANGELOG.md", notes)
+        self.assertIn("Erster redaktioneller Eintrag.", notes)
+        self.assertNotIn("Unveröffentlicht", notes)
+
+    def test_untagged_release_notes_follow_the_previous_channel_and_include_new_same_day_sections(self):
+        older = "## 2026-01-02 · Unveröffentlicht\n\n- Ältere Arbeiten.\n"
+        same_day = "## 2026-01-03 · Unveröffentlicht\n\n- Schon im vorherigen Dev-Release.\n\n"
+        new = "## 2026-01-03 · Unveröffentlicht\n\n### Shop\n\n- Neue Bestellung.\n\n"
+        self.source.write_text("# Changelog\n\n" + same_day + older, encoding="utf-8")
+        self.git("add", "CHANGELOG.md")
+        previous = self.commit("VERSION", "Previous dev", timestamp="2026-01-03T08:00:00Z")
+        self.git("tag", "v1.1.0-dev.1")
+        self.publish("v1.1.0-dev.1", "2026-01-03T08:00:00Z")
+        self.source.write_text("# Changelog\n\n" + new + same_day + older, encoding="utf-8")
+        self.git("add", "CHANGELOG.md")
+        self.commit("VERSION", "Other channel", timestamp="2026-01-03T12:00:00Z")
+        self.git("tag", "v1.1.0-beta.1")
+        self.publish("v1.1.0-beta.1", "2026-01-03T12:00:00Z")
+        self.source.write_text(
+            "# Changelog\n\n"
+            "## 2026-01-04 · Unveröffentlicht\n\n- Noch später.\n\n"
+            "## 2026-01-03 · v1.1.0-beta.1\n\n- Nur Beta.\n\n"
+            + new + same_day + older,
+            encoding="utf-8",
+        )
+        body = self.root / "release-notes.md"
+        plain = self.root / "release-changelog.md"
+        _, metadata = self.changelog(
+            "--tag", "v1.1.0-dev.2", "--date", "2026-01-03",
+            "--release-body", str(body), "--release-changelog", str(plain),
+        )
+        self.assertEqual(previous, metadata["base_sha"])
+        self.assertEqual("## 2026-01-03\n\n### Shop\n\n- Neue Bestellung.\n", plain.read_text())
+        self.assertIn(plain.read_text(), body.read_text())
+        for excluded in ("Ältere Arbeiten.", "Schon im vorherigen Dev-Release.", "Noch später.", "Nur Beta."):
+            self.assertNotIn(excluded, body.read_text())
+
+    def test_explicit_target_uses_that_commits_changelog_snapshot(self):
+        self.git("tag", "v1.0.0-beta.1")
+        self.publish("v1.0.0-beta.1", "2026-01-01T10:00:00Z")
+        self.source.write_text(
+            "# Changelog\n\n## 2026-01-01 · v1.0.0-beta.1\n\n- Aus dem späteren Branch.\n",
+            encoding="utf-8",
+        )
+        body = self.root / "release-notes.md"
+        report, _ = self.changelog("--tag", "v1.0.0-beta.1", "--head", "refs/tags/v1.0.0-beta.1", "--release-body", str(body))
+        self.assertIn("Erster redaktioneller Eintrag.", report)
+        self.assertIn("Erster redaktioneller Eintrag.", body.read_text())
+        self.assertNotIn("Aus dem späteren Branch.", body.read_text())
+
+    def test_release_without_new_manual_notes_says_so(self):
+        self.source.write_text("# Changelog\n\n## 2026-01-01 · v1.0.0\n\n- Andere Version.\n", encoding="utf-8")
+        body = self.root / "release-notes.md"
+        plain = self.root / "release-changelog.md"
+        self.changelog("--tag", "v1.1.0", "--release-body", str(body), "--release-changelog", str(plain))
+        self.assertIn("Für diese Version wurden keine Changelog-Einträge hinterlegt.", body.read_text())
+        self.assertEqual("", plain.read_text())
+
+    def test_long_release_notes_display_an_excerpt_with_the_full_manual_file_still_available(self):
+        long_text = "- Viel Inhalt für manuelle Änderungen.\n" * 3000
+        self.source.write_text("# Changelog\n\n## 2026-01-01 · v1.0.0\n\n" + long_text, encoding="utf-8")
+        body = self.root / "release-notes.md"
+        plain = self.root / "release-changelog.md"
+        self.changelog("--tag", "v1.0.0", "--release-body", str(body), "--release-changelog", str(plain))
+        notes = body.read_text(encoding="utf-8")
+        self.assertLessEqual(len(notes.encode("utf-8")), 100_000)
+        self.assertIn("- Viel Inhalt für manuelle Änderungen.", notes)
+        self.assertIn("Weitere Einträge stehen im vollständigen Changelog.", notes)
+        self.assertIn("/releases/download/v1.0.0/CHANGELOG.md", notes)
+        self.assertTrue(plain.read_text(encoding="utf-8").endswith(long_text))
 
     def test_invalid_or_unsorted_dates_fail_validation(self):
         headings = (
@@ -230,6 +301,7 @@ class ChangelogTest(unittest.TestCase):
         }
         for name, archive in expected.items():
             payload = json.loads((dist / name).read_text())
+            self.assertEqual("Release change notes", payload["notes"])
             self.assertTrue(payload["asset_url"].endswith("/v1.1.0/" + archive))
             self.assertEqual(hashlib.sha256((dist / archive).read_bytes()).hexdigest(), payload["sha256"])
 
@@ -241,10 +313,39 @@ class ChangelogTest(unittest.TestCase):
             self.assertNotIn("core/.env.local.php", bundle.namelist())
             self.assertEqual(b"1.1.0\n", bundle.read("VERSION"))
             self.assertEqual(bundle.read("VERSION"), update.read("VERSION"))
+            for package in (bundle, update):
+                self.assertEqual(self.source.read_bytes(), package.read("core/CHANGELOG.md"))
             for name in catalogs:
                 path = "core/resources/minecraft/" + name
                 self.assertEqual(bundle.read(path), update.read(path))
             self.assertEqual(b"Updated Paper catalogue", update.read("core/resources/minecraft/paper-versions.json"))
+
+    def test_local_core_packages_and_feed_include_the_manual_changelog(self):
+        for helper in ("build-core-release.sh", "ci-changelog.py", "prepare-minecraft-catalog.sh", "release_notes.py"):
+            path = self.repository / "scripts" / helper
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes((ROOT / "scripts" / helper).read_bytes())
+        self.commit("core/.env", "APP_ENV=prod")
+        self.commit("core/vendor/autoload.php", "Fixture vendor file")
+        for name in ("minecraft-server.json", "paper-versions.json", "bedrock-server.json"):
+            self.commit("minecraft/" + name, "{}")
+        self.commit("CHANGELOG.md", "# Changelog\n\n## 2026-01-01 · v1.1.0\n\n- Änderungen im Panel sichtbar.\n")
+
+        subprocess.run(
+            ["bash", "scripts/build-core-release.sh", "dist/packages"], cwd=self.repository,
+            check=True, capture_output=True, text=True,
+            env=os.environ | {"VERSION": "1.1.0", "RELEASE_CHANNEL": "stable", "GITHUB_REPOSITORY": "owner/repo"},
+        )
+
+        dist = self.repository / "dist/packages"
+        feed = json.loads((dist / "feed.json").read_text(encoding="utf-8"))
+        self.assertIn("Änderungen im Panel sichtbar.", feed["releases"][0]["changelog"])
+        self.assertNotIn("github.com", feed["releases"][0]["changelog"])
+        for mode in ("full", "novendor"):
+            with tarfile.open(dist / f"core-{mode}-1.1.0.tar.gz", "r:gz") as bundle:
+                self.assertEqual(self.source.read_bytes(), bundle.extractfile("./CHANGELOG.md").read())
+                self.assertEqual(b"1.1.0\n", bundle.extractfile("./VERSION").read())
+                self.assertEqual(mode == "full", "./vendor/autoload.php" in bundle.getnames())
 
     def test_delta_uses_untagged_head_and_removes_the_old_renamed_path(self):
         original = "core/old name.php"

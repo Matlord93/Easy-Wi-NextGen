@@ -51,6 +51,9 @@ final readonly class ContractQuote
         if ($price < 0 || $price > 10_000_000) {
             throw new \InvalidArgumentException('Ungültiger Mietpreis.');
         }
+        if ('monthly_prepaid' === $mode && 0 === $price) {
+            throw new \InvalidArgumentException('Für die Monatsvorkasse muss der reguläre Preis des gewählten Tarifs größer als null sein.');
+        }
         $term = ShopProductKind::Domain === $product->getKind() ? (int) ($options['term_months'] ?? 12) : 0;
         if (0 !== $term && !in_array($term, [12, 24, 36], true)) {
             throw new \InvalidArgumentException('Domainlaufzeit muss 12, 24 oder 36 Monate betragen.');
@@ -64,9 +67,6 @@ final readonly class ContractQuote
             if ($discount < 1) {
                 throw new \InvalidArgumentException('Gutschein ist nicht gültig oder sein Mindestbetrag ist nicht erreicht.');
             }
-        }
-        if ('monthly_prepaid' === $mode && $period <= $discount) {
-            throw new \InvalidArgumentException('Für die monatliche Vorauszahlung muss ein positiver Rechnungsbetrag fällig sein.');
         }
         $cpu = $variant?->getCpuLimit() ?? $product->getCpuLimit();
         $ram = $variant?->getRamLimit() ?? $product->getRamLimit();

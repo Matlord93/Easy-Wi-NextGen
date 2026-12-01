@@ -51,8 +51,8 @@ final readonly class PortalAccessResponse
     public function problem(Request $request, int $status, string $code, ?string $destination = null, array $headers = []): Response
     {
         $locale = PortalLocale::normalize($request->query->all()['lang'] ?? null)
-            ?? PortalLocale::normalize($request->hasSession() ? $request->getSession()->get('portal_language') : null)
             ?? PortalLocale::normalize($request->cookies->get('portal_language'))
+            ?? PortalLocale::normalize(BrowserSession::existing($request)?->get('portal_language'))
             ?? $request->getLocale();
         $request->setLocale($locale);
         $title = $this->translator->trans('portal_problem_'.$code.'_title', [], 'portal', $locale);

@@ -9,6 +9,7 @@ use App\Module\Core\Application\Billing\InvoiceArchiveManager;
 use App\Module\Core\Application\Billing\InvoiceDocumentService;
 use App\Module\Core\Application\Billing\InvoiceItems;
 use App\Module\Core\Application\Billing\InvoiceLayoutRenderer;
+use App\Module\Core\Application\Billing\InvoiceStatusUpdater;
 use App\Module\Core\Application\Billing\PaymentRecorder;
 use App\Module\Core\Domain\Entity\Invoice;
 use App\Module\Core\Domain\Entity\RentalAccount;
@@ -20,7 +21,7 @@ use Symfony\Component\HttpFoundation\Request;
 
 final readonly class ContractInvoices
 {
-    public function __construct(private EntityManagerInterface $em, private BillingSettings $settings, private InvoiceLayoutRenderer $layouts, private InvoiceDocumentService $documents, private InvoiceArchiveManager $archives, private PaymentRecorder $payments, private WalletLedger $ledger)
+    public function __construct(private EntityManagerInterface $em, private BillingSettings $settings, private InvoiceLayoutRenderer $layouts, private InvoiceDocumentService $documents, private InvoiceArchiveManager $archives, private PaymentRecorder $payments, private WalletLedger $ledger, private InvoiceStatusUpdater $statuses, private WalletInvoiceSettlement $walletInvoices)
     {
     }
 
@@ -72,6 +73,9 @@ final readonly class ContractInvoices
         $this->layouts->snapshot($invoice, $request, $tax, 'Mietverträge · Nutzungsabrechnung');
         $this->em->persist($invoice);
         $this->em->flush();
+        if ($mode === 'postpaid') {
+            $this->walletInvoices->applyAvailable($account, $invoice, $now);
+        }
         $this->archives->archiveInvoiceContent($invoice, $this->documents->generate($invoice, $request), $invoice->getNumber().'.pdf', 'application/pdf', $account->getCustomer());
         if ('wallet' === $mode) {
             $this->payments->record($invoice, 'wallet_usage', 'RENT-'.$invoice->getNumber(), $cents, $account->getCurrency(), PaymentStatus::Succeeded);
@@ -87,26 +91,40 @@ final readonly class ContractInvoices
 
     public function issuePrepayment(ShopContract $contract, int $cents, \DateTimeImmutable $now, Request $request, ?\DateTimeImmutable $startsAt = null): Invoice
     {
+        $couponCovered = $cents === 0
+            && $startsAt === null
+            && $contract->getPrepaymentInvoice() === null
+            && $contract->hasFullyDiscountedFirstTerm();
         $settings = $this->settings->get();
-        $name = (string) ($contract->getConfiguration()['name'] ?? $contract->getKind()->label());
+        $configuration = $contract->getConfiguration();
+        $name = (string) ($configuration['name'] ?? $contract->getKind()->label());
         $period = $startsAt === null
             ? '30 Tage ab bestätigter Bereitstellung'
             : 'Verlängerung für 30 Tage nach Zahlungsabgleich';
         $description = '#'.($contract->getId() ?? 0).' '.$name.' · '.$period;
+        if ($couponCovered) {
+            $description .= ' · Gutschein '.(string) ($configuration['coupon'] ?? '').' deckt den ersten Zeitraum vollständig';
+        }
         $tax = InvoiceItems::calculate([
             ['description' => $description, 'quantity' => '1', 'unit_price' => self::decimal($cents), 'tax_rate' => (string) $settings['tax_rate']],
-        ], (string) $settings['tax_mode']);
+        ], (string) $settings['tax_mode'], allowZeroTotal: $couponCovered);
         $invoice = new Invoice(
             $contract->getCustomer(),
             'RENT-'.$now->format('Ymd').'-'.strtoupper(bin2hex(random_bytes(10))),
             $cents,
             $contract->getAccount()->getCurrency(),
             $startsAt ?? $now->modify('+7 days'),
+            allowZeroTotal: $couponCovered,
         );
         $this->layouts->snapshot($invoice, $request, $tax, 'Gameserver · Monatsvorkasse');
         $this->em->persist($invoice);
         $contract->requestPrepayment($invoice);
         $this->em->flush();
+        if ($couponCovered) {
+            $this->statuses->syncStatus($invoice, $invoice->getCustomer(), $now);
+        } else {
+            $this->walletInvoices->applyAvailable($contract->getAccount(), $invoice, $now, $contract);
+        }
         $this->archives->archiveInvoiceContent($invoice, $this->documents->generate($invoice, $request), $invoice->getNumber().'.pdf', 'application/pdf', $invoice->getCustomer());
 
         return $invoice;

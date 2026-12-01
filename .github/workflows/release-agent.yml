@@ -21,6 +21,9 @@ jobs:
     name: Build agent + publish release
     if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'push' || startsWith(github.event.release.tag_name, 'agent-v') }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    concurrency:
+      group: easywi-release-${{ inputs.version || github.event.release.tag_name || github.ref_name }}
+      cancel-in-progress: false
     env:
       GPG_PRIVATE_KEY: ${{ secrets.EASYWI_GPG_PRIVATE_KEY }}
       GPG_PASSPHRASE: ${{ secrets.EASYWI_GPG_PASSPHRASE }}
@@ -164,13 +167,42 @@ jobs:
           cp ../dist/checksums-agent.txt.asc ../dist/checksums.sha256.asc
 
       - name: Prepare the manual release changelog
+        id: changelog
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
           RELEASE_CHANNEL: ${{ steps.channel.outputs.channel }}
+          WORKFLOW_COMMIT: ${{ github.workflow_sha }}
         run: |
-          python3 ../scripts/ci-changelog.py --source ../CHANGELOG.md --tag "$RELEASE_TAG" --channel "$RELEASE_CHANNEL" --check-releases \
+          set -euo pipefail
+          tools="$(mktemp -d "$RUNNER_TEMP/easywi-release-tools.XXXXXX")"
+          for helper in ci-changelog.py release_notes.py complete-published-release.py; do
+            git show "${WORKFLOW_COMMIT}:scripts/${helper}" > "$tools/$helper"
+          done
+          printf 'tools=%s\n' "$tools" >> "$GITHUB_OUTPUT"
+          python3 "$tools/ci-changelog.py" --source ../CHANGELOG.md --tag "$RELEASE_TAG" --channel "$RELEASE_CHANNEL" --check-releases \
             --output ../dist/CHANGELOG.md --release-body ../dist/release-notes.md
+
+      - name: Check the existing release description
+        id: description
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          error_log="$(mktemp)"
+          trap 'rm -f "$error_log"' EXIT
+          if release="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json body 2>"$error_log")"; then
+            if jq -e '(.body // "") == ""' <<< "$release" >/dev/null; then
+              echo 'body_path=dist/release-notes.md' >> "$GITHUB_OUTPUT"
+            fi
+          elif grep -Fqi 'release not found' "$error_log"; then
+            echo 'body_path=dist/release-notes.md' >> "$GITHUB_OUTPUT"
+          else
+            cat "$error_log" >&2
+            exit 1
+          fi
 
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v3
@@ -178,6 +210,7 @@ jobs:
           tag_name: ${{ steps.version.outputs.tag }}
           name: Agent ${{ steps.version.outputs.version }}
           prerelease: ${{ steps.channel.outputs.prerelease }}
+          body_path: ${{ steps.description.outputs.body_path }}
           files: |
             dist/CHANGELOG.md
             dist/easywi-agent-*.zip
@@ -189,5 +222,11 @@ jobs:
             dist/checksums.sha256
             dist/checksums.sha256.asc
             dist/manifest.json
-          body_path: ${{ (github.event_name != 'release' || !github.event.release.body) && 'dist/release-notes.md' || '' }}
           fail_on_unmatched_files: false
+
+      - name: Insert the manual changelog in the release description
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_TOOLS: ${{ steps.changelog.outputs.tools }}
+        run: python3 "$RELEASE_TOOLS/complete-published-release.py" notes "$RELEASE_TAG" ../dist/release-notes.md

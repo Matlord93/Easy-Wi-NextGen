@@ -6,6 +6,7 @@ namespace App\Module\PanelCustomer\UI\Controller\Public;
 
 use App\Module\Core\Application\AuditLoggerInterface;
 use App\Repository\UserSessionRepository;
+use App\Security\BrowserSession;
 use App\Security\SessionAuthenticator;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\Cookie;
@@ -52,9 +53,7 @@ final class LogoutController
         }
 
         $this->entityManager->flush();
-        if ($request->hasPreviousSession()) {
-            $request->getSession()->remove('last_login_at');
-        }
+        BrowserSession::invalidate($request);
 
         $response = new RedirectResponse('/login');
         foreach ($cookieNames as $cookieName) {
@@ -62,7 +61,7 @@ final class LogoutController
                 Cookie::create($cookieName)
                     ->withValue('')
                     ->withPath('/')
-                    ->withSecure(true)
+                    ->withSecure($request->isSecure())
                     ->withHttpOnly(true)
                     ->withSameSite('strict')
                     ->withExpires((new \DateTimeImmutable('-1 day')))

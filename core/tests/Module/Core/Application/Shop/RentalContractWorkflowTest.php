@@ -10,12 +10,15 @@ use App\Module\Core\Application\Contracts\ContractQuote;
 use App\Module\Core\Application\Contracts\RentalAccounts;
 use App\Module\Core\Application\Contracts\RentalCapacity;
 use App\Module\Core\Application\Contracts\RentalContracts;
+use App\Module\Core\Application\Billing\InvoiceAdjustmentService;
 use App\Module\Core\Application\Billing\PaymentRecorder;
 use App\Module\Core\Domain\Entity\Agent;
 use App\Module\Core\Domain\Entity\AuditLog;
 use App\Module\Core\Domain\Entity\InstanceSchedule;
 use App\Module\Core\Domain\Entity\Invoice;
+use App\Module\Core\Domain\Entity\InvoiceArchive;
 use App\Module\Core\Domain\Entity\Job;
+use App\Module\Core\Domain\Entity\Payment;
 use App\Module\Core\Domain\Entity\PaymentCheckout;
 use App\Module\Core\Domain\Entity\RentalCapacityLease;
 use App\Module\Core\Domain\Entity\RentalCredit;
@@ -26,6 +29,7 @@ use App\Module\Core\Domain\Entity\ShopProduct;
 use App\Module\Core\Domain\Entity\Site;
 use App\Module\Core\Domain\Entity\Template;
 use App\Module\Core\Domain\Entity\User;
+use App\Module\Core\Domain\Entity\WalletEntry;
 use App\Module\Core\Domain\Enum\InvoiceStatus;
 use App\Module\Core\Domain\Enum\InstanceScheduleAction;
 use App\Module\Core\Domain\Enum\InstanceStatus;
@@ -1278,14 +1282,269 @@ final class RentalContractWorkflowTest extends KernelTestCase
         $this->quotes->build($this->product, ['billing_mode' => 'postpaid'], true);
     }
 
-    public function testGameserverMonthlyPrepaidQuoteRequiresAPositiveInvoice(): void
+    public function testMonthlyPrepaymentCouponCoversOnlyTheFirstPeriodWithoutARecordedPayment(): void
     {
         $this->product->configureKind(ShopProductKind::Gameserver, ['billing_policy' => 'choice']);
-        $this->em->persist(new ShopCoupon($this->product->getSiteId(), 'COVERSALL', 'percent', 100));
+        $coupon = new ShopCoupon($this->product->getSiteId(), 'COVERSALL', 'percent', 100, maximumUses: 1);
+        $this->em->persist($coupon);
         $this->em->flush();
 
-        $this->expectExceptionMessage('Für die monatliche Vorauszahlung muss ein positiver Rechnungsbetrag fällig sein.');
-        $this->quotes->build($this->product, ['billing_mode' => 'monthly_prepaid', 'coupon' => 'COVERSALL'], true);
+        $request = Request::create('https://localhost/shop');
+        $input = ['billing_mode' => 'monthly_prepaid', 'coupon' => 'COVERSALL'];
+        $quote = $this->quotes->build($this->product, $input, true);
+        self::assertSame(0, $quote['period_cents']);
+        self::assertSame(43200, $quote['base_monthly_cents']);
+        $digest = ContractQuote::digest($quote);
+        $nonce = str_repeat('c', 32);
+        $contract = $this->service->order($this->customer, $this->product, $input, $nonce, $digest, $request);
+        $invoice = $contract->getPrepaymentInvoice();
+        self::assertNotNull($invoice);
+        self::assertNull($contract->getOrder()->getInstance());
+        self::assertSame($contract, $this->service->order($this->customer, $this->product, $input, $nonce, $digest, $request));
+        self::assertSame(1, $coupon->getUsedCount());
+        self::assertSame(InvoiceStatus::Paid, $invoice->getStatus());
+        self::assertTrue($invoice->isPaidInFull());
+        self::assertSame(0, $invoice->getAmountTotalCents());
+        self::assertSame(0, $invoice->getOutstandingCents());
+        self::assertCount(0, $invoice->getPayments());
+        self::assertSame(0, $this->em->getRepository(PaymentCheckout::class)->count(['invoice' => $invoice]));
+        self::assertStringContainsString('Gutschein COVERSALL', $invoice->getBillingDetails()['items'][0]['description']);
+        self::assertSame($invoice->getNumber().'.pdf', $this->em->getRepository(InvoiceArchive::class)->findOneBy(['invoice' => $invoice])?->getFileName());
+
+        $readyAt = new \DateTimeImmutable();
+        $this->activate($contract, $readyAt);
+        $end = $contract->getTermEndsAt() ?? throw new \LogicException('Expected paid period.');
+        self::assertSame($readyAt->modify('+30 days')->format(DATE_ATOM), $end->format(DATE_ATOM));
+        $this->service->run($end->modify('-7 days'), $request);
+        $renewal = $contract->getPrepaymentInvoice();
+        self::assertNotNull($renewal);
+        self::assertNotSame($invoice->getId(), $renewal->getId());
+        self::assertSame(43200, $renewal->getAmountTotalCents());
+        self::assertSame(InvoiceStatus::Open, $renewal->getStatus());
+        self::assertFalse($renewal->isPaidInFull());
+        $this->service->run($end, $request);
+        self::assertSame('stopping', $contract->getStatus());
+    }
+
+    public function testMonthlyPrepaymentCanCancelACouponCoveredOrderBeforeInstallationStarts(): void
+    {
+        $this->product->configureKind(ShopProductKind::Gameserver, ['billing_policy' => 'monthly_prepaid']);
+        $coupon = new ShopCoupon($this->product->getSiteId(), 'CANCEL100', 'percent', 100, maximumUses: 1);
+        $this->em->persist($coupon);
+        $this->em->flush();
+        $contract = $this->order('monthly_prepaid', ['coupon' => 'CANCEL100']);
+        $invoice = $contract->getPrepaymentInvoice();
+        self::assertNotNull($invoice);
+        self::assertSame(1, $coupon->getUsedCount());
+
+        $request = Request::create('https://localhost/shop');
+        $this->service->cancel($contract, $this->customer, $request);
+        $this->service->run(new \DateTimeImmutable('+1 minute'), $request);
+        self::assertSame('ended', $contract->getStatus());
+        self::assertNull($contract->getOrder()->getInstance());
+        self::assertNull($contract->getJobId());
+        self::assertSame(InvoiceStatus::Cancelled, $invoice->getStatus());
+        self::assertCount(0, $invoice->getCreditNotes());
+        self::assertSame(0, $coupon->getUsedCount());
+    }
+
+    public function testMonthlyPrepaymentDoesNotProvisionARegularInvoiceSettledOnlyByCredit(): void
+    {
+        $this->product->configureKind(ShopProductKind::Gameserver, ['billing_policy' => 'monthly_prepaid']);
+        $this->em->flush();
+        $contract = $this->order('monthly_prepaid');
+        $invoice = $contract->getPrepaymentInvoice();
+        self::assertNotNull($invoice);
+        self::getContainer()->get(InvoiceAdjustmentService::class)->credit($invoice, $invoice->getAmountTotalCents(), 'Testgutschrift', $this->admin);
+        self::assertSame(InvoiceStatus::Paid, $invoice->getStatus());
+        self::assertFalse($invoice->isPaidInFull());
+
+        $this->service->run(new \DateTimeImmutable(), Request::create('https://localhost/shop'));
+        self::assertSame('pending', $contract->getStatus());
+        self::assertNull($contract->getOrder()->getInstance());
+        self::assertNull($contract->getJobId());
+    }
+
+    public function testWalletBalanceFundsTheInitialAndRenewalPrepaymentExactlyOnce(): void
+    {
+        $this->product->configureKind(ShopProductKind::Gameserver, ['billing_policy' => 'monthly_prepaid']);
+        $this->em->flush();
+        $account = $this->accounts->forCustomer($this->customer, 'EUR');
+        $this->accounts->credit($account, $this->admin, 86437, 'prepayment-wallet-full', 'Transfer');
+        $nonce = str_repeat('d', 32);
+        $contract = $this->order('monthly_prepaid', nonce: $nonce);
+        $invoice = $contract->getPrepaymentInvoice();
+        self::assertNotNull($invoice);
+        self::assertTrue($invoice->isPaidInFull());
+        self::assertSame(43200, $invoice->getPaidAmountCents());
+        self::assertNull($contract->getOrder()->getInstance());
+        self::assertSame($contract, $this->order('monthly_prepaid', nonce: $nonce));
+        self::assertSame(43237, $account->getBalanceCents());
+        $ledger = $this->em->getRepository(WalletEntry::class);
+        $debit = $ledger->findOneBy(['invoice' => $invoice, 'kind' => 'invoice_payment']);
+        self::assertNotNull($debit);
+        self::assertSame($contract, $debit->getContract());
+        self::assertSame(-MinuteTariff::centsToUnits(43200), $debit->getUnits());
+
+        $this->activate($contract, new \DateTimeImmutable());
+        $instance = $contract->getOrder()->getInstance();
+        self::assertNotNull($instance);
+        $this->assertAppliedPrepaymentCannotBeCancelled($invoice);
+        self::assertSame(43237, $account->getBalanceCents());
+
+        $end = $contract->getTermEndsAt() ?? throw new \LogicException('Expected paid period.');
+        $request = Request::create('https://localhost/shop');
+        $this->service->run($end->modify('-7 days'), $request);
+        $renewal = $contract->getPrepaymentInvoice();
+        self::assertNotNull($renewal);
+        self::assertNotSame($invoice, $renewal);
+        self::assertTrue($renewal->isPaidInFull());
+        self::assertSame(43200, $renewal->getPaidAmountCents());
+        $this->assertAppliedPrepaymentCannotBeCancelled($invoice);
+        self::assertSame(37, $account->getBalanceCents());
+
+        $this->service->run($end->modify('-6 days'), $request);
+        $this->service->run($end, $request);
+        $this->service->run($end->modify('+1 minute'), $request);
+        self::assertSame('active', $contract->getStatus());
+        self::assertSame($instance, $contract->getOrder()->getInstance());
+        self::assertSame($end->modify('+30 days')->format(DATE_ATOM), $contract->getTermEndsAt()?->format(DATE_ATOM));
+        self::assertSame(37, $account->getBalanceCents());
+        self::assertSame(2, $ledger->count(['account' => $account, 'kind' => 'invoice_payment']));
+        self::assertSame(0, $ledger->count(['account' => $account, 'kind' => 'invoice_refund']));
+        self::assertCount(1, $invoice->getPayments());
+        self::assertCount(1, $renewal->getPayments());
+
+        $this->service->run($end->modify('+23 days'), $request);
+        $partialRenewal = $contract->getPrepaymentInvoice();
+        self::assertNotNull($partialRenewal);
+        self::assertNotSame($renewal, $partialRenewal);
+        self::assertSame(37, $partialRenewal->getPaidAmountCents());
+        self::assertSame(0, $account->getBalanceCents());
+
+        $cancelledAt = $end->modify('+24 days');
+        $this->service->cancel($contract, $this->customer, $request, $cancelledAt);
+        $this->em->refresh($contract);
+        self::assertSame($cancelledAt->format(DATE_ATOM), $contract->getCancelledAt()?->format(DATE_ATOM));
+        self::assertSame('active', $contract->getStatus());
+        self::assertSame(InvoiceStatus::Cancelled, $partialRenewal->getStatus());
+        self::assertSame(37, $account->getBalanceCents());
+        self::assertSame(1, $ledger->count(['invoice' => $partialRenewal, 'kind' => 'invoice_refund']));
+    }
+
+    private function assertAppliedPrepaymentCannotBeCancelled(Invoice $invoice): void
+    {
+        try {
+            self::getContainer()->get(InvoiceAdjustmentService::class)->cancel($invoice, 'Teststornierung', $this->admin);
+            self::fail('An applied prepayment must remain paid.');
+        } catch (\DomainException $error) {
+            self::assertSame('billing.prepayment_already_applied', $error->getMessage());
+        }
+        self::assertTrue($this->em->isOpen());
+        self::assertTrue($invoice->isPaidInFull());
+        self::assertCount(0, $invoice->getCreditNotes());
+    }
+
+    public function testPartialPrepaymentUsesOnlyUnreservedWalletBalanceAndWaitsForTheRest(): void
+    {
+        $this->product->configureKind(ShopProductKind::Gameserver, ['billing_policy' => 'choice']);
+        $this->em->flush();
+        $account = $this->accounts->forCustomer($this->customer, 'EUR');
+        $this->accounts->credit($account, $this->admin, 101, 'prepayment-wallet-partial', 'Transfer');
+        $walletContract = $this->order('wallet');
+        self::assertSame(MinuteTariff::centsToUnits(100), $account->getAvailableUnits());
+        $contract = $this->order('monthly_prepaid');
+        $invoice = $contract->getPrepaymentInvoice();
+        self::assertNotNull($invoice);
+        self::assertSame(43200, $invoice->getAmountTotalCents());
+        self::assertSame(100, $invoice->getPaidAmountCents());
+        $payment = $invoice->getPayments()->first();
+        self::assertInstanceOf(Payment::class, $payment);
+        self::assertSame('wallet_invoice', $payment->getProvider());
+        self::assertSame(43100, $invoice->getOutstandingCents());
+        self::assertSame(InvoiceStatus::Open, $invoice->getStatus());
+        self::assertSame(MinuteTariff::centsToUnits(1), $account->getBalanceUnits());
+        self::assertSame(0, $account->getAvailableUnits());
+
+        $now = new \DateTimeImmutable();
+        $request = Request::create('https://localhost/shop');
+        $this->service->run($now, $request);
+        $this->service->run($now->modify('+1 minute'), $request);
+        self::assertSame('pending', $contract->getStatus());
+        self::assertNull($contract->getJobId());
+        self::assertNull($contract->getOrder()->getInstance());
+        self::assertCount(1, $invoice->getPayments());
+        self::assertSame(MinuteTariff::centsToUnits(1), $walletContract->getReservedUnits());
+
+        self::getContainer()->get(PaymentRecorder::class)->record($invoice, 'bank_transfer', 'prepaid-wallet-remainder', 43100, 'EUR', PaymentStatus::Succeeded);
+        $this->activate($contract, $now->modify('+2 minutes'));
+        self::assertTrue($invoice->isPaidInFull());
+        self::assertSame(MinuteTariff::centsToUnits(1), $account->getBalanceUnits());
+        self::assertSame(0, $account->getAvailableUnits());
+    }
+
+    public static function postpaidWalletFundingCases(): iterable
+    {
+        yield 'whole invoice' => [5, 2, InvoiceStatus::Paid];
+        yield 'partial invoice' => [1, 1, InvoiceStatus::Open];
+    }
+
+    #[DataProvider('postpaidWalletFundingCases')]
+    public function testMonthlyPostpaidInvoiceAutomaticallyAppliesWalletBalance(int $walletCents, int $debitedCents, InvoiceStatus $status): void
+    {
+        $account = $this->accounts->forCustomer($this->customer, 'EUR');
+        $this->accounts->credit($account, $this->admin, $walletCents, 'postpaid-wallet', 'Transfer');
+        $contract = $this->order();
+        $billingAt = $account->getNextInvoiceAt();
+        $this->activate($contract, $billingAt->modify('-2 minutes'));
+        $request = Request::create('https://localhost/shop');
+        $this->service->run($billingAt, $request);
+        $invoices = $this->em->getRepository(Invoice::class);
+        $invoice = $invoices->findOneBy(['customer' => $this->customer]);
+        self::assertNotNull($invoice);
+        self::assertSame(2, $invoice->getAmountTotalCents());
+        self::assertSame($debitedCents, $invoice->getPaidAmountCents());
+        self::assertSame(2 - $debitedCents, $invoice->getOutstandingCents());
+        self::assertSame($status, $invoice->getStatus());
+
+        $this->service->run($billingAt, $request);
+        self::assertSame(1, $invoices->count(['customer' => $this->customer]));
+        self::assertSame($walletCents - $debitedCents, $account->getBalanceCents());
+        $ledger = $this->em->getRepository(WalletEntry::class);
+        self::assertSame(1, $ledger->count(['invoice' => $invoice, 'kind' => 'invoice_payment']));
+        self::assertSame(-MinuteTariff::centsToUnits($debitedCents), $ledger->findOneBy(['invoice' => $invoice])?->getUnits());
+        self::assertCount(1, $invoice->getPayments());
+    }
+
+    public function testExpiredPartialPrepaymentReturnsWalletFundsExactlyOnce(): void
+    {
+        $this->product->configureKind(ShopProductKind::Gameserver, ['billing_policy' => 'monthly_prepaid']);
+        $this->em->flush();
+        $account = $this->accounts->forCustomer($this->customer, 'EUR');
+        $this->accounts->credit($account, $this->admin, 100, 'prepayment-wallet-expiry', 'Transfer');
+        $contract = $this->order('monthly_prepaid');
+        $invoice = $contract->getPrepaymentInvoice();
+        self::assertNotNull($invoice);
+        self::assertSame(0, $account->getBalanceCents());
+        self::assertSame(100, $invoice->getPaidAmountCents());
+        self::getContainer()->get(PaymentRecorder::class)->record($invoice, 'bank_transfer', 'prepaid-expiry-wallet-and-bank', 200, 'EUR', PaymentStatus::Succeeded);
+
+        $due = $invoice->getDueDate();
+        $request = Request::create('https://localhost/shop');
+        $this->service->run($due->modify('+1 minute'), $request);
+        $this->service->run($due->modify('+2 minutes'), $request);
+        self::assertSame('ended', $contract->getStatus());
+        self::assertNull($contract->getJobId());
+        self::assertNull($contract->getOrder()->getInstance());
+        self::assertSame(InvoiceStatus::Cancelled, $invoice->getStatus());
+        self::assertSame(300, $invoice->getPaidAmountCents());
+        self::assertSame(100, $account->getBalanceCents());
+        $ledger = $this->em->getRepository(WalletEntry::class);
+        self::assertSame(1, $ledger->count(['invoice' => $invoice, 'kind' => 'invoice_refund']));
+        $refund = $ledger->findOneBy(['invoice' => $invoice, 'kind' => 'invoice_refund']);
+        self::assertNotNull($refund);
+        self::assertSame(MinuteTariff::centsToUnits(100), $refund->getUnits());
+        self::assertSame($contract, $refund->getContract());
     }
 
     private function setFlexibleShopProductPorts(int $rangeEnd): Template

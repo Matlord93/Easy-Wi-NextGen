@@ -15,7 +15,7 @@ final class InvoiceItems
      * Quantities have three decimal places; all calculations use integers.
      * @return array{items: list<array{tax_mode: string, tax_rate_bps: int, net_cents: int, tax_cents: int, gross_cents: int, description: string, quantity_milli: int, unit_price_cents: int}>, tax_breakdown: list<array{tax_rate_bps: int, net_cents: int, tax_cents: int, gross_cents: int}>, tax_mode: string, tax_rate_bps: int, mixed_tax_rates: bool, net_cents: int, tax_cents: int, gross_cents: int, pricing_basis: 'gross', rounding_basis: 'tax_group'}
      */
-    public static function calculate(mixed $rows, string $mode): array
+    public static function calculate(mixed $rows, string $mode, bool $allowZeroTotal = false): array
     {
         if (!is_array($rows) || count($rows) < 1 || count($rows) > self::MAX_ITEMS) {
             throw new \InvalidArgumentException('billing.invalid_items');
@@ -55,7 +55,7 @@ final class InvoiceItems
             }
             $gross += $lineGross;
         }
-        if (0 === $gross) {
+        if (0 === $gross && !$allowZeroTotal) {
             throw new \InvalidArgumentException('billing.invalid_amount');
         }
         // VAT is rounded once per rate, as required by EN16931. Distribute the

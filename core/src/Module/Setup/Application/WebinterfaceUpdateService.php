@@ -8,6 +8,7 @@ use App\Infrastructure\Config\JsonArray;
 use App\Infrastructure\Config\JsonMap;
 use App\Module\AgentOrchestrator\Application\AgentJobDispatcher;
 use App\Module\AgentOrchestrator\Domain\Enum\AgentJobStatus;
+use App\Module\Core\Application\ChangelogNotes;
 use App\Module\Core\Application\CoreReleaseChecker;
 use App\Module\Core\Application\PanelUpdateNewsPublisher;
 use App\Module\Core\Update\ReleaseVersion;
@@ -533,12 +534,13 @@ final class WebinterfaceUpdateService implements WebinterfaceUpdateServiceInterf
         if ($version === '' || $assetUrl === '' || $checksumsUrl === '') {
             return null;
         }
+        $notes = ChangelogNotes::content($package['release_notes']);
 
         return new UpdateManifest(
             $version,
             $assetUrl,
             null,
-            null,
+            $notes !== '' ? $notes : null,
             null,
             null,
             null,
@@ -584,7 +586,7 @@ final class WebinterfaceUpdateService implements WebinterfaceUpdateServiceInterf
             $assetUrl = trim($fields['download_url']);
         }
         $sha256 = isset($fields['sha256']) ? trim($fields['sha256']) : null;
-        $notes = isset($fields['notes']) ? trim($fields['notes']) : null;
+        $notes = ChangelogNotes::content($fields['notes'] ?? null);
         $checksumsUrl = isset($fields['checksums_url']) ? trim($fields['checksums_url']) : null;
         $signatureUrl = isset($fields['signature_url']) ? trim($fields['signature_url']) : null;
         $assetName = isset($fields['asset_name']) ? trim($fields['asset_name']) : $this->assetNameFromUrl($assetUrl);
@@ -664,7 +666,7 @@ final class WebinterfaceUpdateService implements WebinterfaceUpdateServiceInterf
             $artifactFields = JsonMap::strings($artifact);
             $assetUrl = trim($artifactFields['url'] ?? '');
             $sha256 = isset($artifactFields['sha256']) ? trim($artifactFields['sha256']) : null;
-            $notes = isset($releaseFields['changelog']) ? trim($releaseFields['changelog']) : null;
+            $notes = ChangelogNotes::content($releaseFields['changelog'] ?? null);
             $checksumsUrl = isset($artifactFields['checksums_url']) ? trim($artifactFields['checksums_url']) : null;
             $assetName = isset($artifactFields['asset_name']) ? trim($artifactFields['asset_name']) : $this->assetNameFromUrl($assetUrl);
 

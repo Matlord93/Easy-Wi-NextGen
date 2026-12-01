@@ -117,7 +117,7 @@ class ShopContract
         #[ORM\Column] private int $monthlyCents,
     ) {
         if (!in_array($billingMode, ['wallet', 'postpaid', 'monthly_prepaid'], true)
-            || ('monthly_prepaid' === $billingMode && (ShopProductKind::Gameserver !== $kind || $monthlyCents < 1))
+            || ('monthly_prepaid' === $billingMode && (ShopProductKind::Gameserver !== $kind || ($monthlyCents === 0 && !$this->hasFullyDiscountedFirstTerm())))
             || $monthlyCents < 0 || $monthlyCents > 10_000_000) {
             throw new \InvalidArgumentException('Invalid rental contract.');
         }
@@ -349,6 +349,19 @@ class ShopContract
     public function getPrepaymentInvoice(): ?Invoice
     {
         return $this->prepaymentInvoice;
+    }
+
+    public function hasFullyDiscountedFirstTerm(): bool
+    {
+        $base = $this->configuration['base_monthly_cents'] ?? null;
+        $coupon = $this->order->getCoupon();
+
+        return $this->billingMode === 'monthly_prepaid'
+            && $this->monthlyCents === 0
+            && is_int($base) && $base > 0
+            && ($this->configuration['discount_cents'] ?? null) === $base
+            && $coupon !== null
+            && ($this->configuration['coupon'] ?? null) === $coupon->getCode();
     }
 
     public function hasAppliedPrepayment(): bool

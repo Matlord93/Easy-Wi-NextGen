@@ -6,6 +6,7 @@ namespace App\Security;
 
 use App\Module\Setup\Application\InstallerService;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
+use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Event\RequestEvent;
 use Symfony\Component\HttpKernel\KernelEvents;
@@ -49,13 +50,17 @@ final class SessionGuardSubscriber implements EventSubscriberInterface
             $user = $this->sessionAuthenticator->authenticate($request);
             if ($user !== null) {
                 $request->attributes->set('current_user', $user);
+            } elseif ($path !== '/logout') {
+                $this->invalidateExpiredBrowserSession($request);
             }
             return;
         }
 
         $user = $this->sessionAuthenticator->authenticate($request);
         if ($user === null) {
-            $event->setResponse($this->responses->signIn($request));
+            $response = $this->responses->signIn($request);
+            $this->invalidateExpiredBrowserSession($request);
+            $event->setResponse($response);
             return;
         }
 
@@ -73,6 +78,17 @@ final class SessionGuardSubscriber implements EventSubscriberInterface
 
             $event->setResponse($this->responses->problem($request, Response::HTTP_FORBIDDEN, 'two_factor_required', $user->isAdmin() ? '/admin/profile' : '/account/security'));
             return;
+        }
+    }
+
+    private function invalidateExpiredBrowserSession(Request $request): void
+    {
+        if ($request->headers->has('Authorization') || $request->attributes->getBoolean('_stateless') || !$request->hasPreviousSession()) {
+            return;
+        }
+
+        if ($request->getSession()->has('last_login_at') && !$this->sessionAuthenticator->hasBrowserLogin($request)) {
+            BrowserSession::invalidate($request);
         }
     }
 

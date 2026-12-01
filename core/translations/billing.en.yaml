@@ -2,6 +2,7 @@ billing.invalid_amount: Enter a valid amount with at most two decimal places.
 billing.invalid_tax: Invalid tax treatment or tax rate (0–100%).
 billing.invalid_invoice: Invalid invoice number, amount or currency.
 billing.cancelled_invoice: This invoice has already been cancelled.
+billing.prepayment_already_applied: The rental period paid by this invoice has already begun. Use a separate credit note to make an adjustment.
 billing.invalid_credit: The credit must be positive and must not exceed the remaining
   invoice value. Currency and reference must match.
 billing.invalid_cancellation: Enter a cancellation/credit reason of at most 255 characters.

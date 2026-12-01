@@ -5,7 +5,7 @@ tag="${1:?Expected release tag}"
 base_tag="${2-}"
 base_sha="${3-}"
 dist="${4:?Expected destination directory}"
-notes="${5:?Expected release notes}"
+notes="${5:?Expected the selected release changelog}"
 version="${tag#v}"
 
 mkdir -p "$dist"
@@ -13,7 +13,9 @@ scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 
 bash scripts/prepare-minecraft-catalog.sh core
+cp CHANGELOG.md core/CHANGELOG.md
 catalog_files=(core/resources/minecraft/{minecraft-server,paper-versions,bedrock-server}.json)
+generated_files=(core/CHANGELOG.md "${catalog_files[@]}")
 console_files=(core/tools/console/configure-live-console.py core/tools/console/live-console.conf.template core/public/js/gameserver/console-live.js)
 archive="$dist/easywi-webinterface-$version.zip"
 
@@ -25,14 +27,14 @@ git archive --format=zip --output="$archive" HEAD -- . \
   ':(exclude)core/.env.local' ':(exclude)core/.env.local.php'
 printf '%s\n' "$version" > "$scratch/VERSION"
 zip -q -j "$archive" "$scratch/VERSION"
-zip -q "$archive" "${catalog_files[@]}"
-for path in VERSION core/.env "${console_files[@]}" "${catalog_files[@]}"; do
+zip -q "$archive" "${generated_files[@]}"
+for path in VERSION core/.env "${console_files[@]}" "${generated_files[@]}"; do
   unzip -l "$archive" "$path" >/dev/null
 done
 
 if [[ -n "$base_tag" && -n "$base_sha" ]]; then
   extra_files=()
-  for path in "${catalog_files[@]}"; do
+  for path in "${generated_files[@]}"; do
     extra_files+=(--include "$path")
   done
   python3 scripts/build-webinterface-delta.py --base "$base_sha" --previous-version "${base_tag#v}" \

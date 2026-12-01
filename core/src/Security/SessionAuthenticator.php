@@ -7,6 +7,7 @@ namespace App\Security;
 use App\Module\Core\Application\AppSettingsServiceInterface;
 use App\Module\Core\Application\AuditLoggerInterface;
 use App\Module\Core\Domain\Entity\User;
+use App\Module\Core\Domain\Entity\UserSession;
 use App\Repository\UserSessionRepository;
 use Doctrine\DBAL\Exception\TableNotFoundException;
 use Doctrine\ORM\EntityManagerInterface;
@@ -68,57 +69,67 @@ final class SessionAuthenticator
             return null;
         }
 
-        $idleMinutes = $this->settingsService->getSessionIdleTimeoutMinutes();
-        $absoluteMinutes = $this->settingsService->getSessionAbsoluteTimeoutMinutes();
-        if ($idleMinutes > 0) {
-            $lastUsed = $session->getLastUsedAt() ?? $session->getCreatedAt();
-            $idleCutoff = (new \DateTimeImmutable())->modify(sprintf('-%d minutes', $idleMinutes));
-            if ($lastUsed <= $idleCutoff) {
-                $session->revoke();
-                $this->entityManager->persist($session);
-                $this->auditLogger->log($session->getUser(), 'logout', [
-                    'session_id' => $session->getId(),
-                    'reason' => 'idle_timeout',
-                ]);
-                $this->entityManager->flush();
-
-                return null;
-            }
-        }
-
-
-        if ($session->getCredentialsVersion() !== $session->getUser()->getCredentialsVersion()) {
+        $now = new \DateTimeImmutable();
+        $reason = $this->terminationReason($session, $now);
+        if ($reason !== null) {
             $session->revoke();
             $this->entityManager->persist($session);
             $this->auditLogger->log($session->getUser(), 'logout', [
                 'session_id' => $session->getId(),
-                'reason' => 'credentials_version_mismatch',
+                'reason' => $reason,
             ]);
             $this->entityManager->flush();
 
             return null;
         }
 
-        if ($absoluteMinutes > 0) {
-            $absoluteCutoff = (new \DateTimeImmutable())->modify(sprintf('-%d minutes', $absoluteMinutes));
-            if ($session->getCreatedAt() <= $absoluteCutoff) {
-                $session->revoke();
-                $this->entityManager->persist($session);
-                $this->auditLogger->log($session->getUser(), 'logout', [
-                    'session_id' => $session->getId(),
-                    'reason' => 'absolute_timeout',
-                ]);
-                $this->entityManager->flush();
-
-                return null;
-            }
-        }
-
-        $session->setLastUsedAt(new \DateTimeImmutable());
+        $session->setLastUsedAt($now);
         $this->entityManager->persist($session);
         $this->entityManager->flush();
 
         return $session->getUser();
+    }
+
+    /** A role that cannot access the current route can still share this browser session. */
+    public function hasBrowserLogin(Request $request): bool
+    {
+        $now = new \DateTimeImmutable();
+        foreach ([self::ADMIN_SESSION_COOKIE, self::CUSTOMER_SESSION_COOKIE] as $cookieName) {
+            $token = $this->extractCookieToken($request, $cookieName);
+            if ($token === null) {
+                continue;
+            }
+
+            try {
+                $session = $this->sessionRepository->findActiveByTokenHash(hash('sha256', $token));
+            } catch (TableNotFoundException) {
+                return false;
+            }
+
+            if ($session !== null && !$session->getUser()->isEmailVerificationPending() && $this->terminationReason($session, $now) === null) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function terminationReason(UserSession $session, \DateTimeImmutable $now): ?string
+    {
+        $idleMinutes = $this->settingsService->getSessionIdleTimeoutMinutes();
+        $lastUsed = $session->getLastUsedAt() ?? $session->getCreatedAt();
+        if ($idleMinutes > 0 && $lastUsed <= $now->modify(sprintf('-%d minutes', $idleMinutes))) {
+            return 'idle_timeout';
+        }
+        if ($session->getCredentialsVersion() !== $session->getUser()->getCredentialsVersion()) {
+            return 'credentials_version_mismatch';
+        }
+        $absoluteMinutes = $this->settingsService->getSessionAbsoluteTimeoutMinutes();
+        if ($absoluteMinutes > 0 && $session->getCreatedAt() <= $now->modify(sprintf('-%d minutes', $absoluteMinutes))) {
+            return 'absolute_timeout';
+        }
+
+        return null;
     }
 
     private function extractBearerToken(Request $request): ?string

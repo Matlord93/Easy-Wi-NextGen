@@ -70,7 +70,14 @@ final readonly class ContractCheckoutFlow
             throw new AccessDeniedHttpException('Invalid CSRF token.');
         }
         $stage = $isPost ? ($input['stage'] ?? '') : '';
+        $orderingCustomer = 'order' === $stage && !$profileRequired && $actor?->isCustomer() && $request->request->getBoolean('rental_terms') ? $actor : null;
         try {
+            if ($orderingCustomer !== null) {
+                $previous = $this->contracts->findOrderByNonce($orderingCustomer, $product, $request->request->getString('nonce'));
+                if ($previous !== null) {
+                    return $this->placedOrder($request, $intent, $previous, $public);
+                }
+            }
             foreach (['game_template_id', 'billing_mode'] as $field) {
                 if (array_key_exists($field, $fields) && !is_string($fields[$field]) && !is_int($fields[$field])) {
                     throw new \InvalidArgumentException('Bitte ein freigegebenes Spiel und eine verfügbare Abrechnung auswählen.');
@@ -122,12 +129,17 @@ final readonly class ContractCheckoutFlow
                         throw new \InvalidArgumentException('Bitte die Vertrags- und Abrechnungsbedingungen bestätigen.');
                     }
                     $contract = $this->contracts->order($actor, $product, $input, $request->request->getString('nonce'), $request->request->getString('digest'), $request);
-                    $this->selection->forget($request, $request->getPathInfo().('?intent='.$intent));
 
-                    return new RedirectResponse(($public ? '/shop/contracts/' : '/marketplace/contracts/').($contract->getId() ?? 0), 303);
+                    return $this->placedOrder($request, $intent, $contract, $public);
                 }
             }
         } catch (\DomainException|\InvalidArgumentException $exception) {
+            if ($orderingCustomer !== null && $this->em->isOpen()) {
+                $previous = $this->contracts->findOrderByNonce($orderingCustomer, $product, $request->request->getString('nonce'));
+                if ($previous !== null) {
+                    return $this->placedOrder($request, $intent, $previous, $public);
+                }
+            }
             $error = str_starts_with($exception->getMessage(), 'AUTODNS_') ? 'Die Domainverfügbarkeit konnte gerade nicht geprüft werden. Bitte später erneut versuchen.' : $exception->getMessage();
             $quote = null;
         }
@@ -170,6 +182,13 @@ final readonly class ContractCheckoutFlow
             'billing_countries' => CustomerBillingDetails::COUNTRIES,
             'billing_lengths' => CustomerBillingDetails::LENGTHS,
         ]), $error !== null || $billingErrors !== [] || ('order' === $stage && $profileRequired) ? 422 : 200, ['Cache-Control' => 'private, no-store']);
+    }
+
+    private function placedOrder(Request $request, string $intent, ShopContract $contract, bool $public): RedirectResponse
+    {
+        $this->selection->forget($request, $request->getPathInfo().('?intent='.$intent));
+
+        return new RedirectResponse(($public ? '/shop/contracts/' : '/marketplace/contracts/').($contract->getId() ?? 0), 303);
     }
 
     public function contract(Request $request, int $id, bool $public): Response

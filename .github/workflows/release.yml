@@ -46,7 +46,8 @@ jobs:
             tag="v$(cat VERSION)"
           fi
           python3 scripts/ci-changelog.py --tag "$tag" --head "$head" --check-releases --github-output "$GITHUB_OUTPUT" \
-            --output dist/notes/CHANGELOG.md --release-body dist/notes/release-notes.md
+            --output dist/notes/CHANGELOG.md --release-body dist/notes/release-notes.md \
+            --release-changelog dist/notes/release-changelog.md
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
@@ -136,7 +137,7 @@ jobs:
           cp dist/downloads/release-installer/easywi-installer-* dist/release/
           cp dist/downloads/release-notes/CHANGELOG.md dist/release/
           bash scripts/build-panel-release.sh "$RELEASE_TAG" "$BASE_TAG" "$BASE_SHA" \
-            dist/release dist/downloads/release-notes/release-notes.md
+            dist/release dist/downloads/release-notes/release-changelog.md
 
       - name: Setup Go for agent builds
         if: steps.publication.outputs.pending == 'true'
@@ -155,6 +156,7 @@ jobs:
           BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           AGENT_LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${RELEASE_COMMIT} -X main.date=${BUILD_DATE}"
 
+          cp CHANGELOG.md core/CHANGELOG.md
           tar \
             --exclude='core/.env.local' \
             --exclude='core/.env.local.php' \
@@ -169,11 +171,15 @@ jobs:
           python3 - <<'PYTAR'
           import tarfile
           import sys
+          from pathlib import Path
 
           with tarfile.open('dist/release/easywi-core.tar.gz', 'r:gz') as archive:
               if 'core/.env' not in archive.getnames():
                   print('core/.env missing from easywi-core.tar.gz', file=sys.stderr)
                   sys.exit(1)
+              changelog = archive.extractfile('core/CHANGELOG.md')
+              if changelog is None or changelog.read() != Path('CHANGELOG.md').read_bytes():
+                  raise SystemExit('The Core archive does not contain the installed changelog')
               for path in ('core/tools/console/configure-live-console.py', 'core/tools/console/live-console.conf.template', 'core/public/js/gameserver/console-live.js'):
                   if path not in archive.getnames():
                       raise SystemExit(path + ' missing from core archive')

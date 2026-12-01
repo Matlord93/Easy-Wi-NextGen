@@ -30,24 +30,33 @@ final readonly class RentalContracts
     {
     }
 
+    public function findOrderByNonce(User $customer, ShopProduct $product, string $nonce): ?ShopContract
+    {
+        if (!$customer->isCustomer() || !preg_match('/^[a-f0-9]{32}$/D', $nonce)) {
+            return null;
+        }
+        $key = hash('sha256', 'rental:'.($customer->getId() ?? 0).':'.($product->getId() ?? 0).':'.$nonce);
+
+        return $this->orders->findOneBy(['requestKey' => $key, 'customer' => $customer])?->getContract();
+    }
+
     /** @param array<string,string> $input */
     public function order(User $customer, ShopProduct $product, array $input, string $nonce, string $digest, ?Request $request = null): ShopContract
     {
         if (!$customer->isCustomer() || !preg_match('/^[a-f0-9]{32}$/D', $nonce)) {
             throw new \InvalidArgumentException('Ungültige Vertragsbestellung.');
         }
-        $quote = $this->quotes->build($product, $input, true);
         $module = match ($product->getKind()) {
             ShopProductKind::Gameserver => 'game', ShopProductKind::Teamspeak3 => 'ts', ShopProductKind::Teamspeak6 => 'ts6', ShopProductKind::Webspace => 'web', ShopProductKind::Proxmox => 'proxmox', default => null,
         };
         if (null !== $module && !$this->modules->isEnabled($module)) {
             throw new \DomainException('Dieses Produktmodul ist deaktiviert.');
         }
-        $priorKey = hash('sha256', 'rental:'.($customer->getId() ?? 0).':'.($product->getId() ?? 0).':'.$nonce);
-        $prior = $this->orders->findOneBy(['requestKey' => $priorKey, 'customer' => $customer])?->getContract();
+        $prior = $this->findOrderByNonce($customer, $product, $nonce);
         if (null !== $prior) {
             return $prior;
         }
+        $quote = $this->quotes->build($product, $input, true);
         if (ShopProductKind::Proxmox === $product->getKind()) {
             $this->proxmox->validateQuote($quote);
         }
@@ -237,7 +246,7 @@ final readonly class RentalContracts
                             $this->release($contract);
                             $contract->getOrder()->setStatus(ShopOrderStatus::Provisioned);
                             $this->notices->contract($contract, 'active', 'Dein System ist bereit', $prepaid
-                                ? 'Die Bereitstellung ist bestätigt. Deine bezahlten 30 Tage beginnen jetzt.'
+                                ? 'Die Bereitstellung ist bestätigt. Deine ersten 30 Tage beginnen jetzt.'
                                 : 'Die Bereitstellung ist bestätigt. Ab jetzt gilt die vereinbarte Nutzungsabrechnung.');
                         }
                     }

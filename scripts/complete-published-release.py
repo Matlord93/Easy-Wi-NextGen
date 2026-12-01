@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Attach staged files to a published release without replacing existing assets."""
+"""Complete a published release without replacing existing assets or hand-written descriptions."""
 
 import argparse
 import hashlib
@@ -9,6 +9,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 from urllib.parse import quote
+
+from release_notes import merge_release_notes
 
 
 def release_state(tag, repository):
@@ -37,13 +39,30 @@ def upload_order(path):
     return 0, path.name
 
 
-def attach(tag, repository, staged, notes_path):
+def published_release(tag, repository):
     output = subprocess.check_output(
         ["gh", "api", f"repos/{repository}/releases/tags/{quote(tag, safe='')}"], text=True,
     )
     release = json.loads(output)
-    if release.get("tag_name") != tag or release.get("draft") is not False or release.get("immutable"):
-        raise ValueError("Expected an existing, published and editable release")
+    if release.get("tag_name") != tag or release.get("draft") is not False:
+        raise ValueError("Expected an existing, published release")
+    return release
+
+
+def update_notes(tag, repository, notes):
+    original = published_release(tag, repository).get("body") or ""
+    description = merge_release_notes(original, notes)
+    if description != original:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as handle:
+            handle.write(description)
+            handle.flush()
+            subprocess.run(["gh", "release", "edit", tag, "--notes-file", handle.name, "--repo", repository], check=True)
+
+
+def attach(tag, repository, staged, notes_path):
+    release = published_release(tag, repository)
+    if release.get("immutable"):
+        raise ValueError("Cannot attach assets to an immutable release")
 
     files = {path.name: path for path in staged.iterdir() if path.is_file()}
     if not {"CHANGELOG.md", "manifest.json", "checksums-core.txt"} <= files.keys():
@@ -60,17 +79,13 @@ def attach(tag, repository, staged, notes_path):
             raise ValueError(f"Existing release asset does not match the staged file: {name}")
         existing.add(name)
 
-    notes = notes_path.read_text(encoding="utf-8").strip()
-    original = (release.get("body") or "").strip()
+    notes = notes_path.read_text(encoding="utf-8")
+    merge_release_notes(release.get("body") or "", notes)
     for path in sorted(files.values(), key=upload_order):
         if path.name not in existing:
             subprocess.run(["gh", "release", "upload", tag, str(path), "--repo", repository], check=True)
 
-    if notes and original != notes and not original.startswith(notes + "\n\n"):
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as handle:
-            handle.write(notes + ("\n\n" + original if original else "") + "\n")
-            handle.flush()
-            subprocess.run(["gh", "release", "edit", tag, "--notes-file", handle.name, "--repo", repository], check=True)
+    update_notes(tag, repository, notes)
 
 
 def main():
@@ -81,12 +96,17 @@ def main():
     upload.add_argument("tag")
     upload.add_argument("directory", type=Path)
     upload.add_argument("notes", type=Path)
+    notes = subcommands.add_parser("notes")
+    notes.add_argument("tag")
+    notes.add_argument("notes", type=Path)
     args = parser.parse_args()
     repository = os.environ["GITHUB_REPOSITORY"]
 
     try:
         if args.command == "state":
             print(release_state(args.tag, repository))
+        elif args.command == "notes":
+            update_notes(args.tag, repository, args.notes.read_text(encoding="utf-8"))
         else:
             attach(args.tag, repository, args.directory, args.notes)
     except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:

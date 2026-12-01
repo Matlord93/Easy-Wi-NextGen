@@ -12,6 +12,7 @@ use App\Module\Core\Domain\Entity\UserSession;
 use App\Module\Core\Domain\Enum\UserType;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\SchemaTool;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
 
@@ -69,6 +70,77 @@ final class LoginFlowRegressionTest extends WebTestCase
         $client->request('POST', '/login', ['email' => 'customer@example.test', 'password' => 'P@ssw0rd!'], [], ['REMOTE_ADDR' => '127.0.0.12']);
 
         self::assertResponseRedirects('/customer');
+    }
+
+    public static function browserSessionEndings(): iterable
+    {
+        yield 'manual logout' => ['logout'];
+        yield 'idle timeout' => ['idle'];
+        yield 'absolute timeout' => ['absolute'];
+        yield 'revocation' => ['revoked'];
+    }
+
+    #[DataProvider('browserSessionEndings')]
+    public function testEndingTheLoginRemovesTheStoredBrowserSession(string $ending): void
+    {
+        self::ensureKernelShutdown();
+        $client = static::createClient();
+        $this->seedSite();
+        $customer = $this->createUser('session-files@example.test', UserType::Customer);
+        $customer->setCustomerAccessEnabled(true);
+        self::getContainer()->get(EntityManagerInterface::class)->flush();
+        $client->request('POST', '/login', ['email' => $customer->getEmail(), 'password' => 'P@ssw0rd!'], [], ['REMOTE_ADDR' => '127.0.0.121']);
+        self::assertResponseRedirects('/customer');
+
+        $cookie = $client->getCookieJar()->get('MOCKSESSID');
+        self::assertNotNull($cookie);
+        $sessionFile = self::getContainer()->getParameter('kernel.cache_dir').'/sessions/'.$cookie->getValue().'.mocksess';
+        self::assertFileExists($sessionFile);
+
+        if ($ending === 'logout') {
+            $client->request('POST', '/logout');
+            self::assertResponseRedirects('/login');
+            self::assertNull($client->getCookieJar()->get('easywi_customer_session'));
+        } else {
+            $em = self::getContainer()->get(EntityManagerInterface::class);
+            $session = $em->getRepository(UserSession::class)->findOneBy(['user' => $customer]);
+            self::assertInstanceOf(UserSession::class, $session);
+            match ($ending) {
+                'idle' => $session->setLastUsedAt(new \DateTimeImmutable('-2 days')),
+                'absolute' => $session->setExpiresAt(new \DateTimeImmutable('-1 minute')),
+                'revoked' => $session->revoke(),
+            };
+            $em->flush();
+
+            $client->request('GET', '/customer');
+            self::assertResponseRedirects('/session-expired?target=%2Fcustomer', 303);
+        }
+
+        self::assertFileDoesNotExist($sessionFile);
+        self::assertNull($client->getCookieJar()->get('MOCKSESSID'));
+    }
+
+    public function testARestrictedRouteKeepsTheBrowserSessionForAnotherValidLogin(): void
+    {
+        self::ensureKernelShutdown();
+        $client = static::createClient();
+        $this->seedSite();
+        $customer = $this->createUser('session-files-customer@example.test', UserType::Customer);
+        $customer->setCustomerAccessEnabled(true);
+        self::getContainer()->get(EntityManagerInterface::class)->flush();
+        $client->request('POST', '/login', ['email' => $customer->getEmail(), 'password' => 'P@ssw0rd!'], [], ['REMOTE_ADDR' => '127.0.0.122']);
+        self::assertResponseRedirects('/customer');
+
+        $cookie = $client->getCookieJar()->get('MOCKSESSID');
+        self::assertNotNull($cookie);
+        $sessionFile = self::getContainer()->getParameter('kernel.cache_dir').'/sessions/'.$cookie->getValue().'.mocksess';
+        self::assertFileExists($sessionFile);
+
+        $client->getCookieJar()->set(new \Symfony\Component\BrowserKit\Cookie('easywi_session', 'expired-admin-token'));
+        $client->request('GET', '/admin/cms/pages');
+        self::assertResponseRedirects('/session-expired?target=%2Fadmin%2Fcms%2Fpages', 303);
+        self::assertFileExists($sessionFile);
+        self::assertSame($cookie->getValue(), $client->getCookieJar()->get('MOCKSESSID')?->getValue());
     }
 
     public function testResellerRedirectsToResellerPanel(): void

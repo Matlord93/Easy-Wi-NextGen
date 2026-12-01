@@ -51,6 +51,7 @@
 <section class="cust-panel ng-card p-6 space-y-4">
     <h2 class="text-xl font-semibold">Vertragsübersicht</h2>
     {% set monthly_prepaid = quote.billing_mode == 'monthly_prepaid' %}
+    {% set voucher_covers_period = monthly_prepaid and quote.period_cents == 0 %}
     <p>{{ quote.name }} {{ quote.variant }} · {{ billing_labels[quote.billing_mode] }}</p>
     {% if selected_game %}<p>{{ t('checkout_initial_game', locale) }} <strong>{{ selected_game.displayName }}</strong></p>{% endif %}
     {% if product.kind.value == 'domain' %}
@@ -74,11 +75,14 @@
         {% if product.kind.value == 'gameserver' %}<p>{{ quote.game_slots }} gebuchte Spielerslots</p>{% endif %}
     {% endif %}
     {% if monthly_prepaid %}
-        <p>{{ t('checkout_monthly_prepaid_payment', locale) }}</p>
+        <p>{{ t(voucher_covers_period ? 'checkout_monthly_prepaid_voucher' : 'checkout_monthly_prepaid_payment', locale) }}</p>
     {% else %}
         {% if quote.discount_cents > 0 %}<p>Gutschein berücksichtigt. Der bestätigte Tarif gilt für die Vertragslaufzeit; bei Domains gilt der Preis je bestätigtem Registrierungszeitraum.</p>{% endif %}
         <p>Alle Preise enthalten die anfallenden Steuern. Cent-Bruchteile werden über Verträge und Abrechnungen hinweg fortgeschrieben.</p>
         <p>{{ quote.billing_mode == 'wallet' ? 'Die Nutzung wird vom Guthaben abgezogen. Vor Bereitstellung wird der Preis der ersten Minute reserviert; bei Domains der feste Laufzeitpreis. Bei nicht ausreichendem Guthaben endet die Nutzung.' : 'Monatliche Rechnung nach tatsächlicher Nutzung; bei Kündigung erfolgt die Abschlussabrechnung. Das vom Betreiber festgelegte Rechnungslimit gilt für offene Rechnungen und laufende Nutzung zusammen.' }}</p>
+    {% endif %}
+    {% if quote.billing_mode != 'wallet' and not voucher_covers_period %}
+        <p>{{ t('checkout_invoice_wallet_offset', locale) }}</p>
     {% endif %}
     {% if ready and (requires_account or is_customer) %}
     {% if requires_account %}
@@ -106,7 +110,7 @@
             <button class="ui-button ui-button--primary ng-btn" type="submit">{{ t('checkout_profile_save', page_locale()) }}</button>
         {% else %}
             <label><input type="checkbox" name="rental_terms" value="1" required> Ich bestätige den angezeigten Mietvertrag, Tarif und die Kündigungs- und Abrechnungsbedingungen.</label>
-            <button class="ui-button ui-button--primary ng-btn" type="submit">{{ monthly_prepaid ? t('checkout_monthly_prepaid_order', locale) : 'Verbindlich mieten' }}</button>
+            <button class="ui-button ui-button--primary ng-btn" type="submit">{{ monthly_prepaid ? t(voucher_covers_period ? 'checkout_monthly_prepaid_order_voucher' : 'checkout_monthly_prepaid_order', locale) : 'Verbindlich mieten' }}</button>
         {% endif %}
     </form>
     {% elseif ready %}<p role="status">{{ t('checkout_account_customer_only', page_locale()) }}</p><a href="{{ path('public_login', {target: app.request.pathInfo}) }}">{{ t('log_in', page_locale()) }}</a>

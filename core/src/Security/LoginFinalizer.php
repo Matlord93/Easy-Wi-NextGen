@@ -64,10 +64,13 @@ final class LoginFinalizer
         ]);
         $this->entityManager->flush();
 
-        $request->getSession()->migrate(true);
-
-        $request->getSession()->set('last_login_at', time());
-        $request->getSession()->set('last_password_confirmed_at', time());
+        $browserSession = $request->getSession();
+        if (!$browserSession->isStarted()) {
+            $browserSession->start();
+        }
+        $browserSession->migrate(true);
+        $browserSession->set('last_login_at', time());
+        $browserSession->set('last_password_confirmed_at', time());
 
         $response = new RedirectResponse($redirectPath);
         $cookieName = $user->isAdmin() || in_array('ROLE_RESELLER', $user->getRoles(), true)

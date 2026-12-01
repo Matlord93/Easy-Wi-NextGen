@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Tests\Module\Setup\Application;
 
+use App\Module\Core\Application\CoreReleaseChecker;
+use App\Module\Core\Application\GithubReleaseResolver;
 use App\Module\Setup\Application\WebinterfaceUpdateService;
 use App\Module\Setup\Application\WebinterfaceUpdateSettingsService;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -97,6 +99,53 @@ final class WebinterfaceUpdateServiceTest extends TestCase
         self::assertSame('1.2.3', $status->latestVersion);
         self::assertSame('https://github.com/Matlord93/Easy-Wi-NextGen/releases/download/v1.2.3/easywi-webinterface-1.2.3.zip', $status->assetUrl);
         self::assertSame('zip123', $status->assetSha256);
+        self::assertSame('Fixes', $status->notes);
+    }
+
+    public function testSelectedGithubReleaseSuppliesItsActualNotesWithoutAttachmentMetadata(): void
+    {
+        $notes = <<<'MARKDOWN'
+            <!-- easywi:release-changelog:start -->
+
+            easywi-channel: stable
+
+            ### Panel
+
+            - Changes for the selected release.
+
+            [Vollständiger Changelog](https://github.com/Matlord93/Easy-Wi-NextGen/releases/download/v1.2.3/CHANGELOG.md)
+
+            <!-- easywi:release-changelog:end -->
+
+            **Full Changelog**: https://github.com/Matlord93/Easy-Wi-NextGen/compare/v1.2.2...v1.2.3
+            MARKDOWN;
+        $client = new MockHttpClient([new MockResponse(json_encode([[
+            'tag_name' => 'v1.2.3',
+            'body' => $notes,
+            'assets' => [
+                ['name' => 'easywi-core.tar.gz', 'browser_download_url' => 'https://example.invalid/easywi-core.tar.gz'],
+                ['name' => 'checksums-core.txt', 'browser_download_url' => 'https://example.invalid/checksums-core.txt'],
+            ],
+        ]], JSON_THROW_ON_ERROR))]);
+        $service = $this->newWebinterfaceUpdateService([
+            'httpClient' => $client,
+            'settingsService' => new WebinterfaceUpdateSettingsService('/tmp'),
+            'coreReleaseChecker' => new CoreReleaseChecker('Matlord93/Easy-Wi-NextGen', releaseResolver: new GithubReleaseResolver($client)),
+            'manifestUrl' => '',
+            'installDir' => '/tmp/install',
+            'releasesDir' => '/tmp/releases',
+            'currentSymlink' => '/tmp/current',
+            'lockFile' => '/tmp/lock',
+            'kernelEnvironment' => 'test',
+            'kernelDebug' => false,
+            'fallbackVersion' => '1.0.0',
+            'releaseRepository' => 'Matlord93/Easy-Wi-NextGen',
+            'excludes' => '',
+        ]);
+
+        $status = $service->checkForUpdate();
+        self::assertSame('v1.2.3', $status->latestVersion);
+        self::assertSame("### Panel\n\n- Changes for the selected release.", $status->notes);
     }
 
     public function testEasywiPhpBinIsPreferredForConsoleCommands(): void

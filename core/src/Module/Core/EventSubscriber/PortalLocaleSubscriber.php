@@ -10,6 +10,7 @@ use App\Module\Core\Application\PortalLocale;
 use App\Module\Core\Domain\Entity\InvoicePreferences;
 use App\Module\Core\Domain\Entity\User;
 use App\Repository\InvoicePreferencesRepository;
+use App\Security\BrowserSession;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\Cookie;
@@ -55,10 +56,6 @@ final class PortalLocaleSubscriber implements EventSubscriberInterface
         // Update translators/formatters as well as the request itself.
         $this->localeSwitcher->setLocale($locale);
 
-        if ($request->hasSession()) {
-            $request->getSession()->set(self::LOCALE_SESSION_KEY, $locale);
-        }
-
         $this->persistLocalePreference($request, $locale);
     }
 
@@ -102,17 +99,9 @@ final class PortalLocaleSubscriber implements EventSubscriberInterface
             }
         }
 
-        $normalizedSession = PortalLocale::normalize($request->hasSession() ? $request->getSession()->get(self::LOCALE_SESSION_KEY) : null);
-        if (null !== $normalizedSession) {
-            return $normalizedSession;
-        }
-
-        $cookieLocale = PortalLocale::normalize($request->cookies->get(self::LOCALE_COOKIE));
-        if (null !== $cookieLocale) {
-            return $cookieLocale;
-        }
-
-        return PortalLocale::DEFAULT;
+        return PortalLocale::normalize($request->cookies->get(self::LOCALE_COOKIE))
+            ?? PortalLocale::normalize(BrowserSession::existing($request)?->get(self::LOCALE_SESSION_KEY))
+            ?? PortalLocale::DEFAULT;
     }
 
     private function persistLocalePreference(Request $request, string $locale): void

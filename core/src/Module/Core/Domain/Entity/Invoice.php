@@ -84,9 +84,9 @@ class Invoice
     #[ORM\OneToMany(mappedBy: 'invoice', targetEntity: CreditNote::class, cascade: ['persist'], orphanRemoval: true)]
     private Collection $creditNotes;
 
-    public function __construct(User $customer, string $number, int $amountTotalCents, string $currency, \DateTimeImmutable $dueDate)
+    public function __construct(User $customer, string $number, int $amountTotalCents, string $currency, \DateTimeImmutable $dueDate, bool $allowZeroTotal = false)
     {
-        if ($amountTotalCents <= 0 || $amountTotalCents > 2_147_483_647 || !preg_match('/^[A-Z]{3}$/D', $currency) || trim($number) === '' || mb_strlen($number) > 40) {
+        if ($amountTotalCents < ($allowZeroTotal ? 0 : 1) || $amountTotalCents > 2_147_483_647 || !preg_match('/^[A-Z]{3}$/D', $currency) || trim($number) === '' || mb_strlen($number) > 40) {
             throw new \InvalidArgumentException('billing.invalid_invoice');
         }
         $this->customer = $customer;

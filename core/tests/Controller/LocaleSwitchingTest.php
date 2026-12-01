@@ -10,6 +10,7 @@ use App\Module\Core\Domain\Enum\UserType;
 use App\Repository\InvoicePreferencesRepository;
 use App\Security\SessionTokenGenerator;
 use Doctrine\ORM\EntityManagerInterface;
+use Symfony\Component\BrowserKit\Cookie;
 
 final class LocaleSwitchingTest extends AbstractWebTestCase
 {
@@ -69,6 +70,52 @@ final class LocaleSwitchingTest extends AbstractWebTestCase
 
         $client->request('GET', '/customer/profile');
         self::assertStringContainsString('lang="en"', (string) $client->getResponse()->getContent());
+    }
+
+    public function testPublicPageCanKeepItsLanguageWithoutCreatingSession(): void
+    {
+        $this->seedSite();
+        $client = static::createClient(server: ['HTTPS' => 'on']);
+
+        $client->request('GET', '/session-expired?lang=en');
+
+        self::assertResponseIsSuccessful();
+        self::assertStringContainsString('<html lang="en"', (string) $client->getResponse()->getContent());
+        self::assertSame('en', $client->getCookieJar()->get('portal_language')?->getValue());
+        self::assertNull($client->getCookieJar()->get('MOCKSESSID'));
+
+        $client->request('GET', '/session-expired');
+
+        self::assertStringContainsString('<html lang="en"', (string) $client->getResponse()->getContent());
+        self::assertNull($client->getCookieJar()->get('MOCKSESSID'));
+    }
+
+    public function testApiErrorCanUseRequestedLanguageWithoutCreatingSession(): void
+    {
+        $this->seedSite();
+        $client = static::createClient(server: ['HTTPS' => 'on']);
+
+        $client->jsonRequest('POST', '/api/auth/login?lang=en', []);
+
+        self::assertResponseStatusCodeSame(401);
+        self::assertStringContainsString('Invalid credentials.', (string) $client->getResponse()->getContent());
+        self::assertNull($client->getCookieJar()->get('MOCKSESSID'));
+    }
+
+    public function testExistingSessionLanguageIsUsedWithoutLanguageCookie(): void
+    {
+        $this->seedSite();
+        $client = static::createClient(server: ['HTTPS' => 'on']);
+        $session = self::getContainer()->get('session.factory')->createSession();
+        $session->set('portal_language', 'en');
+        $session->save();
+        $client->getCookieJar()->set(new Cookie($session->getName(), $session->getId()));
+
+        $client->request('GET', '/session-expired');
+
+        self::assertResponseIsSuccessful();
+        self::assertStringContainsString('<html lang="en"', (string) $client->getResponse()->getContent());
+        self::assertSame('en', $client->getCookieJar()->get('portal_language')?->getValue());
     }
 
     public function testInvalidLocaleInjectionIsIgnored(): void

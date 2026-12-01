@@ -37,7 +37,8 @@
             {% if contract.kind.value == 'domain' %}
                 {{ contract.configuration.hostname }}<small class="pm-cell-sub">{{ contract.termEndsAt ? contract.termEndsAt|date('d.m.Y') : 'Registrierung noch offen' }}</small>
             {% else %}
-                {{ (contract.monthlyCents/100)|number_format(2,',','.') }} {{ contract.account.currency }} / 30 Tage
+                {% set period_price = monthly_prepaid ? contract.configuration.base_monthly_cents|default(contract.monthlyCents) : contract.monthlyCents %}
+                {{ (period_price/100)|number_format(2,',','.') }} {{ contract.account.currency }} / 30 Tage
                 {% if monthly_prepaid %}
                     {% if contract.termEndsAt %}<small class="pm-cell-sub">{{ t('contract_prepaid_paid_through', locale)|replace({'%date%': contract.termEndsAt|date('d.m.Y')}) }}</small>{% endif %}
                 {% else %}

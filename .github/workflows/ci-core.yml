@@ -194,14 +194,17 @@ jobs:
           COMPOSER_GITHUB_TOKEN: ${{ secrets.COMPOSER_GITHUB_TOKEN || github.token }}
 
       - name: Build Core package with dependencies
+        shell: bash
         env:
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
           bash ../scripts/prepare-minecraft-catalog.sh .
+          cp ../CHANGELOG.md CHANGELOG.md
           mkdir -p ../dist
           tar -czf "../dist/easywi-core-${RELEASE_VERSION}.tar.gz" \
             --exclude='.git' --exclude='var' --exclude='storage' --exclude='uploads' \
             --exclude='srv' --exclude='.env.local' --exclude='.env.local.php' --exclude='node_modules' .
+          tar -xOzf "../dist/easywi-core-${RELEASE_VERSION}.tar.gz" ./CHANGELOG.md | cmp - ../CHANGELOG.md
 
       - uses: actions/upload-artifact@v7
         with:

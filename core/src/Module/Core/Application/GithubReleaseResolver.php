@@ -84,7 +84,7 @@ final class GithubReleaseResolver
         string $checkType = 'release',
         bool $force = false,
     ): ?array {
-        return $this->getLatestAssetMatching(
+        $asset = $this->getLatestAssetMatching(
             $repository,
             $channel,
             static fn (string $candidateName, string $_releaseTag): bool => $candidateName === $assetName,
@@ -94,12 +94,18 @@ final class GithubReleaseResolver
             $checkType,
             $force,
         );
+
+        if ($asset !== null) {
+            unset($asset['release_notes']);
+        }
+
+        return $asset;
     }
 
     /**
      * @param callable(string,string):(bool|int) $assetMatcher receives the asset name and release tag. Return true to accept or a lower integer for higher priority.
      *
-     * @return array{version:string,download_url:string,checksums_url:string,signature_url:?string,asset_name:string,channel:string}|null
+     * @return array{version:string,download_url:string,checksums_url:string,signature_url:?string,asset_name:string,channel:string,release_notes:?string}|null
      */
     public function getLatestAssetMatching(
         string $repository,
@@ -224,7 +230,7 @@ final class GithubReleaseResolver
      * @param array<int, mixed> $releases
      * @param string|(callable(string,string):(bool|int)) $assetName receives the asset name and release tag. Return true to accept or a lower integer for higher priority.
      *
-     * @return array{version:string,download_url:string,checksums_url:string,signature_url:?string,asset_name:string,channel:string}|null
+     * @return array{version:string,download_url:string,checksums_url:string,signature_url:?string,asset_name:string,channel:string,release_notes:?string}|null
      */
     public function selectLatestAsset(
         array $releases,
@@ -266,6 +272,7 @@ final class GithubReleaseResolver
                 'signature_url' => $signatureAssetName !== null ? $this->findAssetDownloadUrl($assets, $signatureAssetName) : null,
                 'asset_name' => $matchedAssetName,
                 'channel' => $channel,
+                'release_notes' => self::releaseNotes($release['body'] ?? null),
             ];
 
             if ($normalizedTarget !== null) {
@@ -284,7 +291,7 @@ final class GithubReleaseResolver
      * @param array<int, mixed> $releases
      * @param callable(string,string):(bool|int) $assetMatcher receives the asset name and release tag. Return true to accept or a lower integer for higher priority.
      *
-     * @return array{version:string,download_url:string,checksums_url:string,signature_url:?string,asset_name:string,channel:string}|null
+     * @return array{version:string,download_url:string,checksums_url:string,signature_url:?string,asset_name:string,channel:string,release_notes:?string}|null
      */
     private function selectLatestAssetMatchingWithChecksumContents(
         array $releases,
@@ -341,6 +348,7 @@ final class GithubReleaseResolver
                     'signature_url' => $signatureAssetName !== null ? $this->findAssetDownloadUrl($assets, $signatureAssetName) : null,
                     'asset_name' => $matchedAssetName,
                     'channel' => $channel,
+                    'release_notes' => self::releaseNotes($release['body'] ?? null),
                 ];
 
                 if ($normalizedTarget !== null) {
@@ -919,6 +927,11 @@ final class GithubReleaseResolver
 
         $tag = trim($tag);
         return $tag !== '' ? $tag : null;
+    }
+
+    private static function releaseNotes(mixed $body): ?string
+    {
+        return is_string($body) ? $body : null;
     }
 
     /**

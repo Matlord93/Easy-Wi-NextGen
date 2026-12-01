@@ -10,6 +10,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from release_notes import render_release_notes
+
 
 TAG = re.compile(r"(agent-v|v)([0-9]+\.[0-9]+\.[0-9]+)(?:-([A-Za-z0-9.-]+))?(?:\+[A-Za-z0-9.-]+)?$")
 HEADING = re.compile(r"## ([0-9]{4}-[0-9]{2}-[0-9]{2}) · (.+)")
@@ -97,8 +99,7 @@ class Entry:
     content: str
 
 
-def read_changelog(path):
-    source = Path(path).read_bytes().decode("utf-8")
+def parse_changelog(source):
     if not source.startswith("# Changelog\n") and not source.startswith("# Changelog\r\n"):
         raise ValueError("Expected '# Changelog' as the first line")
 
@@ -126,6 +127,35 @@ def read_changelog(path):
     return source[:headings[0].start()], entries
 
 
+def release_changelog(entries, tag, base_date, base_revision, source_path):
+    tagged = next((entry.content.strip() for entry in entries if entry.version == tag), None)
+    if tagged is not None:
+        return tagged
+
+    previously_released = set()
+    if base_revision is not None:
+        repository_root = Path(os.fsdecode(git("rev-parse", "--show-toplevel")).strip())
+        if source_path.is_relative_to(repository_root):
+            previous = subprocess.run(
+                ["git", "show", f"{base_revision}:{source_path.relative_to(repository_root).as_posix()}"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+            )
+            if previous.returncode == 0:
+                try:
+                    _, old_entries = parse_changelog(previous.stdout.decode("utf-8"))
+                    previously_released = {entry.content.strip() for entry in old_entries if entry.day == base_date}
+                except ValueError:
+                    # Older tags may predate the current, dated changelog format.
+                    pass
+
+    return "\n\n".join(
+        entry.content.replace(" · Unveröffentlicht", "", 1).strip()
+        for entry in entries
+        if entry.version == "Unveröffentlicht" and (base_date is None or entry.day >= base_date)
+        and entry.content.strip() not in previously_released
+    )
+
+
 def release_reference(tag, published_at, repository):
     if repository:
         tag = f"[`{tag}`](https://github.com/{repository}/releases/tag/{tag.replace('+', '%2B')})"
@@ -140,8 +170,8 @@ def write(path, content):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", default="CHANGELOG.md", help="Hand-written Markdown changelog")
-    parser.add_argument("--head", default="HEAD", help="Git commit for choosing the previous release")
+    parser.add_argument("--source", help="Explicit path of the hand-written Markdown changelog")
+    parser.add_argument("--head", help="Git commit for release selection and its changelog snapshot (default: HEAD with working-tree changelog)")
     parser.add_argument("--tag", help="Release tag, including for a new or manually built release")
     parser.add_argument("--channel", choices=("stable", "beta", "dev"))
     parser.add_argument("--date", type=date.fromisoformat, help="Report through this UTC day (YYYY-MM-DD); default: current time")
@@ -151,12 +181,14 @@ def main():
     release_source.add_argument("--releases-file", help="Read a JSON array of GitHub releases for an offline check")
     parser.add_argument("--output", default="dist/CHANGELOG.md")
     parser.add_argument("--summary", help="Append the verification results to the CI job summary")
-    parser.add_argument("--release-body", help="Copy the selected handwritten version section into the release notes")
+    parser.add_argument("--release-body", help="Write the selected handwritten notes as a GitHub release description")
+    parser.add_argument("--release-changelog", help="Write only the selected handwritten Markdown, without GitHub release metadata")
     parser.add_argument("--github-output", help="Write release comparison references to GitHub step outputs")
     args = parser.parse_args()
 
-    source_path = Path(args.source).resolve()
-    if any(Path(path).resolve() == source_path for path in (args.output, args.summary, args.release_body, args.github_output) if path):
+    source_path = Path(args.source or "CHANGELOG.md").resolve()
+    output_paths = (args.output, args.summary, args.release_body, args.release_changelog, args.github_output)
+    if any(Path(path).resolve() == source_path for path in output_paths if path):
         parser.error("The source changelog and output must be different files")
     if args.repository and not REPOSITORY.fullmatch(args.repository):
         parser.error("Invalid GitHub repository")
@@ -165,16 +197,17 @@ def main():
     if args.tag and not TAG.fullmatch(args.tag):
         parser.error("Expected a version tag such as v1.2.3-beta.1 or agent-v1.2.3")
 
-    try:
-        intro, entries = read_changelog(args.source)
-    except (OSError, ValueError) as error:
-        parser.error(f"Could not read the manual changelog: {error}")
-
-    head = commit_ref(args.head)
+    head = commit_ref(args.head or "HEAD")
     if head is None:
         parser.error("The target commit does not resolve")
     if args.tag and (existing := commit_ref(f"refs/tags/{args.tag}")) and existing != head:
         parser.error("The release tag already points to a different commit")
+    try:
+        content = git("show", f"{head}:CHANGELOG.md") if args.head and args.source is None else source_path.read_bytes()
+        intro, entries = parse_changelog(content.decode("utf-8"))
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.error(f"Could not read the manual changelog: {error}")
+
     try:
         releases, with_webinterface = published_releases(args.repository, args.releases_file, args.check_releases)
     except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError) as error:
@@ -193,9 +226,11 @@ def main():
     }
     channel = (args.channel or release_channel(args.tag)) if args.tag else None
     base_tag = None
+    notes_base = None
     if args.tag and available:
         reachable = git("tag", "--merged", head).decode().splitlines()
         candidates = {tag: available[tag] for tag in reachable if tag in available}
+        notes_base = previous_tag(candidates, args.tag, channel)
         if args.tag.startswith("v"):
             candidates = {tag: published_at for tag, published_at in candidates.items() if tag in with_webinterface}
         base_tag = previous_tag(candidates, args.tag, channel)
@@ -224,16 +259,21 @@ def main():
         with open(args.summary, "a", encoding="utf-8") as handle:
             handle.write(f"## Changelog-Prüfung · {cutoff.date().isoformat()} (UTC)\n\n{release_status}\n\n")
             handle.write(f"{len(selected)} manuell gepflegte Abschnitte bis zum Stichtag.\n\n")
+    if args.release_body or args.release_changelog:
+        notes = release_changelog(
+            selected,
+            args.tag,
+            available[notes_base].date() if notes_base else None,
+            commit_ref(f"refs/tags/{notes_base}") if notes_base else None,
+            source_path,
+        ) if args.tag else ""
+    if args.release_changelog:
+        write(args.release_changelog, f"{notes}\n" if notes else "")
     if args.release_body:
-        marker = f"easywi-channel: {channel}\n\n" if channel else ""
         link = "Vollständiger Changelog im Release-Anhang `CHANGELOG.md`."
         if args.tag and args.repository:
             link = f"[Vollständiger Changelog](https://github.com/{args.repository}/releases/download/{args.tag.replace('+', '%2B')}/CHANGELOG.md)"
-        notes = next((entry.content.strip() for entry in selected if entry.version == args.tag), "")
-        if len(notes.encode("utf-8")) > 100_000:
-            notes = ""
-        body = f"{notes}\n\n{link}" if notes else link
-        write(args.release_body, f"{marker}{body}\n")
+        write(args.release_body, render_release_notes(notes, channel, link))
     if args.github_output:
         with open(args.github_output, "a", encoding="utf-8") as handle:
             handle.write(f"base_tag={base_tag or ''}\nbase_sha={base or ''}\nhead_sha={head}\nchannel={channel or ''}\n")

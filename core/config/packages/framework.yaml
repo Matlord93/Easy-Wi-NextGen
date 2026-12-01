@@ -1,3 +1,6 @@
+parameters:
+  app.session_save_path: '%kernel.project_dir%/var/sessions/%kernel.environment%'
+
 framework:
   secret: '%env(APP_SECRET)%'
   csrf_protection: true
@@ -9,7 +12,8 @@ framework:
       - 'de'
   session:
     handler_id: session.handler.native_file
-    save_path: '%kernel.project_dir%/var/sessions/%kernel.environment%'
+    save_path: '%app.session_save_path%'
+    gc_probability: 0
     cookie_secure: auto
     cookie_httponly: true
     cookie_samesite: strict

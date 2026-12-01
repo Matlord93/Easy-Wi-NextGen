@@ -31,8 +31,14 @@ final readonly class MonthlyContractPrepayments
 
     public function issueInitial(ShopContract $contract, \DateTimeImmutable $now, Request $request): void
     {
-        $this->invoices->issuePrepayment($contract, $contract->getMonthlyCents(), $now, $request);
-        $this->notices->contract($contract, 'ordered', 'Vorkasserechnung für deinen Gameserver', 'Deine Rechnung für die ersten 30 Tage ist verfügbar. Die Installation startet nach bestätigter Zahlung.');
+        $invoice = $this->invoices->issuePrepayment($contract, $contract->getMonthlyCents(), $now, $request);
+        if ($invoice->getAmountTotalCents() === 0) {
+            $this->notices->contract($contract, 'ordered', 'Gutschein für deinen Gameserver eingelöst', 'Dein Gutschein deckt die ersten 30 Tage. Die Installation startet automatisch.');
+        } elseif ($invoice->isPaidInFull()) {
+            $this->notices->contract($contract, 'ordered', 'Vorkasserechnung mit Guthaben bezahlt', 'Dein Guthaben hat die Rechnung für die ersten 30 Tage ausgeglichen. Die Installation startet automatisch.');
+        } else {
+            $this->notices->contract($contract, 'ordered', 'Vorkasserechnung für deinen Gameserver', 'Deine Rechnung für die ersten 30 Tage ist verfügbar. Die Installation startet, sobald der offene Betrag bezahlt ist.');
+        }
     }
 
     public function mayProvision(ShopContract $contract, \DateTimeImmutable $now): bool
@@ -49,7 +55,7 @@ final readonly class MonthlyContractPrepayments
             return false;
         }
         if ($invoice->getDueDate() <= $now && !$this->isSettling($invoice, $now)) {
-            $this->voidUnpaid($invoice, 'Die Vorkassebestellung wurde nach Ablauf der Zahlungsfrist beendet.', null);
+            $this->voidInvoice($contract, $invoice, 'Die Vorkassebestellung wurde nach Ablauf der Zahlungsfrist beendet.', null);
             $contract->end($now, 'PREPAYMENT_EXPIRED');
             $this->notices->contract($contract, 'prepayment-ended', 'Vorkassebestellung beendet', 'Die Zahlungsfrist der Vorkassebestellung ist abgelaufen. Die Bereitstellung wird nicht gestartet.');
         }
@@ -95,7 +101,7 @@ final readonly class MonthlyContractPrepayments
             } elseif ($nextInvoice !== null && $this->isSettling($nextInvoice, $now)) {
                 if (!$contract->isPrepaymentOnHold()) {
                     $contract->holdForPrepayment();
-                    $this->notices->contract($contract, 'renewal-hold-'.($nextInvoice->getId() ?? 0), 'Zahlung der Folgeperiode wird abgeglichen', 'Die bezahlte Laufzeit ist abgelaufen. Der Gameserver wird bis zum bestätigten Zahlungseingang angehalten.');
+                    $this->notices->contract($contract, 'renewal-hold-'.($nextInvoice->getId() ?? 0), 'Zahlung der Folgeperiode wird abgeglichen', 'Dein aktueller 30-Tage-Zeitraum ist abgelaufen. Der Gameserver wird bis zum bestätigten Zahlungseingang angehalten.');
                 }
                 $this->gameservers->suspendForPrepayment($contract, $now);
 
@@ -104,10 +110,10 @@ final readonly class MonthlyContractPrepayments
 
             if ($end <= $now) {
                 if ($nextInvoice !== null && !$nextInvoice->isPaidInFull()) {
-                    $this->voidUnpaid($nextInvoice, 'Der bezahlte Zeitraum des Gameservers ist abgelaufen.', null);
+                    $this->voidInvoice($contract, $nextInvoice, 'Der aktuelle 30-Tage-Zeitraum des Gameservers ist abgelaufen.', null);
                 }
                 $contract->end($end, $contract->getCancelledAt() === null ? 'PREPAID_TERM_ENDED' : 'CUSTOMER_CANCELLATION');
-                $this->notices->contract($contract, 'prepaid-term-ended', 'Bezahlter Zeitraum abgelaufen', 'Der Gameserver wird nach Ende der bezahlten Laufzeit gestoppt. Deine Aufbewahrungsfrist steht im Vertrag.');
+                $this->notices->contract($contract, 'prepaid-term-ended', '30-Tage-Zeitraum abgelaufen', 'Dein Gameserver wird gestoppt. Deine Aufbewahrungsfrist steht im Vertrag.');
 
                 return;
             }
@@ -116,20 +122,24 @@ final readonly class MonthlyContractPrepayments
         if ($contract->getCancelledAt() === null && $contract->hasAppliedPrepayment() && $end <= $now->modify('+7 days')) {
             $cents = (int) ($contract->getConfiguration()['base_monthly_cents'] ?? $contract->getMonthlyCents());
             $invoice = $this->invoices->issuePrepayment($contract, $cents, $now, $request, $end);
-            $this->notices->contract($contract, 'renewal-'.($invoice->getId() ?? 0), 'Neue Vorkasserechnung für deinen Gameserver', 'Bezahle die Folgeperiode vor Ablauf der aktuellen Laufzeit, um den Gameserver weiter zu nutzen.');
+            $message = $invoice->isPaidInFull()
+                ? 'Dein Guthaben hat die Rechnung für die nächsten 30 Tage ausgeglichen. Der Gameserver bleibt für den neuen Zeitraum verfügbar.'
+                : 'Bezahle den offenen Betrag der Folgeperiode vor Ablauf der aktuellen Laufzeit, um den Gameserver weiter zu nutzen.';
+            $this->notices->contract($contract, 'renewal-'.($invoice->getId() ?? 0), 'Neue Vorkasserechnung für deinen Gameserver', $message);
         }
     }
 
-    /** Return true when a paid term remains to be honored. */
+    /** Return true when a covered term remains to be honored. */
     public function cancel(ShopContract $contract, User $actor, \DateTimeImmutable $now): bool
     {
         $invoice = $this->lockInvoice($contract);
-        if ($contract->getStartedAt() === null && ($invoice === null || !$invoice->isPaidInFull())) {
+        $unstartedFreeOrder = $invoice?->getAmountTotalCents() === 0 && $contract->getJobId() === null;
+        if ($contract->getStartedAt() === null && ($invoice === null || !$invoice->isPaidInFull() || $unstartedFreeOrder)) {
             if ($invoice !== null && $this->hasRecentCheckout($invoice, $now)) {
                 throw new \DomainException('Eine Zahlung wird gerade verarbeitet. Bitte versuche die Stornierung nach dem Zahlungsabgleich erneut.');
             }
             if ($invoice !== null) {
-                $this->voidUnpaid($invoice, 'Die Vorkassebestellung wurde storniert.', $actor);
+                $this->voidInvoice($contract, $invoice, 'Die Vorkassebestellung wurde storniert.', $actor);
             }
 
             return false;
@@ -137,9 +147,9 @@ final readonly class MonthlyContractPrepayments
 
         $contract->requestCancellation($now);
         if ($invoice !== null && !$contract->hasAppliedPrepayment() && !$invoice->isPaidInFull() && !$this->hasRecentCheckout($invoice, $now)) {
-            $this->voidUnpaid($invoice, 'Die offene Folgeperiode wurde nach Kündigung storniert.', $actor);
+            $this->voidInvoice($contract, $invoice, 'Die offene Folgeperiode wurde nach Kündigung storniert.', $actor);
         }
-        $this->notices->contract($contract, 'cancelled', 'Vorkassevertrag gekündigt', 'Dein Gameserver bleibt für den bezahlten Zeitraum verfügbar. Es wird keine neue Vorkasserechnung erstellt.');
+        $this->notices->contract($contract, 'cancelled', 'Vorkassevertrag gekündigt', 'Dein Gameserver bleibt für den gedeckten Zeitraum verfügbar. Es wird keine neue Vorkasserechnung erstellt.');
         $this->audit->log($actor, 'rental.prepayment.cancelled_at_term', ['contract_id' => $contract->getId()]);
 
         return true;
@@ -172,17 +182,17 @@ final readonly class MonthlyContractPrepayments
             ->getQuery()->getSingleScalarResult() > 0;
     }
 
-    private function voidUnpaid(Invoice $invoice, string $reason, ?User $actor): void
+    private function voidInvoice(ShopContract $contract, Invoice $invoice, string $reason, ?User $actor): void
     {
         if ($invoice->getStatus() === InvoiceStatus::Cancelled) {
             return;
         }
         $received = $invoice->getPaidAmountCents();
-        $this->adjustments->cancel($invoice, $reason, $actor);
-        if ($received > 0) {
+        $refunded = $this->adjustments->cancel($invoice, $reason, $actor, $contract);
+        if ($received > $refunded) {
             $this->audit->log($actor, 'rental.prepayment.settlement_review', [
                 'invoice_id' => $invoice->getId(),
-                'received_cents' => $received,
+                'received_cents' => $received - $refunded,
             ]);
         }
     }

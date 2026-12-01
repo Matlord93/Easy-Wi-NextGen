@@ -8,8 +8,10 @@ use App\Infrastructure\Http\RequestActor;
 use App\Infrastructure\Config\ScalarValue;
 
 use App\Module\Core\Application\AgentReleaseChecker;
+use App\Module\Core\Application\ChangelogNotes;
 use App\Module\Core\Application\AgentUpdateQueueService;
 use App\Module\Core\Application\CoreReleaseChecker;
+use App\Module\Core\Application\PanelChangelog;
 use App\Module\Core\Application\PanelUpdateTickProcessor;
 use App\Module\Core\Application\UpdateJobService;
 use App\Module\Core\Domain\Entity\Agent;
@@ -43,6 +45,7 @@ final class AdminUpdateController
         private readonly CoreReleaseChecker $coreReleaseChecker,
         private readonly UpdateJobService $updateJobService,
         private readonly PanelUpdateTickProcessor $tickProcessor,
+        private readonly PanelChangelog $panelChangelog,
         private readonly CsrfTokenManagerInterface $csrfTokenManager,
         #[Autowire(service: 'limiter.admin_update_jobs')]
         private readonly RateLimiterFactory $updateLimiter,
@@ -339,6 +342,12 @@ final class AdminUpdateController
         $latestJob = $this->updateJobService->getLatestJob();
         $logLines = $this->updateJobService->tailLog($this->optionalString($latestJob['logPath'] ?? null), 50);
         $backups = $this->updateJobService->listBackups();
+        $entries = $this->panelChangelog->entries();
+        $installedChangelog = PanelChangelog::forVersion($entries, $status->installedVersion) ?? $entries[0] ?? null;
+        $availableNotes = $status->updateAvailable === true ? ChangelogNotes::blocks($status->notes) : [];
+        if ($availableNotes === [] && $status->updateAvailable === true) {
+            $availableNotes = ChangelogNotes::blocks(PanelChangelog::forVersion($entries, $status->latestVersion)['content'] ?? null);
+        }
 
         return [
             'currentVersion' => $status->installedVersion,
@@ -349,8 +358,8 @@ final class AdminUpdateController
             'packageUrl' => $status->assetUrl,
             'packageSha256' => $status->assetSha256,
             'signatureUrl' => is_string($status->signatureUrl) && in_array(strtolower((string) parse_url($status->signatureUrl, PHP_URL_SCHEME)), ['https', 'http'], true) ? $status->signatureUrl : null,
-            'notes' => $status->notes,
-            'notesList' => $this->normalizeNotesList($status->notes),
+            'availableNotes' => $availableNotes,
+            'installedChangelog' => $installedChangelog === null ? null : $installedChangelog + ['blocks' => ChangelogNotes::blocks($installedChangelog['content'])],
             'manifestError' => $status->error,
             'cacheStatus' => $status->cacheStatus,
             'logPath' => null,
@@ -493,32 +502,5 @@ final class AdminUpdateController
         $key = $request->getClientIp() ?? 'unknown';
         $limiter = $this->updateLimiter->create($key);
         return $limiter->consume(1)->isAccepted();
-    }
-
-    /** @return list<string> */
-    private function normalizeNotesList(?string $notes): array
-    {
-        if ($notes === null) {
-            return [];
-        }
-
-        $lines = preg_split('/\r\n|\r|\n/', $notes);
-        if ($lines === false) {
-            return [];
-        }
-
-        $items = [];
-        foreach ($lines as $line) {
-            $item = trim($line);
-            if ($item === '') {
-                continue;
-            }
-            $item = ltrim($item, "-* \t");
-            if ($item !== '') {
-                $items[] = $item;
-            }
-        }
-
-        return $items;
     }
 }

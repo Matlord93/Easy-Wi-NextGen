@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace App\Tests\Controller;
 
+use App\Module\Core\Application\ChangelogNotes;
 use App\Module\PanelAdmin\UI\Controller\Admin\AdminUpdateController;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpFoundation\Response;
 use Twig\Environment;
 use Twig\Loader\ArrayLoader;
+use Twig\Loader\FilesystemLoader;
+use Twig\TwigFunction;
 
 final class AdminUpdateCardContractTest extends TestCase
 {
@@ -23,6 +26,32 @@ final class AdminUpdateCardContractTest extends TestCase
         $template = (string) file_get_contents(__DIR__.'/../../templates/admin/dashboard/_web_update_card.html.twig');
         self::assertStringContainsString('name="type" value="update"', $template);
         self::assertStringNotContainsString('disabled', substr($template, strpos($template, 'name="type" value="update"') - 300, 600));
+    }
+
+    public function testManualUpdateCardShowsInstalledAndAvailableChangelogText(): void
+    {
+        $twig = new Environment(new FilesystemLoader(__DIR__.'/../../templates'));
+        $twig->addFunction(new TwigFunction('t', static fn (string $key): string => $key));
+        $twig->addFunction(new TwigFunction('page_locale', static fn (): string => 'de'));
+        $twig->addFunction(new TwigFunction('path', static fn (): string => '/changelog'));
+
+        $html = $twig->render('admin/dashboard/_web_update_card.html.twig', ['coreUpdate' => [
+            'autoEnabled' => false,
+            'currentVersion' => '1.0.0',
+            'latestVersion' => '1.1.0',
+            'updateAvailable' => true,
+            'availableNotes' => ChangelogNotes::blocks("### Shop\n- Update allows `server.cfg` changes."),
+            'installedChangelog' => [
+                'version' => 'v1.0.0',
+                'published_at' => new \DateTimeImmutable('2026-12-01T00:00:00Z'),
+                'blocks' => ChangelogNotes::blocks('- Existing change.'),
+            ],
+        ]]);
+
+        self::assertStringContainsString('admin_dashboard_core_update_notes · 1.1.0', $html);
+        self::assertStringContainsString('<li>Update allows <code>server.cfg</code> changes.</li>', $html);
+        self::assertStringContainsString('<li>Existing change.</li>', $html);
+        self::assertStringContainsString('href="/changelog"', $html);
     }
 
     public function testEnglishNewSchedulerTranslationsAreEnglish(): void

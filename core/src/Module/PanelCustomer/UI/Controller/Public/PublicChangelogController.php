@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace App\Module\PanelCustomer\UI\Controller\Public;
 
-use App\Module\Core\Application\ChangelogFetcher;
 use App\Module\Cms\Application\CmsSiteResolver;
+use App\Module\Core\Application\ChangelogFetcher;
+use App\Module\Core\Application\ChangelogNotes;
+use App\Module\Core\Application\PanelChangelog;
 use App\Module\Core\Domain\Entity\ChangelogEntry;
+use App\Module\Core\Update\ReleaseVersion;
 use App\Repository\ChangelogEntryRepository;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\HttpFoundation\Request;
@@ -16,11 +19,16 @@ use Symfony\Component\Routing\Attribute\Route;
 use Twig\Environment;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
+/**
+ * @psalm-import-type ChangelogBlock from ChangelogNotes
+ * @psalm-type PageEntry = array{title: string, version: ?string, content: string, published_at: ?\DateTimeImmutable, source: string, blocks: list<ChangelogBlock>}
+ */
 final class PublicChangelogController
 {
     public function __construct(
         private readonly ChangelogEntryRepository $changelogRepository,
         private readonly ChangelogFetcher $changelogFetcher,
+        private readonly PanelChangelog $panelChangelog,
         private readonly CmsSiteResolver $siteResolver,
         #[Autowire(service: 'limiter.public_changelog')]
         private readonly RateLimiterFactory $changelogLimiter,
@@ -48,10 +56,24 @@ final class PublicChangelogController
             return new Response($this->translator->trans('error_site_not_found'), Response::HTTP_NOT_FOUND);
         }
 
-        $manualEntries = $this->changelogRepository->findVisiblePublicBySite($site->getId() ?? 0);
-        $releaseEntries = $this->normalizeReleaseEntries($this->changelogFetcher->getReleases());
+        $bundled = $this->panelChangelog->entries();
+        $releaseEntries = $bundled === []
+            ? $this->normalizeReleaseEntries($this->changelogFetcher->getReleases())
+            : array_map(static fn (array $section): array => $section + [
+                'title' => '',
+                'source' => 'project',
+                'blocks' => ChangelogNotes::blocks($section['content']),
+            ], $bundled);
+        $versions = [];
+        foreach ($releaseEntries as $entry) {
+            $version = ReleaseVersion::normalize($entry['version']);
+            if ($version !== null) {
+                $versions[$version] = true;
+            }
+        }
 
-        $entries = array_merge($releaseEntries, $this->normalizeManualEntries($manualEntries));
+        $manualEntries = $this->changelogRepository->findVisiblePublicBySite($site->getId() ?? 0);
+        $entries = array_merge($releaseEntries, $this->normalizeManualEntries($manualEntries, $versions));
         usort($entries, static function (array $left, array $right): int {
             $leftDate = $left['published_at'];
             $rightDate = $right['published_at'];
@@ -71,7 +93,7 @@ final class PublicChangelogController
 
         $response = new Response($this->twig->render('public/changelog/index.html.twig', [
             'entries' => $entries,
-            'repository' => $this->changelogFetcher->getRepository(),
+            'repository' => $bundled === [] && $releaseEntries !== [] ? $this->changelogFetcher->getRepository() : null,
             'activeNav' => 'changelog',
         ]));
 
@@ -85,35 +107,47 @@ final class PublicChangelogController
 
     /**
      * @param ChangelogEntry[] $entries
-     * @return array<array-key,array{title:string,version:?string,content:string,published_at:?\DateTimeImmutable,source:string}>
+     * @param array<array-key, true> $officialVersions
+     * @return list<PageEntry>
      */
-    private function normalizeManualEntries(array $entries): array
+    private function normalizeManualEntries(array $entries, array $officialVersions): array
     {
-        return array_map(static function (ChangelogEntry $entry): array {
-            return [
+        $items = [];
+        foreach ($entries as $entry) {
+            $version = $entry->getVersion();
+            $normalized = ReleaseVersion::normalize($version);
+            if ($version !== null && $normalized !== null && isset($officialVersions[$normalized])
+                && $entry->getTitle() === ChangelogEntryRepository::panelUpdateTitle($version)) {
+                continue;
+            }
+
+            $items[] = [
                 'title' => $entry->getTitle(),
-                'version' => $entry->getVersion(),
+                'version' => $version,
                 'content' => $entry->getContent(),
                 'published_at' => $entry->getPublishedAt(),
                 'source' => 'manual',
+                'blocks' => [],
             ];
-        }, $entries);
+        }
+
+        return $items;
     }
 
     /**
      * @param array<int, array{title: string, version: string|null, content: string, published_at: \DateTimeImmutable|null}> $entries
-     * @return array<array-key,array{title:string,version:?string,content:string,published_at:?\DateTimeImmutable,source:string}>
+     * @return list<PageEntry>
      */
     private function normalizeReleaseEntries(array $entries): array
     {
-        return array_map(static function (array $entry): array {
-            return [
-                'title' => $entry['title'],
-                'version' => $entry['version'],
-                'content' => $entry['content'],
-                'published_at' => $entry['published_at'],
-                'source' => 'github',
-            ];
-        }, $entries);
+        $items = [];
+        foreach ($entries as $entry) {
+            $blocks = ChangelogNotes::blocks($entry['content']);
+            if ($blocks !== []) {
+                $items[] = $entry + ['source' => 'github', 'blocks' => $blocks];
+            }
+        }
+
+        return $items;
     }
 }

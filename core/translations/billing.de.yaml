@@ -3,6 +3,7 @@ billing.invalid_amount: Bitte einen gültigen Betrag mit höchstens zwei Nachkom
 billing.invalid_tax: Steuerart oder Steuersatz ist ungültig (0–100 %).
 billing.invalid_invoice: Rechnungsnummer, Betrag oder Währung ist ungültig.
 billing.cancelled_invoice: Diese Rechnung wurde bereits storniert.
+billing.prepayment_already_applied: Die bezahlte Laufzeit dieser Vorkasserechnung hat bereits begonnen. Verwende für eine Korrektur eine separate Gutschrift.
 billing.invalid_credit: Die Gutschrift muss positiv sein und darf den verbleibenden
   Rechnungsbetrag nicht übersteigen. Währung und Referenz müssen übereinstimmen.
 billing.invalid_cancellation: Bitte einen Storno-/Gutschriftgrund mit maximal 255

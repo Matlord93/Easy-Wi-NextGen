@@ -4,10 +4,21 @@
 
 ## 2026-12-01 · Unveröffentlicht
 
+### Changelog und Updates
+
+- Das Panel zeigt die gepflegten Änderungen aus dem installierten Paket direkt an. Beschreibungen neuer Releases und die Update-Vorschau übernehmen die Einträge für die jeweilige Version.
+
 ### Shop und Gameserver
 
 - Kunden können beim Bestellen im Panel und im öffentlichen Shop das Spiel für die Erstinstallation aus den freigegebenen Vorlagen auswählen. Die Auswahl bleibt bei Anmeldung, Registrierung und Profilergänzung erhalten.
 - Der Betreiber kann Gameserver-Tarife mit Nutzungsabrechnung, Vorkasse für 30 Tage oder beiden Optionen anbieten. Bei Vorkasse erstellt das Panel die Rechnung bei der Bestellung. Die Bereitstellung startet nach bestätigter vollständiger Zahlung. Folgerechnungen werden im Voraus erstellt.
+- Ein gültiger Gutschein kann die erste Vorkasserechnung vollständig abdecken. Der Server wird nach der Bestellung bereitgestellt und die Folgerechnung verwendet den regulären Tarifpreis.
+- Bei der Erstellung von Vorkasserechnungen und Rechnungen nach Nutzung wird verfügbares Guthaben automatisch angerechnet. Offene Restbeträge bleiben über die angebotenen Zahlungsarten zahlbar.
+
+### Sitzungen und Anmeldung
+
+- Das Panel entfernt die Browser-Sitzungsdatei beim Abmelden und beim Erkennen einer abgelaufenen Anmeldung. Der Scheduler prüft den Sitzungsordner alle 15 Minuten anhand der eingestellten Inaktivitätsfrist.
+- Die Sprachwahl verwendet das Sprachcookie und das Kundenprofil. Seitenbesuche erzeugen dadurch weniger PHP-Sitzungsdateien.
 
 ### Linux-Agent
 
