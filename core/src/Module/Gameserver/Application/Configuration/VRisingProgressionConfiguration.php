@@ -168,10 +168,13 @@ final class VRisingProgressionConfiguration
         return $groups;
     }
 
-    /** @return list<int> */
-    private static function ids(mixed $values): array
+    /**
+     * @param array<array-key, mixed> $values
+     * @return list<int>
+     */
+    private static function ids(array $values): array
     {
-        if (!is_array($values) || !array_is_list($values) || count($values) > 256) {
+        if (!array_is_list($values) || count($values) > 256) {
             throw new \InvalidArgumentException('Bitte höchstens 256 eindeutige Kennungen pro Änderung übergeben.');
         }
         $ids = array_map(self::id(...), $values);
@@ -266,10 +269,13 @@ final class VRisingProgressionConfiguration
         return $result;
     }
 
-    /** @return array<int,array{UnitLevel:int,DefaultUnlocked:bool}> */
-    private static function bossChanges(mixed $values): array
+    /**
+     * @param array<array-key, mixed> $values
+     * @return array<int,array{UnitLevel:int,DefaultUnlocked:bool}>
+     */
+    private static function bossChanges(array $values): array
     {
-        if (!is_array($values) || !array_is_list($values) || count($values) > 256) {
+        if (!array_is_list($values) || count($values) > 256) {
             throw new \InvalidArgumentException('Ungültige Liste von Boss-Änderungen.');
         }
         $result = [];

@@ -648,6 +648,7 @@ final class CustomerFileManagerController extends AbstractController
         return $name;
     }
 
+    /** @param mixed $value A listing timestamp may be an integer, a date string, or unavailable. */
     private function parseModifiedAt(mixed $value): ?int
     {
         if (is_int($value)) {

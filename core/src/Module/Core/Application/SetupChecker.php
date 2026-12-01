@@ -71,6 +71,7 @@ final class SetupChecker
 
     /**
      * @param array<array-key, mixed> $requirement
+     * @param mixed                   $value       raw input for which validation returns an error message
      */
     public function validateRequirementValue(array $requirement, mixed $value): ?string
     {

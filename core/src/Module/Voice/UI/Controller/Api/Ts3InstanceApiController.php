@@ -299,8 +299,7 @@ final class Ts3InstanceApiController
         ];
     }
 
-    /** @return int|JsonResponse */
-    private function validatePort(mixed $value, string $field): int|JsonResponse
+    private function validatePort(int|float|string|null $value, string $field): int|JsonResponse
     {
         if ($value === null || $value === '' || !is_numeric($value)) {
             return new JsonResponse(['error' => sprintf('%s must be numeric.', $field)], JsonResponse::HTTP_BAD_REQUEST);

@@ -154,7 +154,7 @@ final class MusicbotBackupAdapter implements BackupModuleAdapterInterface
         }
     }
 
-    private static function manifestEntry(mixed $entry): \PharFileInfo
+    private static function manifestEntry(\SplFileInfo $entry): \PharFileInfo
     {
         if (!$entry instanceof \PharFileInfo || !$entry->isFile() || $entry->isLink()) {
             throw new \InvalidArgumentException('Musicbot manifest must be a regular file.');

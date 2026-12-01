@@ -17,7 +17,7 @@ final class DatabaseTableService implements DatabaseTableServiceInterface
     private const array NON_EDITABLE_TYPES = ['BLOB', 'BINARY', 'VARBINARY', 'LONGBLOB', 'MEDIUMBLOB', 'TINYBLOB', 'GEOMETRY'];
     private const int MAX_EDIT_VALUE_LENGTH = 20000;
 
-    /** @param (\Closure(string, string, string): \PDO)|null $pdoFactory */
+    /** @param (\Closure(string, string, string): mixed)|null $pdoFactory */
     public function __construct(
         private readonly EncryptionServiceInterface $encryptionService,
         private readonly ?\Closure $pdoFactory = null,
@@ -99,14 +99,6 @@ final class DatabaseTableService implements DatabaseTableServiceInterface
         }, $rows);
 
         return ['rows' => $normalized, 'limit' => $limit, 'offset' => $offset];
-    }
-
-    private static function pdo(mixed $connection): \PDO
-    {
-        if (!$connection instanceof \PDO) {
-            throw new \UnexpectedValueException('Database connection factory must return PDO.');
-        }
-        return $connection;
     }
 
     private static function prepare(\PDO $pdo, string $sql): \PDOStatement
@@ -376,13 +368,20 @@ final class DatabaseTableService implements DatabaseTableServiceInterface
         }
 
         $dsn = sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4', $database->getHost(), $database->getPort(), $database->getName());
-        return $this->pdoFactory instanceof \Closure
-            ? self::pdo(($this->pdoFactory)($dsn, $database->getUsername(), $password))
-            : new \PDO($dsn, $database->getUsername(), $password, [
-                \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
-                \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
-                \PDO::ATTR_TIMEOUT => 5,
-            ]);
+        if ($this->pdoFactory !== null) {
+            $connection = ($this->pdoFactory)($dsn, $database->getUsername(), $password);
+            if (!$connection instanceof \PDO) {
+                throw new \UnexpectedValueException('Database connection factory must return PDO.');
+            }
+
+            return $connection;
+        }
+
+        return new \PDO($dsn, $database->getUsername(), $password, [
+            \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
+            \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
+            \PDO::ATTR_TIMEOUT => 5,
+        ]);
     }
 
     /** @return list<string> */

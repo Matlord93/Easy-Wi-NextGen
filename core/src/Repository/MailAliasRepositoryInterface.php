@@ -15,7 +15,10 @@ interface MailAliasRepositoryInterface
 
     public function findOneByAddress(string $address): ?MailAlias;
 
-    /** @return MailAlias|null */
+    /**
+     * @param mixed $id Identifier value or a map keyed by identifier field names.
+     * @return MailAlias|null
+     */
     public function find(mixed $id, LockMode|int|null $lockMode = LockMode::NONE, ?int $lockVersion = null): ?object;
 
     /**

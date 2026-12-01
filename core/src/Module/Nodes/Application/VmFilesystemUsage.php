@@ -18,7 +18,10 @@ final class VmFilesystemUsage
         return ['state' => 'unavailable', 'used_bytes' => null, 'total_bytes' => null, 'filesystems' => 0, 'partial' => false];
     }
 
-    /** @return FilesystemUsage */
+    /**
+     * @param mixed $input Unvalidated filesystem data from the QEMU guest agent.
+     * @return FilesystemUsage
+     */
     public static function fromQga(mixed $input): array
     {
         if (!is_array($input) || !array_is_list($input) || count($input) > 128) {

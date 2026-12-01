@@ -62,7 +62,10 @@ final class InfrastructureAlertEvaluator
         return ['state' => $state, 'events' => $events];
     }
 
-    /** @return MetricStates */
+    /**
+     * @param mixed $input Decoded alert state, which may contain malformed values.
+     * @return MetricStates
+     */
     public static function normalizeState(mixed $input): array
     {
         $raw = JsonArray::orEmpty($input);

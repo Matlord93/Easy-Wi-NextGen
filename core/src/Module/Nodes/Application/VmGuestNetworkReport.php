@@ -19,7 +19,10 @@ final class VmGuestNetworkReport
         return ['state' => $state, 'interfaces' => [], 'limited' => false];
     }
 
-    /** @return GuestNetwork */
+    /**
+     * @param mixed $input Unvalidated network data from the QEMU guest agent.
+     * @return GuestNetwork
+     */
     public static function fromQga(mixed $input): array
     {
         if (!is_array($input) || !array_is_list($input)) {

@@ -16,11 +16,12 @@ final class CustomerInstancePowerNavigationTest extends AbstractWebTestCase
         yield 'start' => ['start', 'Start queued.'];
         yield 'stop' => ['stop', 'Stop queued.'];
         yield 'restart' => ['restart', 'Restart queued.'];
-        yield 'suspended' => ['start', 'This instance is suspended.', true];
+        yield 'suspended' => ['start', 'Dieser Gameserver ist derzeit gesperrt. Prüfe den Mietvertrag oder wende dich an den Support.', true];
+        yield 'suspended in English' => ['start', 'This game server is currently suspended. Check your rental contract or contact support.', true, 'en'];
     }
 
     #[DataProvider('powerActions')]
-    public function testHtmlPowerReturnsToOverviewWithItsResult(string $action, string $message, bool $suspended = false): void
+    public function testHtmlPowerReturnsToOverviewWithItsResult(string $action, string $message, bool $suspended = false, ?string $locale = null): void
     {
         $this->seedSite();
         $instance = $this->seedInstance();
@@ -33,7 +34,7 @@ final class CustomerInstancePowerNavigationTest extends AbstractWebTestCase
         $client = static::createClient();
         $client->request('GET', '/');
         $client->request('POST', '/login', ['email' => 'instance-customer@example.test', 'password' => 'P@ssw0rd!']);
-        $client->request('POST', '/instances/'.$id.'/power', ['action' => $action]);
+        $client->request('POST', '/instances/'.$id.'/power'.($locale === null ? '' : '?lang='.$locale), ['action' => $action]);
         self::assertResponseRedirects('/instances/'.$id.'/overview', 303);
         $job = self::getContainer()->get(EntityManagerInterface::class)->getRepository(Job::class)->findBy(['type' => 'instance.'.$action]);
         $matching = array_filter($job, static fn (Job $job): bool => (string) $id === ($job->getPayload()['instance_id'] ?? null));

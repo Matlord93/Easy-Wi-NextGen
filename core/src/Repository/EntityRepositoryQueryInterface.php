@@ -14,7 +14,10 @@ use Doctrine\Persistence\ObjectRepository;
  */
 interface EntityRepositoryQueryInterface extends ObjectRepository
 {
-    /** @return T|null */
+    /**
+     * @param mixed $id Identifier value or a map keyed by identifier field names.
+     * @return T|null
+     */
     #[\Override]
     public function find(mixed $id, LockMode|int|null $lockMode = null, ?int $lockVersion = null): ?object;
 

@@ -9,7 +9,10 @@ use App\Module\Core\Domain\Entity\Template;
 
 final class GameserverSwitchCompatibility
 {
-    /** @return list<int> */
+    /**
+     * @param mixed $value Raw persisted game selection. Only CSV strings contain template IDs.
+     * @return list<int>
+     */
     public static function parseTemplateIds(mixed $value): array
     {
         if (!is_string($value)) {

@@ -49,16 +49,12 @@ final class MinecraftUpstreamCatalog
     /** @return array<array-key, mixed> */
     private function json(string $url, int $ttl = 3600): array
     {
-        return $this->cachedJson($this->cache->get('minecraft.upstream.'.hash('sha256', $url), function (ItemInterface $item) use ($url, $ttl): array {
+        /** @var mixed $value Existing cache entries can predate the JSON response format. */
+        $value = $this->cache->get('minecraft.upstream.'.hash('sha256', $url), function (ItemInterface $item) use ($url, $ttl): array {
             $item->expiresAfter($ttl);
 
             return $this->http->request('GET', $url, ['headers' => ['User-Agent' => 'EasyWi-MinecraftCatalog/1.0 (https://github.com/Matlord93/webinterface)'], 'timeout' => 20, 'max_duration' => 45])->toArray();
-        }));
-    }
-
-    /** @return array<array-key, mixed> */
-    private function cachedJson(mixed $value): array
-    {
+        });
         if (!is_array($value)) {
             throw new \RuntimeException('Invalid cached upstream metadata.');
         }
@@ -216,7 +212,8 @@ final class MinecraftUpstreamCatalog
 
     private function artifactDigest(string $url, string $cacheKey): string
     {
-        return $this->cachedDigest($this->cache->get($cacheKey, function (ItemInterface $item) use ($url): string {
+        /** @var mixed $value A cache hit can contain a value other than the newly computed digest. */
+        $value = $this->cache->get($cacheKey, function (ItemInterface $item) use ($url): string {
             $item->expiresAfter(86400 * 30);
             $response = $this->http->request('GET', $url, ['timeout' => 30, 'max_duration' => 90, 'buffer' => false]);
             $response->getHeaders();
@@ -226,7 +223,12 @@ final class MinecraftUpstreamCatalog
             }
 
             return hash_final($hash);
-        }));
+        });
+        if (!is_string($value) || preg_match('/^[a-f0-9]{64}$/', $value) !== 1) {
+            throw new \RuntimeException('Invalid cached BuildTools digest.');
+        }
+
+        return $value;
     }
 
     /** @return array{number: string, url: string, sha256: ?string, released: ?string} */
@@ -291,15 +293,6 @@ final class MinecraftUpstreamCatalog
     private function optionalText(mixed $value): ?string
     {
         return is_string($value) ? $value : null;
-    }
-
-    private function cachedDigest(mixed $value): string
-    {
-        if (!is_string($value) || preg_match('/^[a-f0-9]{64}$/', $value) !== 1) {
-            throw new \RuntimeException('Invalid cached BuildTools digest.');
-        }
-
-        return $value;
     }
 
     /** @return \Generator<int, string> */

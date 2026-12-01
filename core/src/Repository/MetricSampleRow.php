@@ -9,6 +9,7 @@ final class MetricSampleRow
 {
     /**
      * @template T
+     * @param mixed $rows raw query result, validated before passing rows to the normalizer
      * @param callable(array<array-key, mixed>): T $normalize
      * @return list<T>
      */

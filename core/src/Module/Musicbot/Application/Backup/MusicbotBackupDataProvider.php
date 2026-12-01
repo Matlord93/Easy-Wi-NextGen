@@ -24,7 +24,10 @@ interface MusicbotBackupDataProvider
     /** @return MusicbotPlaylist[] */
     public function getPlaylists(MusicbotInstance $instance): array;
 
-    /** @return MusicbotPlaylistItem[] */
+    /**
+     * @param MusicbotPlaylist|int $playlist playlist entity or its primary key
+     * @return MusicbotPlaylistItem[]
+     */
     public function getPlaylistItems(mixed $playlist): array;
 
     /** @return MusicbotRadioStation[] */

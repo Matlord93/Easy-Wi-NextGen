@@ -192,7 +192,10 @@ final class SftpFilesystemService implements SftpFilesystemServiceInterface
         }
     }
 
-    /** @return resource */
+    /**
+     * @param mixed $value A supplied stream may be invalid or already closed.
+     * @return resource
+     */
     private static function requireStream(mixed $value)
     {
         if (!is_resource($value)) {

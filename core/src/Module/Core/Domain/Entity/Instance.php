@@ -603,6 +603,7 @@ class Instance implements ResourceEventSource
         $this->touch();
     }
 
+    /** @param mixed $value template-specific setup value stored as supplied */
     public function setSetupVar(string $key, mixed $value): void
     {
         $this->setupVars[$key] = $value;

@@ -1460,13 +1460,9 @@ final class AdminTemplateController
      * @param list<string> $errors
      * @return array<array-key, mixed>
      */
-    private function parseInstallResolver(mixed $raw, array &$errors): array
+    private function parseInstallResolver(string $raw, array &$errors): array
     {
-        if (is_array($raw)) {
-            return $raw;
-        }
-
-        $rawValue = trim((string) $raw);
+        $rawValue = trim($raw);
         if ($rawValue === '') {
             return [];
         }

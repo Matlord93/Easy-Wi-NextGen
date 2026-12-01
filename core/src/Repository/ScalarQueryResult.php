@@ -22,7 +22,10 @@ final class ScalarQueryResult
         return $value === null ? null : self::row($value);
     }
 
-    /** @return list<array<array-key, mixed>> */
+    /**
+     * @param mixed $value raw query result, rejected if it is not an array of rows
+     * @return list<array<array-key, mixed>>
+     */
     public static function rows(mixed $value): array
     {
         if (!is_array($value)) {

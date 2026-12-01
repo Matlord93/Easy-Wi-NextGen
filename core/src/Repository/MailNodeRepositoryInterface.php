@@ -9,7 +9,10 @@ use Doctrine\DBAL\LockMode;
 
 interface MailNodeRepositoryInterface
 {
-    /** @return MailNode|null */
+    /**
+     * @param mixed $id Identifier value or a map keyed by identifier field names.
+     * @return MailNode|null
+     */
     public function find(mixed $id, LockMode|int|null $lockMode = LockMode::NONE, ?int $lockVersion = null): ?object;
 
     /**
