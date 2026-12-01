@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -189,6 +191,12 @@ func createTarGzArchive(archivePath, sourceDir string) (err error) {
 		if rel == "." {
 			return nil
 		}
+		if isRetainedGameProfileEntry(rel, runtime.GOOS == "windows") {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		info, err := entry.Info()
 		if err != nil {
 			return err
@@ -215,6 +223,19 @@ func createTarGzArchive(archivePath, sourceDir string) (err error) {
 		}
 		return closeErr
 	})
+}
+
+// Only reserve the top-level profile container; nested game folders may use
+// the same name. Windows paths and case-insensitive names need equal protection.
+func isRetainedGameProfileEntry(relative string, windows bool) bool {
+	if windows {
+		relative = strings.ReplaceAll(relative, `\`, "/")
+	}
+	first := strings.SplitN(path.Clean(relative), "/", 2)[0]
+	if windows {
+		return strings.EqualFold(first, ".easywi-games")
+	}
+	return first == ".easywi-games"
 }
 
 func extractTarGzArchive(archivePath, destinationRoot string) (err error) {
@@ -251,6 +272,11 @@ func extractTarGzArchive(archivePath, destinationRoot string) (err error) {
 		rel, relErr := filepath.Rel(destinationRoot, target)
 		if relErr != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(header.Name) {
 			return fmt.Errorf("backup archive contains unsafe path: %s", header.Name)
+		}
+		// Older staging archives may contain the reserved profile container. Its contents
+		// are outside this game's restore scope and must never be overwritten.
+		if isRetainedGameProfileEntry(rel, runtime.GOOS == "windows") {
+			continue
 		}
 		mode := os.FileMode(header.Mode)
 		switch header.Typeflag {

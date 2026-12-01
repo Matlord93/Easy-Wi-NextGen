@@ -577,6 +577,6 @@ final class CustomerGameConfigurationTest extends AbstractWebTestCase
         $csrf = $this->createStub(CsrfTokenManagerInterface::class);
         $csrf->method('isTokenValid')->willReturnCallback(static fn ($token): bool => 'valid' === $token->getValue());
 
-        return new CustomerGameConfigurationController(self::getContainer()->get(InstanceRepositoryInterface::class), self::getContainer()->get(StructuredGameConfiguration::class), $files, $csrf, self::getContainer()->get(EntityManagerInterface::class));
+        return new CustomerGameConfigurationController(self::getContainer()->get(InstanceRepositoryInterface::class), self::getContainer()->get(StructuredGameConfiguration::class), $files, $csrf, self::getContainer()->get(EntityManagerInterface::class), self::getContainer()->get(\App\Repository\JobRepositoryInterface::class), self::getContainer()->get(\Symfony\Contracts\Translation\TranslatorInterface::class));
     }
 }

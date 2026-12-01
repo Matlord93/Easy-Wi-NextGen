@@ -1,0 +1,34 @@
+{% extends 'customer/base.html.twig' %}
+{% block title %}{{ product.name }} · {{ 'workspace_shop_title'|trans({}, 'panel_modules') }}{% endblock %}
+{% block content %}
+<div class="pm-workspace">
+    <header class="pm-page-head">
+        <div>
+            <p><a href="{{ path('customer_shop') }}">{{ 'workspace_catalog'|trans({}, 'panel_modules') }}</a> · {{ product.category.name }}</p>
+            <h1>{{ product.name }}</h1>
+        </div>
+        <div class="pm-page-head__actions">
+            <a class="ui-button ui-button--primary" href="{{ path('customer_contract_new', {id: product.id}) }}">{{ 'workspace_shop_configure_product'|trans({}, 'panel_modules') }}</a>
+        </div>
+    </header>
+    <section class="cust-panel">
+        <div class="cust-panel__body space-y-3">
+            {% if product.imageUrl %}
+                <img src="{{ product.imageUrl }}" alt="" loading="lazy" class="rounded-lg" style="max-height:220px;">
+            {% endif %}
+            <p class="pm-cell-sub">{{ product.kind.label }}</p>
+            {% if product.description %}<p>{{ product.description }}</p>{% endif %}
+            {% include 'customer/shop/_product_terms.html.twig' with {product: product, currency: currency} only %}
+            <p role="status">{{ rental_availability(product) }}</p>
+            {% if included_games is not empty %}
+                <h2>{{ 'workspace_shop_included_games'|trans({}, 'panel_modules') }}</h2>
+                <ul class="space-y-2">
+                    {% for game in included_games %}
+                        <li>{{ game.displayName }}{% if loop.first and included_games|length > 1 %} <small class="pm-cell-sub">{{ t('checkout_default_game', page_locale()) }}</small>{% endif %}</li>
+                    {% endfor %}
+                </ul>
+            {% endif %}
+        </div>
+    </section>
+</div>
+{% endblock %}

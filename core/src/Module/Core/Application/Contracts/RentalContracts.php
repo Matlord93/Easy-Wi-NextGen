@@ -26,12 +26,12 @@ use Symfony\Component\HttpFoundation\Request;
 
 final readonly class RentalContracts
 {
-    public function __construct(private EntityManagerInterface $em, private ContractQuote $quotes, private RentalAccounts $accounts, private ContractResources $resources, private ContractInvoices $invoices, private ShopOrderRepository $orders, private AuditLoggerInterface $audit, private ModuleRegistry $modules, private ContractJobs $jobs, private RentalCapacity $capacity, private RentalSettings $runtime, private RentalNotices $notices, private \App\Module\Core\Application\Registrar\DomainRegistrarQueue $registrar, private ProxmoxContractProvider $proxmox)
+    public function __construct(private EntityManagerInterface $em, private ContractQuote $quotes, private RentalAccounts $accounts, private ContractResources $resources, private ContractInvoices $invoices, private ShopOrderRepository $orders, private AuditLoggerInterface $audit, private ModuleRegistry $modules, private ContractJobs $jobs, private RentalCapacity $capacity, private RentalSettings $runtime, private RentalNotices $notices, private \App\Module\Core\Application\Registrar\DomainRegistrarQueue $registrar, private ProxmoxContractProvider $proxmox, private MonthlyContractPrepayments $prepayments)
     {
     }
 
     /** @param array<string,string> $input */
-    public function order(User $customer, ShopProduct $product, array $input, string $nonce, string $digest): ShopContract
+    public function order(User $customer, ShopProduct $product, array $input, string $nonce, string $digest, ?Request $request = null): ShopContract
     {
         if (!$customer->isCustomer() || !preg_match('/^[a-f0-9]{32}$/D', $nonce)) {
             throw new \InvalidArgumentException('Ungültige Vertragsbestellung.');
@@ -54,7 +54,7 @@ final readonly class RentalContracts
         $this->registrar->validate($customer, $quote);
         $account = $this->accounts->forCustomer($customer, (string) $quote['currency']);
 
-        return $this->em->wrapInTransaction(function () use ($customer, $product, $input, $nonce, $digest, $account): ShopContract {
+        return $this->em->wrapInTransaction(function () use ($customer, $product, $input, $nonce, $digest, $account, $request): ShopContract {
             $this->em->refresh($account, LockMode::PESSIMISTIC_WRITE);
             $key = hash('sha256', 'rental:'.($customer->getId() ?? 0).':'.($product->getId() ?? 0).':'.$nonce);
             $existing = $this->orders->findOneBy(['requestKey' => $key, 'customer' => $customer]);
@@ -75,16 +75,21 @@ final readonly class RentalContracts
             if ($this->em->getRepository(ShopContract::class)->count(['account' => $account, 'status' => ['pending', 'provisioning', 'active', 'stopping']]) >= 20) {
                 throw new \DomainException('Maximal 20 laufende oder offene Mietverträge pro Währung. Bitte den Betreiber kontaktieren.');
             }
-            $required = ShopProductKind::Domain === $product->getKind() ? MinuteTariff::centsToUnits((int) $quote['period_cents']) : (int) $quote['monthly_cents'];
+            $prepaid = 'monthly_prepaid' === $quote['billing_mode'];
+            $required = match (true) {
+                $prepaid => 0,
+                ShopProductKind::Domain === $product->getKind() => MinuteTariff::centsToUnits((int) $quote['period_cents']),
+                default => (int) $quote['monthly_cents'],
+            };
             if ('wallet' === $quote['billing_mode']) {
                 $account->reserve($required);
-            } elseif ($this->accounts->availableCreditUnits($account) < $required) {
+            } elseif (!$prepaid && $this->accounts->availableCreditUnits($account) < $required) {
                 throw new \DomainException('Rechnungslimit erreicht. Offene Rechnungen bezahlen, Guthaben verwenden oder den Betreiber kontaktieren.');
             }
             if ('postpaid' === $quote['billing_mode']) {
                 $account->reserveCredit($required, $this->accounts->availableCreditUnits($account));
             }
-            $order = new ShopOrder($customer, $product, ShopOrderType::New, ShopOrderStatus::Pending, 1, (int) $quote['monthly_cents'], 0);
+            $order = new ShopOrder($customer, $product, ShopOrderType::New, ShopOrderStatus::Pending, 1, (int) $quote['monthly_cents'], $prepaid ? (int) $quote['period_cents'] : 0);
             $order->checkout(null, array_replace($quote, ['rental_contract' => true]), $key, $coupon);
             $contract = new ShopContract($order, $account, $product->getKind(), (string) $quote['billing_mode'], $quote, (int) $quote['monthly_cents']);
             $contract->reserve($required);
@@ -106,11 +111,16 @@ final readonly class RentalContracts
                 $this->registrar->enqueue($contract, (string) $quote['domain_action'], trim($input['auth_code'] ?? ''));
             }
             $this->capacity->reserve($contract, $quote);
-            $provider = $this->resources->for($contract);
-            if ($provider instanceof ContractResourceReservation) {
-                $provider->reserveResource($contract);
+            if ($prepaid) {
+                // Capacity is held now. The customer-owned instance and its install job are created after payment.
+                $this->prepayments->issueInitial($contract, new \DateTimeImmutable(), $request ?? Request::create('/marketplace'));
+            } else {
+                $provider = $this->resources->for($contract);
+                if ($provider instanceof ContractResourceReservation) {
+                    $provider->reserveResource($contract);
+                }
+                $this->notices->contract($contract, 'ordered', 'Mietvertrag bestellt', 'Dein Vertrag wurde angelegt. Die Nutzungsabrechnung beginnt nach bestätigter Bereitstellung.');
             }
-            $this->notices->contract($contract, 'ordered', 'Mietvertrag bestellt', 'Dein Vertrag wurde angelegt. Die Nutzungsabrechnung beginnt nach bestätigter Bereitstellung.');
             $this->audit->log($customer, 'rental.contract.ordered', ['contract_id' => $contract->getId(), 'kind' => $product->getKind()->value, 'billing_mode' => $quote['billing_mode']]);
 
             return $contract;
@@ -123,12 +133,22 @@ final readonly class RentalContracts
             throw new \DomainException('Dieser Vertrag gehört einem anderen Kunden.');
         }
         $now ??= new \DateTimeImmutable();
-        $this->em->wrapInTransaction(function () use ($contract, $actor, $request, $now): void {
+        $blocked = $this->em->wrapInTransaction(function () use ($contract, $actor, $request, $now): ?\DomainException {
             $account = $contract->getAccount();
             $this->em->refresh($account, LockMode::PESSIMISTIC_WRITE);
             $this->em->refresh($contract, LockMode::PESSIMISTIC_WRITE);
             if (null !== $contract->getCancelledAt() || 'ended' === $contract->getStatus()) {
-                return;
+                return null;
+            }
+            $prepaid = 'monthly_prepaid' === $contract->getBillingMode();
+            if ($prepaid) {
+                try {
+                    if ($this->prepayments->cancel($contract, $actor, $now)) {
+                        return null;
+                    }
+                } catch (\DomainException $error) {
+                    return $error;
+                }
             }
             $contract->requestCancellation($now);
             if (ShopProductKind::Domain === $contract->getKind() && null !== $contract->getStartedAt()) {
@@ -138,18 +158,15 @@ final readonly class RentalContracts
                 $this->notices->contract($contract, 'cancelled', 'Domain gekündigt', 'Deine Domain wird nicht erneut verlängert. Die bestätigte Laufzeit bleibt bestehen.');
                 $this->audit->log($actor, 'rental.domain.cancelled_at_term', ['contract_id' => $contract->getId(), 'ends_at' => $contract->getTermEndsAt()?->format(DATE_ATOM)]);
 
-                return;
+                return null;
             }
             $this->meter($contract, $now);
             if (null === $contract->getEndedAt()) {
                 $contract->end($now, 'CUSTOMER_CANCELLATION');
             }
             $this->release($contract);
-            $coupon = $contract->getOrder()->getCoupon();
-            if (null === $contract->getStartedAt() && null !== $coupon) {
-                $this->em->refresh($coupon, LockMode::PESSIMISTIC_WRITE);
-                $coupon->releaseReservation();
-                $contract->getOrder()->releaseCoupon();
+            if ($contract->getStartedAt() === null) {
+                $this->releaseCoupon($contract);
             }
             try {
                 if ($this->resources->for($contract)->stop($contract)) {
@@ -163,10 +180,19 @@ final readonly class RentalContracts
                 $contract->fail($error->getMessage());
             }
             $this->em->flush();
-            $this->invoices->issue($account, $contract->getBillingMode(), $now, $request);
-            $this->notices->contract($contract, 'cancelled', 'Mietvertrag gekündigt', 'Die Nutzungsabrechnung ist beendet. Dein System wird gestoppt; die Aufbewahrungsfrist findest du im Vertrag.');
+            if (!$prepaid) {
+                $this->invoices->issue($account, $contract->getBillingMode(), $now, $request);
+            }
+            $this->notices->contract($contract, 'cancelled', 'Mietvertrag gekündigt', $prepaid
+                ? 'Die Vorkassebestellung ist storniert. Die Installation wird nicht gestartet.'
+                : 'Die Nutzungsabrechnung ist beendet. Dein System wird gestoppt; die Aufbewahrungsfrist findest du im Vertrag.');
             $this->audit->log($actor, 'rental.contract.cancelled', ['contract_id' => $contract->getId(), 'minutes' => $contract->getChargedMinutes(), 'ended_at' => $contract->getEndedAt()?->format(DATE_ATOM)]);
+
+            return null;
         });
+        if ($blocked !== null) {
+            throw $blocked;
+        }
     }
 
     public function run(\DateTimeImmutable $now, Request $request): int
@@ -181,9 +207,12 @@ final readonly class RentalContracts
                 $this->em->refresh($contract, LockMode::PESSIMISTIC_WRITE);
                 $contract->checked($now);
                 $provider = $this->resources->for($contract);
+                $prepaid = 'monthly_prepaid' === $contract->getBillingMode();
                 try {
                     $settings = $this->runtime->get();
-                    if ('pending' === $contract->getStatus() && (null === $contract->getNextAttemptAt() || $contract->getNextAttemptAt() <= $now)) {
+                    if ('pending' === $contract->getStatus()
+                        && (null === $contract->getNextAttemptAt() || $contract->getNextAttemptAt() <= $now)
+                        && (!$prepaid || $this->prepayments->mayProvision($contract, $now))) {
                         if ($contract->getProvisionAttempts() >= (int) $settings['max_attempts']) {
                             $contract->end($now, 'PROVISION_RETRY_LIMIT');
                         } else {
@@ -201,28 +230,44 @@ final readonly class RentalContracts
                         if (null === $at && 'PROVISION_FAILED' === $contract->getError()) {
                             $contract->end($now, 'PROVISION_FAILED');
                         }
-                        if (null !== $at) {
-                            $contract->activate(min($at, $now));
+                        if ($at !== null && (!$prepaid || $this->prepayments->startPaidTerm($contract, min($at, $now), $now))) {
+                            if (!$prepaid) {
+                                $contract->activate(min($at, $now));
+                            }
                             $this->release($contract);
                             $contract->getOrder()->setStatus(ShopOrderStatus::Provisioned);
-                            $this->notices->contract($contract, 'active', 'Dein System ist bereit', 'Die Bereitstellung ist bestätigt. Ab jetzt gilt die vereinbarte Nutzungsabrechnung.');
+                            $this->notices->contract($contract, 'active', 'Dein System ist bereit', $prepaid
+                                ? 'Die Bereitstellung ist bestätigt. Deine bezahlten 30 Tage beginnen jetzt.'
+                                : 'Die Bereitstellung ist bestätigt. Ab jetzt gilt die vereinbarte Nutzungsabrechnung.');
                         }
                     }
                     if ('active' === $contract->getStatus()) {
-                        $this->meter($contract, $now);
+                        if ($prepaid) {
+                            $this->prepayments->updatePaidTerm($contract, $now, $request);
+                        } else {
+                            $this->meter($contract, $now);
+                        }
                     }
                     if ('stopping' === $contract->getStatus()) {
-                        if (null === $contract->getStartedAt()) {
-                            $this->notices->contract($contract, 'provision-failed', 'Bereitstellung konnte nicht abgeschlossen werden', 'Der Vertrag wurde ohne Nutzungsgebühren beendet. Der Betreiber prüft und bereinigt die Bereitstellung.');
+                        if ($contract->getStartedAt() === null && (!$prepaid || $contract->getProvisionAttempts() > 0)) {
+                            $this->notices->contract($contract, 'provision-failed', 'Bereitstellung konnte nicht abgeschlossen werden', $prepaid
+                                ? 'Die Bereitstellung wurde beendet. Der Betreiber prüft deine Vorkasse und die Bereinigung.'
+                                : 'Der Vertrag wurde ohne Nutzungsgebühren beendet. Der Betreiber prüft und bereinigt die Bereitstellung.');
                         }
                         $contract->scheduleDeletion(($contract->getEndedAt() ?? $now)->modify('+'.$this->runtime->dataRetentionDays($contract->getKind()).' days'));
                         $this->jobs->retryStopIfFailed($contract, $now);
                         $this->release($contract);
                         $this->em->flush();
-                        $this->invoices->issue($account, $contract->getBillingMode(), $now, $request);
+                        if (!$prepaid) {
+                            $this->invoices->issue($account, $contract->getBillingMode(), $now, $request);
+                        }
                         if ($provider->stop($contract)) {
                             $contract->stopped();
                             $contract->getOrder()->setStatus(ShopOrderStatus::Cancelled);
+                            if ($prepaid && $contract->getResourceId() === null && $contract->getJobId() === null) {
+                                $this->capacity->release($contract, $now);
+                                $this->releaseCoupon($contract);
+                            }
                         }
                     }
                 } catch (\DomainException|\InvalidArgumentException $error) {
@@ -255,7 +300,7 @@ final readonly class RentalContracts
     private function meter(ShopContract $contract, \DateTimeImmutable $now): void
     {
         $start = $contract->getStartedAt();
-        if (null === $start || null !== $contract->getEndedAt()) {
+        if (null === $start || null !== $contract->getEndedAt() || 'monthly_prepaid' === $contract->getBillingMode()) {
             return;
         }
         if (ShopProductKind::Domain === $contract->getKind()) {
@@ -442,6 +487,16 @@ final readonly class RentalContracts
             $this->invoices->issue($account, $contract->getBillingMode(), $now, $request);
             $this->audit->log($actor, 'rental.domain.registration_confirmed', ['contract_id' => $contract->getId(), 'reference' => $reference, 'ends_at' => $end->format(DATE_ATOM)]);
         });
+    }
+
+    private function releaseCoupon(ShopContract $contract): void
+    {
+        $coupon = $contract->getOrder()->getCoupon();
+        if ($coupon !== null) {
+            $this->em->refresh($coupon, LockMode::PESSIMISTIC_WRITE);
+            $coupon->releaseReservation();
+            $contract->getOrder()->releaseCoupon();
+        }
     }
 
     private function release(ShopContract $contract): void

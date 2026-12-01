@@ -8,11 +8,40 @@
 <label class="shop-field-wide">Beschreibung<textarea class="form-input" name="description" rows="3" maxlength="10000">{{ form.description }}</textarea></label>
 <label>Kategorie<select class="form-input" name="category_id" required><option value="">Kategorie auswählen</option>{% for category in categories %}<option value="{{ category.id }}"{% if form.category_id == category.id %} selected{% endif %}>{{ category.name }}{{ not category.active ? ' (deaktiviert)' : '' }}</option>{% endfor %}</select></label>
 <label>{{ selected.value == 'domain' ? 'Monatlicher Anteil der festen Domainlaufzeit' : 'Preis je 30 Tage' }}<input class="form-input" name="price" inputmode="decimal" value="{{ form.price }}" placeholder="10,00" required></label>
+{% if selected.value == 'gameserver' %}
+    {% set billing_policy = input.billing_policy ?? opts.billing_policy|default('usage') %}
+    <label class="shop-field-wide">{{ 'workspace_shop_billing_policy'|trans({}, 'panel_modules') }}
+        <select class="form-input" name="billing_policy" aria-describedby="shop-billing-policy-help">
+            {% for policy in ['usage', 'monthly_prepaid', 'choice'] %}
+                <option value="{{ policy }}"{% if billing_policy == policy %} selected{% endif %}>{{ ('workspace_shop_billing_policy_' ~ policy)|trans({}, 'panel_modules') }}</option>
+            {% endfor %}
+        </select>
+        <span id="shop-billing-policy-help" class="shop-field-hint">{{ 'workspace_shop_billing_policy_help'|trans({}, 'panel_modules') }}</span>
+    </label>
+{% endif %}
 <label class="shop-field-wide">Produktbild (HTTP-/HTTPS-Adresse, optional)<input class="form-input" type="url" name="image_url" maxlength="255" value="{{ form.image_url }}"></label>
 </div></fieldset>
 <fieldset class="shop-form-section"><legend><span>02</span> Bereitstellung · {{ selected.label }}</legend><div class="shop-fields">
 {% if selected.value in ['gameserver','kvm','webspace'] %}<label class="shop-field-wide">Ziel-Agent<select class="form-input" name="node_id" required><option value="">Agent auswählen</option>{% for node in nodes %}<option value="{{ node.id }}"{% if form.node_id == node.id %} selected{% endif %}>{{ node.name|default(node.id) }}</option>{% endfor %}</select></label>{% if nodes is empty %}<p class="shop-field-wide">Zuerst einen <a href="{{ path('admin_nodes') }}">Agenten einrichten</a>.</p>{% endif %}{% endif %}
-{% if selected.value == 'gameserver' %}<label class="shop-field-wide">Installations-Basisverzeichnis (optional)<input class="form-input" name="instance_base_dir" value="{{ input is not null ? input.instance_base_dir|default('') : opts.instance_base_dir|default('') }}" placeholder="Automatisch aus den Installationsverzeichnissen des Ziel-Nodes"></label><p class="shop-field-wide">Ohne eigene Auswahl wird das erste im Node hinterlegte Installationsverzeichnis verwendet. Der Server erhält dort einen eigenen Instanzordner. Bereits vorhandene Installationspfade bleiben erhalten.</p><label class="shop-field-wide">Spiel / Gameserver-Template<select class="form-input" name="template_id" required><option value="">Template auswählen</option>{% for template in templates %}<option value="{{ template.id }}"{% if form.template_id == template.id %} selected{% endif %}>{{ template.name }}</option>{% endfor %}</select></label><p class="shop-field-wide">Installation und Portbedarf stammen aus dem gewählten <a href="{{ path('admin_templates') }}">Gameserver-Template</a>.</p>
+{% if selected.value == 'gameserver' %}
+    <label class="shop-field-wide">Installations-Basisverzeichnis (optional)<input class="form-input" name="instance_base_dir" value="{{ input is not null ? input.instance_base_dir|default('') : opts.instance_base_dir|default('') }}" placeholder="Automatisch aus den Installationsverzeichnissen des Ziel-Nodes"></label>
+    <p class="shop-field-wide">Ohne eigene Auswahl wird das erste im Node hinterlegte Installationsverzeichnis verwendet. Der Server erhält dort einen eigenen Instanzordner. Bereits vorhandene Installationspfade bleiben erhalten.</p>
+    <label class="shop-field-wide">{{ 'workspace_shop_default_game_template'|trans({}, 'panel_modules') }}
+        <select class="form-input" name="template_id" required>
+            <option value="">Template auswählen</option>
+            {% for template in templates %}<option value="{{ template.id }}"{% if form.template_id == template.id %} selected{% endif %}>{{ template.displayName }}</option>{% endfor %}
+        </select>
+    </label>
+    <p class="shop-field-wide"><a href="{{ path('admin_templates') }}">{{ 'workspace_shop_manage_game_templates'|trans({}, 'panel_modules') }}</a></p>
+    <input type="hidden" name="edit_game_templates" value="1">
+    <label class="shop-field-wide">{{ 'workspace_shop_additional_game_templates'|trans({}, 'panel_modules') }}
+        <select class="form-input" name="game_template_ids[]" multiple size="6" aria-describedby="shop-game-template-help">
+            {% for template in templates %}
+                <option value="{{ template.id }}"{% if template.id in selected_game_template_ids and form.template_id != template.id %} selected{% endif %}>{{ template.displayName }}</option>
+            {% endfor %}
+        </select>
+        <span id="shop-game-template-help" class="shop-field-hint">{{ 'workspace_shop_game_template_help'|trans({}, 'panel_modules') }}</span>
+    </label>
 {% elseif selected.value in ['teamspeak3','teamspeak6'] %}{% set nodeField = selected.value == 'teamspeak3' ? 'ts3_node_id' : 'ts6_node_id' %}<label>Voice-Node<select class="form-input" name="{{ nodeField }}" required><option value="0">Node auswählen</option>{% for node in voice_nodes %}<option value="{{ node.id }}"{% if form[nodeField] == node.id %} selected{% endif %}>{{ node.name }}</option>{% endfor %}</select></label><label>Voice-Slots<input class="form-input" type="number" name="slots" min="1" max="1024" value="{{ form.slots }}" required></label><p class="shop-field-wide">Node, Lizenz und freie Slots müssen zur ausgewählten TeamSpeak-Version passen.</p>
 {% elseif selected.value == 'kvm' %}<label class="shop-field-wide">KVM-Katalog-Template (ID--Version)<input class="form-input" name="kvm_template" value="{{ form.kvm_template }}" placeholder="ubuntu--26.04-v1" required></label><label>Netzwerkname<input class="form-input" name="network" value="{{ form.network }}" required></label><label>Netzwerktyp<select class="form-input" name="network_type"><option value="network">Libvirt-Netzwerk</option><option value="bridge"{% if form.network_type == 'bridge' %} selected{% endif %}>Bridge</option></select></label>
 <label>Adressvergabe<select class="form-input" name="address_mode">

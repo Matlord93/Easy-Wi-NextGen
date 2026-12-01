@@ -81,6 +81,13 @@ class ShopContract
     #[ORM\Column(nullable: true)] private ?\DateTimeImmutable $endedAt = null;
     #[ORM\Column(nullable: true)] private ?\DateTimeImmutable $cancelledAt = null;
     #[ORM\Column(nullable: true)] private ?\DateTimeImmutable $termEndsAt = null;
+    #[ORM\ManyToOne(targetEntity: Invoice::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'SET NULL')]
+    private ?Invoice $prepaymentInvoice = null;
+    #[ORM\Column(options: ['default' => false])]
+    private bool $prepaymentApplied = false;
+    #[ORM\Column(options: ['default' => false])]
+    private bool $prepaymentOnHold = false;
     #[ORM\Column] private int $chargedMinutes = 0;
     #[ORM\Column(type: 'bigint')] private int $pendingUnits = 0;
     #[ORM\Column(type: 'bigint')] private int $reservedUnits = 0;
@@ -105,11 +112,13 @@ class ShopContract
         #[ORM\OneToOne(inversedBy: 'contract'), ORM\JoinColumn(nullable: false)] private ShopOrder $order,
         #[ORM\ManyToOne, ORM\JoinColumn(nullable: false)] private RentalAccount $account,
         #[ORM\Column(enumType: ShopProductKind::class)] private ShopProductKind $kind,
-        #[ORM\Column(length: 12)] private string $billingMode,
+        #[ORM\Column(length: 24)] private string $billingMode,
         #[ORM\Column(type: 'json')] private array $configuration,
         #[ORM\Column] private int $monthlyCents,
     ) {
-        if (!in_array($billingMode, ['wallet', 'postpaid'], true) || $monthlyCents < 0 || $monthlyCents > 10_000_000) {
+        if (!in_array($billingMode, ['wallet', 'postpaid', 'monthly_prepaid'], true)
+            || ('monthly_prepaid' === $billingMode && (ShopProductKind::Gameserver !== $kind || $monthlyCents < 1))
+            || $monthlyCents < 0 || $monthlyCents > 10_000_000) {
             throw new \InvalidArgumentException('Invalid rental contract.');
         }
         $this->createdAt = $this->updatedAt = new \DateTimeImmutable();
@@ -337,6 +346,60 @@ class ShopContract
         return $this->termEndsAt;
     }
 
+    public function getPrepaymentInvoice(): ?Invoice
+    {
+        return $this->prepaymentInvoice;
+    }
+
+    public function hasAppliedPrepayment(): bool
+    {
+        return $this->prepaymentApplied;
+    }
+
+    public function requestPrepayment(Invoice $invoice): void
+    {
+        if ('monthly_prepaid' !== $this->billingMode
+            || ($this->prepaymentInvoice !== null && !$this->prepaymentApplied)
+            || $invoice->getCustomer()->getId() !== $this->getCustomer()->getId()
+            || $invoice->getCurrency() !== $this->account->getCurrency()) {
+            throw new \LogicException('Invalid rental prepayment.');
+        }
+        $this->prepaymentInvoice = $invoice;
+        $this->prepaymentApplied = false;
+        $this->touch();
+    }
+
+    public function applyPrepayment(\DateTimeImmutable $startsAt): void
+    {
+        if ($this->prepaymentInvoice === null || $this->prepaymentApplied || ($this->termEndsAt !== null && $startsAt < $this->termEndsAt)) {
+            throw new \LogicException('Invalid rental prepayment period.');
+        }
+        $this->termEndsAt = $startsAt->modify('+30 days');
+        $this->prepaymentApplied = true;
+        $this->touch();
+    }
+
+    public function isPrepaymentOnHold(): bool
+    {
+        return $this->prepaymentOnHold;
+    }
+
+    public function holdForPrepayment(): void
+    {
+        $this->prepaymentOnHold = true;
+        $this->touch();
+    }
+
+    public function finishPrepaymentHold(): void
+    {
+        $this->prepaymentOnHold = false;
+        $this->stopJobId = null;
+        $this->stopJobSystem = null;
+        $this->stopAttempts = 0;
+        $this->error = null;
+        $this->touch();
+    }
+
     public function getChargedMinutes(): int
     {
         return $this->chargedMinutes;
@@ -437,6 +500,7 @@ class ShopContract
     {
         $this->endedAt ??= $at;
         $this->status = 'stopping';
+        $this->prepaymentOnHold = false;
         $this->error = $reason;
         $this->touch();
     }

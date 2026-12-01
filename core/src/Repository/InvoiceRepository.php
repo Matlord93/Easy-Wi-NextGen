@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace App\Repository;
 
 use App\Module\Core\Domain\Entity\Invoice;
+use App\Module\Core\Domain\Entity\ShopContract;
 use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Enum\InvoiceStatus;
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
+use Doctrine\ORM\Query\Expr\Join;
 use Doctrine\Persistence\ManagerRegistry;
 
 /**
@@ -39,6 +41,23 @@ final class InvoiceRepository extends ServiceEntityRepository
             ->setParameter('status', $status->value)
             ->getQuery()
             ->getSingleScalarResult();
+    }
+
+    /** @return array{invoice:Invoice,rental_prepayment:bool}|null */
+    public function findForPayment(int $id): ?array
+    {
+        // Read both values together. The contract can replace its current invoice once it is paid.
+        /** @var array{0:Invoice,rental_prepayment:int|string}|null $row */
+        $row = $this->createQueryBuilder('invoice')
+            ->addSelect('CASE WHEN contract.id IS NULL THEN 0 ELSE 1 END AS rental_prepayment')
+            ->leftJoin(ShopContract::class, 'contract', Join::WITH, 'contract.prepaymentInvoice = invoice AND contract.billingMode = :mode')
+            ->where('invoice.id = :id')
+            ->setParameter('id', $id, \Doctrine\DBAL\Types\Types::INTEGER)
+            ->setParameter('mode', 'monthly_prepaid')
+            ->getQuery()
+            ->getOneOrNullResult();
+
+        return null === $row ? null : ['invoice' => $row[0], 'rental_prepayment' => (bool) $row['rental_prepayment']];
     }
 
     /**

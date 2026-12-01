@@ -28,7 +28,7 @@ final readonly class RentalOverview
         $rows = [];
         $monthEnd = $now->modify('first day of next month')->setTime(0, 0);
         foreach ($contracts as $contract) {
-            if (ShopProductKind::Domain === $contract->getKind()) {
+            if (ShopProductKind::Domain === $contract->getKind() || 'monthly_prepaid' === $contract->getBillingMode()) {
                 continue;
             }
             $startedAt = $contract->getStartedAt();
@@ -51,7 +51,7 @@ final readonly class RentalOverview
             $this->em->wrapInTransaction(function () use ($contract, $now): void {
                 $this->em->refresh($contract->getAccount(), LockMode::PESSIMISTIC_WRITE);
                 $end = $contract->getTermEndsAt();
-                if (null !== $end && null === $contract->getEndedAt() && $end > $now) {
+                if (ShopProductKind::Domain === $contract->getKind() && null !== $end && null === $contract->getEndedAt() && $end > $now) {
                     foreach ([30, 7, 1] as $days) {
                         if ($end <= $now->modify('+'.$days.' days')) {
                             $this->notices->contract($contract, 'domain-expiry.'.$end->format('Ymd').'.'.$days, 'Domainlaufzeit endet bald', 'Die feste Domainlaufzeit endet am '.$end->format('d.m.Y').'. Den Verlängerungs- oder Kündigungsstatus findest du im Vertrag.');

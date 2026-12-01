@@ -23,16 +23,18 @@ use App\Module\Core\Domain\Entity\Ts6VirtualServer;
 use App\Module\Core\Domain\Entity\Webspace;
 use App\Module\Core\Domain\Enum\JobStatus;
 use App\Module\Core\Domain\Enum\ShopProductKind;
+use App\Module\Gameserver\Application\GameserverGameSwitcher;
 use App\Module\Nodes\Application\Proxmox\ProxmoxRentalLifecycle;
 use App\Module\Nodes\Domain\Entity\ProxmoxTask;
 use App\Module\Ports\Domain\Entity\PortBlock;
+use App\Repository\JobRepositoryInterface;
 use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\Uid\Uuid;
 
 final readonly class RentalCleanup
 {
-    public function __construct(private EntityManagerInterface $em, private RentalSettings $settings, private RentalCapacity $capacity, private RentalNotices $notices, private AgentJobDispatcher $dispatcher, private SecretsCryptoInterface $crypto, private AuditLoggerInterface $audit, private BackupLeaseStoreInterface $plans, private WritableBackupPlanStoreInterface $writablePlans, private BackupRetentionRunner $retention, private BackupArchiveInventory $inventory, private RentalBackupCleanup $legacyBackups, private ProxmoxContractProvider $proxmox, private ProxmoxRentalLifecycle $proxmoxLifecycle)
+    public function __construct(private EntityManagerInterface $em, private RentalSettings $settings, private RentalCapacity $capacity, private RentalNotices $notices, private AgentJobDispatcher $dispatcher, private SecretsCryptoInterface $crypto, private AuditLoggerInterface $audit, private BackupLeaseStoreInterface $plans, private WritableBackupPlanStoreInterface $writablePlans, private BackupRetentionRunner $retention, private BackupArchiveInventory $inventory, private RentalBackupCleanup $legacyBackups, private ProxmoxContractProvider $proxmox, private ProxmoxRentalLifecycle $proxmoxLifecycle, private JobRepositoryInterface $jobs)
     {
     }
 
@@ -81,6 +83,10 @@ final readonly class RentalCleanup
                 }
                 try {
                     if (null === $contract->getPurgedAt()) {
+                        $instanceId = ShopProductKind::Gameserver === $contract->getKind() ? $contract->getOrder()->getInstance()?->getId() : null;
+                        if ($instanceId !== null && $this->jobs->findLatestActiveByTypesAndInstanceId([GameserverGameSwitcher::JOB_TYPE], $instanceId) !== null) {
+                            return;
+                        }
                         if ([] === $contract->getCleanupJobs()) {
                             $contract->cleanupJobs($this->queue($contract, false));
                         } elseif (ShopProductKind::Proxmox === $contract->getKind() && null === $contract->getError()) {
@@ -139,7 +145,7 @@ final readonly class RentalCleanup
             if (null === $instance || null === $contract->getJobId()) {
                 return [];
             }
-            $job = new Job('instance.delete', ['agent_id' => $instance->getNode()->getId(), 'instance_id' => (string) $instance->getId(), 'customer_id' => (string) $instance->getCustomer()->getId(), 'install_path' => $instance->getInstallPath(), 'base_dir' => $instance->getInstanceBaseDir()]);
+            $job = new Job('instance.delete', ['agent_id' => $instance->getNode()->getId(), 'instance_id' => (string) $instance->getId(), 'customer_id' => (string) $instance->getCustomer()->getId(), 'install_path' => $instance->getGameSwitchRoot() ?? $instance->getInstallPath(), 'base_dir' => $instance->getInstanceBaseDir()]);
         } elseif (ShopProductKind::Webspace === $kind) {
             $web = $this->em->find(Webspace::class, (int) $contract->getResourceId());
             if (null === $web) {

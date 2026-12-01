@@ -4,16 +4,26 @@ declare(strict_types=1);
 
 namespace App\Module\Core\Application\Contracts;
 
+use App\Infrastructure\Config\JsonMap;
 use App\Module\Core\Application\Billing\PaymentSettings;
 use App\Module\Core\Domain\Entity\ShopProduct;
+use App\Module\Core\Domain\Entity\Template;
 use App\Module\Core\Domain\Enum\ShopProductKind;
+use App\Module\Gameserver\Application\GameserverMemoryBudget;
+use App\Module\Gameserver\Application\GameserverSwitchCompatibility;
 use App\Repository\ShopCouponRepository;
 use App\Repository\ShopProductVariantRepository;
+use App\Repository\TemplateRepository;
 
 final readonly class ContractQuote
 {
-    public function __construct(private ShopProductVariantRepository $variants, private ShopCouponRepository $coupons, private PaymentSettings $settings, private \App\Repository\SiteRepository $sites)
-    {
+    public function __construct(
+        private ShopProductVariantRepository $variants,
+        private ShopCouponRepository $coupons,
+        private PaymentSettings $settings,
+        private \App\Repository\SiteRepository $sites,
+        private TemplateRepository $templates,
+    ) {
     }
 
     /**
@@ -31,8 +41,9 @@ final readonly class ContractQuote
         if ($variantId > 0 && (null === $variant || !$variant->isActive() || $variant->getProduct()->getId() !== $product->getId())) {
             throw new \InvalidArgumentException('Diese Variante ist nicht verfügbar.');
         }
-        $mode = $input['billing_mode'] ?? 'postpaid';
-        if (!in_array($mode, ['wallet', 'postpaid'], true)) {
+        $billingModes = $this->billingModes($product);
+        $mode = $input['billing_mode'] ?? $billingModes[0];
+        if (!in_array($mode, $billingModes, true)) {
             throw new \InvalidArgumentException('Ungültige Zahlungsweise.');
         }
         $options = $product->getProvisioningOptions();
@@ -53,6 +64,9 @@ final readonly class ContractQuote
             if ($discount < 1) {
                 throw new \InvalidArgumentException('Gutschein ist nicht gültig oder sein Mindestbetrag ist nicht erreicht.');
             }
+        }
+        if ('monthly_prepaid' === $mode && $period <= $discount) {
+            throw new \InvalidArgumentException('Für die monatliche Vorauszahlung muss ein positiver Rechnungsbetrag fällig sein.');
         }
         $cpu = $variant?->getCpuLimit() ?? $product->getCpuLimit();
         $ram = $variant?->getRamLimit() ?? $product->getRamLimit();
@@ -106,11 +120,104 @@ final readonly class ContractQuote
             }
         }
         $quote = $options;
+        unset($quote['game_template_ids']);
+        $gameTemplates = $this->gameTemplates($product);
+        $templateId = $product->getGameTemplate()?->getId() ?? 0;
         if (ShopProductKind::Gameserver === $product->getKind()) {
             $quote['game_slots'] = $variant?->getSlots() ?? $product->getGameserverSlots();
+            if (isset($input['game_template_id'])) {
+                $templateId = self::selectGameTemplateId($gameTemplates, $input['game_template_id']);
+            }
+        }
+        $quote = array_replace($quote, self::gameResourcesForTemplates($gameTemplates, $ram * 1024));
+
+        return array_replace($quote, ['domain_action' => $action, 'authinfo_hash' => hash('sha256', $authinfo), 'product_id' => $product->getId() ?? 0, 'kind' => $product->getKind()->value, 'name' => $product->getName(), 'variant' => $variant?->getName() ?? '', 'variant_id' => $variantId, 'billing_mode' => $mode, 'base_monthly_cents' => $price, 'monthly_cents' => 0 === $term ? $period - $discount : $price, 'period_cents' => $period - $discount, 'discount_cents' => $discount, 'coupon' => $couponCode, 'currency' => $this->settings->publicSettings()['currency'], 'term_months' => $term, 'slots' => $variant?->getSlots() ?? (int) ($options['slots'] ?? 32), 'hostname' => $hostname, 'ssh_keys' => $keys, 'cpu' => $cpu, 'ram' => $ram, 'disk' => $disk, 'cpu_percent' => $cpu * 100, 'ram_mib' => $ram * 1024, 'disk_mib' => $disk * 1024, 'template_id' => $templateId, 'node_id' => $product->getProvisioningNode()?->getId() ?? '']);
+    }
+
+    /** @return non-empty-list<'postpaid'|'wallet'|'monthly_prepaid'> */
+    public function billingModes(ShopProduct $product): array
+    {
+        $policy = ShopProductKind::Gameserver === $product->getKind()
+            ? $product->getProvisioningOptions()['billing_policy'] ?? 'usage'
+            : 'usage';
+
+        return match ($policy) {
+            'monthly_prepaid' => ['monthly_prepaid'],
+            'choice' => ['postpaid', 'wallet', 'monthly_prepaid'],
+            default => ['postpaid', 'wallet'],
+        };
+    }
+
+    /** @return list<Template> */
+    public function gameTemplates(ShopProduct $product): array
+    {
+        $default = ShopProductKind::Gameserver === $product->getKind() ? $product->getGameTemplate() : null;
+        if ($default === null) {
+            return [];
         }
 
-        return array_replace($quote, ['domain_action' => $action, 'authinfo_hash' => hash('sha256', $authinfo), 'product_id' => $product->getId() ?? 0, 'kind' => $product->getKind()->value, 'name' => $product->getName(), 'variant' => $variant?->getName() ?? '', 'variant_id' => $variantId, 'billing_mode' => $mode, 'base_monthly_cents' => $price, 'monthly_cents' => 0 === $term ? $period - $discount : $price, 'period_cents' => $period - $discount, 'discount_cents' => $discount, 'coupon' => $couponCode, 'currency' => $this->settings->publicSettings()['currency'], 'term_months' => $term, 'slots' => $variant?->getSlots() ?? (int) ($options['slots'] ?? 32), 'hostname' => $hostname, 'ssh_keys' => $keys, 'cpu' => $cpu, 'ram' => $ram, 'disk' => $disk, 'cpu_percent' => $cpu * 100, 'ram_mib' => $ram * 1024, 'runtime_ram_mib' => \App\Module\Gameserver\Application\GameserverMemoryBudget::runtimeMiB($ram * 1024, ShopProductKind::Gameserver === $product->getKind() ? (string) ($product->getGameTemplate()?->getInstallResolver()['type'] ?? '') : ''), 'disk_mib' => $disk * 1024, 'template_id' => $product->getGameTemplate()?->getId() ?? 0, 'node_id' => $product->getProvisioningNode()?->getId() ?? '', 'port_count' => count($product->getGameTemplate()?->getRequiredPorts() ?? [])]);
+        $defaultId = $default->getId();
+        $allowed = GameserverSwitchCompatibility::parseTemplateIds($product->getProvisioningOptions()['game_template_ids'] ?? null);
+        $templates = [$default];
+        if ($defaultId === null || $allowed === []) {
+            return $templates;
+        }
+
+        foreach ($this->templates->findBy(['id' => $allowed], ['displayName' => 'ASC', 'id' => 'ASC']) as $template) {
+            $id = $template->getId();
+            if ($id === null || $id === $defaultId || !GameserverSwitchCompatibility::templatesCompatible($default, $template)) {
+                continue;
+            }
+            $templates[] = $template;
+        }
+
+        return $templates;
+    }
+
+    /** @param list<Template> $templates */
+    private static function selectGameTemplateId(array $templates, string $selected): int
+    {
+        foreach ($templates as $template) {
+            $id = $template->getId();
+            if ($id !== null && $id > 0 && (string) $id === $selected) {
+                return $id;
+            }
+        }
+
+        throw new \InvalidArgumentException('Dieses Spiel ist für dieses Angebot nicht freigegeben.');
+    }
+
+    /** @return array{runtime_ram_mib: int, port_count: int, game_template_ids?: string} */
+    public function gameResources(ShopProduct $product, int $bookedRamMiB): array
+    {
+        return self::gameResourcesForTemplates($this->gameTemplates($product), $bookedRamMiB);
+    }
+
+    /**
+     * @param list<Template> $templates
+     * @return array{runtime_ram_mib: int, port_count: int, game_template_ids?: string}
+     */
+    private static function gameResourcesForTemplates(array $templates, int $bookedRamMiB): array
+    {
+        $runtimeRam = $bookedRamMiB;
+        $portCount = 0;
+        $ids = [];
+        foreach ($templates as $template) {
+            $id = $template->getId();
+            if ($id !== null) {
+                $ids[] = $id;
+            }
+            $runtimeRam = max($runtimeRam, GameserverMemoryBudget::runtimeMiB($bookedRamMiB, JsonMap::strings($template->getInstallResolver())['type'] ?? ''));
+            $portCount = max($portCount, GameserverSwitchCompatibility::requiredPortCount($template));
+        }
+
+        $resources = ['runtime_ram_mib' => $runtimeRam, 'port_count' => $portCount];
+        if (count($ids) < 2) {
+            return $resources;
+        }
+        sort($ids, SORT_NUMERIC);
+
+        return $resources + ['game_template_ids' => implode(',', $ids)];
     }
 
     /** @param array<string,int|string|bool> $quote */

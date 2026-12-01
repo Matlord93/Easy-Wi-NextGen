@@ -308,6 +308,10 @@ final class JobRepository extends ServiceEntityRepository implements JobReposito
     #[\Override]
     public function findLatestActiveByTypesAndInstanceId(array $types, int $instanceId, int $limitPerType = 40): ?Job
     {
+        if (in_array('instance.game.switch', $types, true)) {
+            return $this->findLatestForInstance($instanceId, 1, $types, [JobStatus::Queued, JobStatus::Claimed, JobStatus::Running])[0] ?? null;
+        }
+
         $active = [];
         foreach ($types as $type) {
             $jobs = $this->findLatestByType($type, $limitPerType);

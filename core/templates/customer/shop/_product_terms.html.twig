@@ -1,0 +1,20 @@
+{% set kind = product.kind.value %}
+{% set months = kind == 'domain' ? product.provisioningOptions.term_months|default(12) : 1 %}
+{% set billing_policy = product.provisioningOptions.billing_policy|default('usage') %}
+{% if kind == 'gameserver' or product.kind.virtualMachine %}
+    <p>{{ 'workspace_shop_server_resources'|trans({'%cpu%': product.cpuLimit, '%ram%': product.ramLimit, '%disk%': product.diskLimit}, 'panel_modules') }}</p>
+{% elseif kind == 'webspace' %}
+    <p>{{ 'workspace_shop_webspace_resources'|trans({'%disk%': product.diskLimit, '%php%': product.provisioningOptions.php_version|default('8.4')}, 'panel_modules') }}</p>
+{% elseif kind in ['teamspeak3', 'teamspeak6'] %}
+    <p>{{ 'workspace_shop_voice_resources'|trans({'%slots%': product.provisioningOptions.slots|default(32)}, 'panel_modules') }}</p>
+{% endif %}
+<p>
+    <strong>{{ ((product.priceMonthlyCents * months) / 100)|number_format(2, ',', '.') }} {{ currency }}</strong>
+    <small>
+        {% if kind == 'gameserver' and billing_policy in ['monthly_prepaid', 'choice'] %}
+            {{ t(billing_policy == 'monthly_prepaid' ? 'checkout_billing_monthly_prepaid' : 'checkout_billing_usage_or_monthly', page_locale()) }}
+        {% else %}
+            {{ (kind == 'domain' ? 'workspace_shop_domain_term' : 'workspace_shop_minute_term')|trans({'%months%': months}, 'panel_modules') }}
+        {% endif %}
+    </small>
+</p>

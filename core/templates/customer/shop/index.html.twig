@@ -1,26 +1,112 @@
 {% extends 'customer/base.html.twig' %}
-{% block title %}Shop · Easy-Wi{% endblock %}
+{% block title %}{{ (shop_enabled ? 'workspace_shop_title' : 'workspace_orders')|trans({}, 'panel_modules') }} · Easy-Wi{% endblock %}
 {% block content %}
 <div class="pm-workspace" data-panel-tabs="customer-shop">
-    <header class="pm-page-head"><div><h1>{{ 'workspace_shop_title'|trans({},'panel_modules') }}</h1><p>{{ 'workspace_shop_intro'|trans({},'panel_modules') }}</p></div><div class="pm-page-head__actions"><a class="ui-button ui-button--primary" href="{{ path('customer_contracts') }}">{{ 'workspace_my_contracts'|trans({},'panel_modules') }}</a><a class="ui-button ui-button--ghost" href="{{ path('customer_wallet') }}">{{ 'workspace_wallet'|trans({},'panel_modules') }}</a></div></header>
-    {% include 'components/panel/_tabs.html.twig' with {panelKey:'customer-shop',panelTabs:{catalog:'workspace_catalog',orders:'workspace_orders',rentals:'workspace_prepaid_services'}} %}
-    <div class="pm-stats">
-        {% include 'components/panel/_stat.html.twig' with {value:products|length,label:'workspace_products_on_page'|trans({},'panel_modules')} only %}
-        {% include 'components/panel/_stat.html.twig' with {value:orders|length,label:'workspace_orders_on_page'|trans({},'panel_modules')} only %}
-        {% include 'components/panel/_stat.html.twig' with {value:rentals|length,label:'workspace_prepaid_services'|trans({},'panel_modules')} only %}
-    </div>
-    <section class="cust-panel" data-panel-section="catalog"><div class="cust-panel__body">
-        <form method="get" class="ng-form pm-catalog-filters"><input class="form-input" name="q" placeholder="Produkte suchen" value="{{ app.request.query.get('q') }}"><select class="form-input" name="category"><option value="">Alle Kategorien</option>{% for category in categories %}<option value="{{ category.id }}"{% if app.request.query.get('category') == category.id %} selected{% endif %}>{{ category.name }}</option>{% endfor %}</select><button class="ui-button" type="submit">Suchen</button></form>
-        {% for category in categories %}{% if category.description %}<p><strong>{{ category.name }}</strong> · {{ category.description }}</p>{% endif %}{% endfor %}
-        <div class="cust-server-grid mt-4">{% for product in products %}<article class="cust-panel p-4 space-y-3">{% if product.imageUrl %}<img src="{{ product.imageUrl }}" alt="{{ product.name }}" loading="lazy" class="w-full rounded-lg object-cover" style="height:160px;">{% endif %}<h2>{{ product.name }}</h2><p>{{ product.description }}</p><p>{{ rental_availability(product) }}</p>{% if product.kind.value in ['gameserver','kvm'] %}<p>{{ product.cpuLimit }} CPU · {{ product.ramLimit }} GB RAM · {{ product.diskLimit }} GB SSD</p>{% elseif product.kind.value == 'webspace' %}<p>{{ product.diskLimit }} GiB Webspace · PHP {{ product.provisioningOptions.php_version|default('8.4') }}</p>{% elseif product.kind.value in ['teamspeak3','teamspeak6'] %}<p>{{ product.provisioningOptions.slots|default(32) }} Voice-Slots</p>{% endif %}<p>{{ ((product.priceMonthlyCents * (product.kind.value == 'domain' ? product.provisioningOptions.term_months|default(12) : 1)) / 100)|number_format(2, ',', '.') }} {{ currency }} / {{ product.kind.value == 'domain' ? product.provisioningOptions.term_months|default(12) ~ ' Monate feste Laufzeit' : '30 Tage, minutengenau kündbar' }}</p><a class="ui-button ui-button--primary" href="{{ path('customer_contract_new', {id: product.id}) }}">Konfigurieren</a></article>{% else %}<p>Keine passenden Produkte.</p>{% endfor %}</div>
-        <nav class="flex gap-4">{% if product_page > 1 %}<a href="{{ path('customer_shop',{product_page:product_page - 1,q:app.request.query.get('q'),category:app.request.query.get('category')}) }}">Vorherige Produkte</a>{% endif %}{% if more_products %}<a href="{{ path('customer_shop',{product_page:product_page + 1,q:app.request.query.get('q'),category:app.request.query.get('category')}) }}">Weitere Produkte</a>{% endif %}</nav>
-    </div></section>
-    <section class="cust-panel" data-panel-section="rentals"><div class="cust-panel__body space-y-3"><h2>Bestehende vorausbezahlte Systeme</h2>
-        {% for rental in rentals %}<article class="border rounded p-4 space-y-2"><h3>{{ rental.product.name }} · Instanz #{{ rental.instance.id }}</h3><p>Bezahlt bis {{ rental.expiresAt|date('d.m.Y H:i') }} · {{ rental.autoRenew ? 'Automatische Verlängerungsrechnung aktiv' : 'Keine automatische Verlängerung' }}</p><p>Monatspreis: {{ ((rental.renewalConfiguration.monthly_cents is defined ? rental.renewalConfiguration.monthly_cents : rental.product.priceMonthlyCents) / 100)|number_format(2, ',', '.') }} {{ rental.renewalConfiguration.currency|default(currency) }} inkl. anfallender Steuern.</p>
-            <form method="post" action="{{ path('customer_shop_extend', {id:rental.id}) }}" class="ng-form flex gap-2"><input type="hidden" name="_token" value="{{ csrf_token('shop') }}"><input type="hidden" name="nonce" value="{{ nonce }}"><label>Monate <input class="form-input" type="number" name="months" min="1" max="36" value="1" required></label><button class="ui-button" type="submit">Verlängerung bestellen</button></form>
-            {% if rental.autoRenew %}<form method="post" action="{{ path('customer_shop_subscription_cancel', {id:rental.id}) }}"><input type="hidden" name="_token" value="{{ csrf_token('shop') }}"><button class="ui-button" type="submit">Automatische Verlängerungsrechnungen beenden</button></form>{% endif %}
-        </article>{% else %}<p>Noch keine Systeme bestellt.</p>{% endfor %}
-    </div></section>
-    <section class="cust-panel" data-panel-section="orders"><div class="cust-panel__body space-y-3"><h2>Meine Bestellungen</h2>{% for order in orders %}<p><a href="{{ path('customer_shop_order_detail', {id:order.id}) }}">#{{ order.id }} · {{ order.configuration.name|default(order.product.name) }} · {{ order.status.value }} · {{ (order.totalPriceCents / 100)|number_format(2, ',', '.') }} {{ order.configuration.currency|default(currency) }}</a></p>{% else %}<p>Noch keine Bestellungen.</p>{% endfor %}<div class="flex gap-4">{% if page > 1 %}<a href="{{ path('customer_shop', {page:page-1}) }}">Zurück</a>{% endif %}{% if orders|length == 25 %}<a href="{{ path('customer_shop', {page:page+1}) }}">Weitere Bestellungen</a>{% endif %}</div></div></section>
+    <header class="pm-page-head">
+        <div>
+            <h1>{{ (shop_enabled ? 'workspace_shop_title' : 'workspace_orders')|trans({}, 'panel_modules') }}</h1>
+            {% if shop_enabled %}<p>{{ 'workspace_shop_intro'|trans({}, 'panel_modules') }}</p>{% endif %}
+        </div>
+        <div class="pm-page-head__actions">
+            <a class="ui-button ui-button--primary" href="{{ path('customer_contracts') }}">{{ 'workspace_my_contracts'|trans({}, 'panel_modules') }}</a>
+            <a class="ui-button ui-button--ghost" href="{{ path('customer_wallet') }}">{{ 'workspace_wallet'|trans({}, 'panel_modules') }}</a>
+        </div>
+    </header>
+
+    {% set orderTabs = {orders: 'workspace_orders', rentals: 'workspace_prepaid_services'} %}
+    {% include 'components/panel/_tabs.html.twig' with {panelKey: 'customer-shop', panelTabs: shop_enabled ? {catalog: 'workspace_catalog'}|merge(orderTabs) : orderTabs} %}
+    {% if shop_enabled %}
+        <section class="cust-panel" data-panel-section="catalog">
+            <div class="cust-panel__body">
+                <form method="get" action="{{ path('customer_shop') }}" class="ng-form pm-catalog-filters">
+                    <label for="customer-shop-search" class="sr-only">{{ 'workspace_shop_search'|trans({}, 'panel_modules') }}</label>
+                    <input class="form-input" id="customer-shop-search" type="search" name="q" maxlength="100" placeholder="{{ 'workspace_shop_search'|trans({}, 'panel_modules') }}" value="{{ search }}">
+                    <label for="customer-shop-category" class="sr-only">{{ 'workspace_shop_category'|trans({}, 'panel_modules') }}</label>
+                    <select class="form-input" id="customer-shop-category" name="category">
+                        <option value="0">{{ 'workspace_shop_all_categories'|trans({}, 'panel_modules') }}</option>
+                        {% for category in categories %}
+                            <option value="{{ category.id }}"{% if category_id == category.id %} selected{% endif %}>{{ category.name }}</option>
+                        {% endfor %}
+                    </select>
+                    <button class="ui-button ui-button--ghost" type="submit">{{ 'search'|trans({}, 'panel_modules') }}</button>
+                </form>
+                {% for category in categories %}
+                    {% if category_id == category.id and category.description %}<p class="mt-4">{{ category.description }}</p>{% endif %}
+                {% endfor %}
+                <div class="cust-server-grid mt-4">
+                    {% for product in products %}
+                        <article class="cust-panel p-4 space-y-3">
+                            {% if product.imageUrl %}
+                                <img src="{{ product.imageUrl }}" alt="" loading="lazy" class="w-full rounded-lg object-cover" style="height:160px;">
+                            {% endif %}
+                            <p class="pm-cell-sub">{{ product.category.name }} · {{ product.kind.label }}</p>
+                            <h2>{{ product.name }}</h2>
+                            {% if product.description %}<p>{{ product.description }}</p>{% endif %}
+                            {% include 'customer/shop/_product_terms.html.twig' with {product: product, currency: currency} only %}
+                            <p class="pm-cell-sub">{{ rental_availability(product) }}</p>
+                            <a class="ui-button ui-button--primary" href="{{ path('customer_shop_product', {id: product.id}) }}">{{ 'workspace_shop_view_product'|trans({}, 'panel_modules') }}</a>
+                        </article>
+                    {% else %}
+                        <p>{{ 'workspace_shop_no_products'|trans({}, 'panel_modules') }}</p>
+                    {% endfor %}
+                </div>
+                {% if product_page > 1 or more_products %}
+                    <nav class="flex gap-4 mt-4" aria-label="{{ 'workspace_catalog'|trans({}, 'panel_modules') }}">
+                        {% set filters = {q: search, category: category_id} %}
+                        {% if product_page > 1 %}
+                            <a href="{{ path('customer_shop', filters|merge({product_page: product_page - 1})) }}">{{ 'workspace_shop_previous_products'|trans({}, 'panel_modules') }}</a>
+                        {% endif %}
+                        {% if more_products %}
+                            <a href="{{ path('customer_shop', filters|merge({product_page: product_page + 1})) }}">{{ 'workspace_shop_next_products'|trans({}, 'panel_modules') }}</a>
+                        {% endif %}
+                    </nav>
+                {% endif %}
+            </div>
+        </section>
+    {% endif %}
+
+    <section class="cust-panel" data-panel-section="orders">
+        <div class="cust-panel__body space-y-3">
+            <h2>{{ 'workspace_orders'|trans({}, 'panel_modules') }}</h2>
+            {% for order in orders %}
+                <p><a href="{{ path('customer_shop_order_detail', {id: order.id}) }}">#{{ order.id }} · {{ order.configuration.name|default(order.product.name) }} · {{ order.status.value }} · {{ (order.totalPriceCents / 100)|number_format(2, ',', '.') }} {{ order.configuration.currency|default(currency) }}</a></p>
+            {% else %}
+                <p>{{ 'workspace_shop_no_orders'|trans({}, 'panel_modules') }}</p>
+            {% endfor %}
+            {% if page > 1 or orders|length == 25 %}
+                <nav class="flex gap-4" aria-label="{{ 'workspace_orders'|trans({}, 'panel_modules') }}">
+                    {% if page > 1 %}<a href="{{ path('customer_shop', {page: page - 1}) }}#pm-customer-shop-orders">{{ 'workspace_shop_previous_orders'|trans({}, 'panel_modules') }}</a>{% endif %}
+                    {% if orders|length == 25 %}<a href="{{ path('customer_shop', {page: page + 1}) }}#pm-customer-shop-orders">{{ 'workspace_shop_next_orders'|trans({}, 'panel_modules') }}</a>{% endif %}
+                </nav>
+            {% endif %}
+        </div>
+    </section>
+
+    <section class="cust-panel" data-panel-section="rentals">
+        <div class="cust-panel__body space-y-3">
+            <h2>{{ 'workspace_prepaid_services'|trans({}, 'panel_modules') }}</h2>
+            {% for rental in rentals %}
+                <article class="border rounded p-4 space-y-2">
+                    <h3>{{ rental.product.name }} · #{{ rental.instance.id }}</h3>
+                    <p>{{ 'workspace_shop_paid_until'|trans({'%date%': rental.expiresAt|date('d.m.Y H:i')}, 'panel_modules') }} · {{ (rental.autoRenew ? 'workspace_shop_auto_renew_active' : 'workspace_shop_auto_renew_inactive')|trans({}, 'panel_modules') }}</p>
+                    <p>{{ 'workspace_shop_monthly_price'|trans({'%price%': ((rental.renewalConfiguration.monthly_cents|default(rental.product.priceMonthlyCents) / 100)|number_format(2, ',', '.')) ~ ' ' ~ rental.renewalConfiguration.currency|default(currency)}, 'panel_modules') }}</p>
+                    <form method="post" action="{{ path('customer_shop_extend', {id: rental.id}) }}" class="ng-form flex gap-2">
+                        <input type="hidden" name="_token" value="{{ csrf_token('shop') }}">
+                        <input type="hidden" name="nonce" value="{{ nonce }}">
+                        <label>{{ 'workspace_shop_months'|trans({}, 'panel_modules') }} <input class="form-input" type="number" name="months" min="1" max="36" value="1" required></label>
+                        <button class="ui-button" type="submit">{{ 'workspace_shop_extend'|trans({}, 'panel_modules') }}</button>
+                    </form>
+                    {% if rental.autoRenew %}
+                        <form method="post" action="{{ path('customer_shop_subscription_cancel', {id: rental.id}) }}">
+                            <input type="hidden" name="_token" value="{{ csrf_token('shop') }}">
+                            <button class="ui-button" type="submit">{{ 'workspace_shop_stop_auto_renew'|trans({}, 'panel_modules') }}</button>
+                        </form>
+                    {% endif %}
+                </article>
+            {% else %}
+                <p>{{ 'workspace_shop_no_prepaid_services'|trans({}, 'panel_modules') }}</p>
+            {% endfor %}
+        </div>
+    </section>
 </div>
 {% endblock %}

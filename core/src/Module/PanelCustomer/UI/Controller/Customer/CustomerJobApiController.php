@@ -17,18 +17,22 @@ use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Core\Domain\Entity\Job;
 use App\Module\Core\Domain\Entity\JobResult;
 use App\Module\Core\Domain\Entity\User;
+use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Core\Domain\Enum\JobResultStatus;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Core\UI\Api\ResponseEnvelopeFactory;
 use App\Module\Core\UI\Api\ResponseEnvelopeFactoryInterface;
+use App\Module\Gameserver\Application\GameserverRuntimeJobs;
 use App\Module\Gameserver\Application\InstanceInstallService;
 use App\Module\Gameserver\Application\InstanceJobPayloadBuilder;
+use App\Module\Gameserver\Application\MinecraftPortPlan;
 use App\Module\Gameserver\Application\TemplateInstallResolver;
 use App\Module\Gameserver\Application\TemplateInstallResolverInterface;
 use App\Module\Ports\Infrastructure\Repository\PortBlockRepositoryInterface;
 use App\Repository\InstanceRepositoryInterface;
 use App\Repository\JobLogRepository;
 use App\Repository\JobRepositoryInterface;
+use App\Module\Gameserver\Application\GameserverGameSwitcher;
 use DateTimeImmutable;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -74,6 +78,26 @@ final class CustomerJobApiController
         $jobType = $this->resolveJobType($payload);
         if ($jobType === null) {
             throw new BadRequestHttpException($this->translator->trans('job_invalid_action'));
+        }
+
+        if ($instance->getStatus() === InstanceStatus::Suspended
+            && in_array($jobType, GameserverRuntimeJobs::REQUIRING_ACTIVE_SERVICE, true)
+        ) {
+            return $this->responseEnvelopeFactory->error(
+                $request,
+                $this->translator->trans('customer_instance_suspended', [], 'portal'),
+                'INSTANCE_SUSPENDED',
+                JsonResponse::HTTP_CONFLICT,
+            );
+        }
+
+        if ($this->jobRepository->findLatestActiveByTypesAndInstanceId([GameserverGameSwitcher::JOB_TYPE], $id) !== null) {
+            return $this->responseEnvelopeFactory->error(
+                $request,
+                $this->translator->trans('customer_game_switch_busy', [], 'portal'),
+                'GAME_SWITCH_BUSY',
+                JsonResponse::HTTP_CONFLICT,
+            );
         }
 
         if (!$this->appSettingsService->isGameserverStartStopAllowed() && in_array($jobType, ['instance.start', 'instance.stop', 'instance.restart'], true)) {
@@ -212,6 +236,14 @@ final class CustomerJobApiController
 
         if ($job->getStatus()->isTerminal()) {
             return new JsonResponse(['error' => 'Job already completed.'], JsonResponse::HTTP_CONFLICT);
+        }
+        if ($job->getType() === GameserverGameSwitcher::JOB_TYPE) {
+            return $this->responseEnvelopeFactory->error(
+                $request,
+                $this->translator->trans('customer_game_switch_cannot_cancel', [], 'portal'),
+                'GAME_SWITCH_CANNOT_CANCEL',
+                JsonResponse::HTTP_CONFLICT,
+            );
         }
 
         if (!in_array($job->getStatus(), [
@@ -402,8 +434,8 @@ final class CustomerJobApiController
      */
     private function buildBasePayload(Instance $instance): array
     {
-        $portBlock = $this->portBlockRepository->findByInstance($instance);
-        $portBlockPorts = $portBlock ? implode(',', array_map('strval', $portBlock->getPorts())) : '';
+        $requiredPorts = MinecraftPortPlan::forInstance($instance);
+        $ports = $this->portBlockRepository->findByInstance($instance)?->getPorts() ?? [];
 
         return [
             'instance_id' => (string) ($instance->getId() ?? ''),
@@ -415,8 +447,8 @@ final class CustomerJobApiController
             'disk_limit' => (string) $instance->getDiskLimit(),
             'base_dir' => $instance->getInstanceBaseDir() ?? $this->appSettingsService->getInstanceBaseDir(),
             'start_params' => $instance->getTemplate()->getStartParams(),
-            'required_ports' => implode(',', $instance->getTemplate()->getRequiredPortLabels()),
-            'port_block_ports' => $portBlockPorts,
+            'required_ports' => implode(',', array_column($requiredPorts, 'name')),
+            'port_block_ports' => implode(',', array_slice($ports, 0, count($requiredPorts))),
             'install_command' => $this->templateInstallResolver->resolveInstallCommand($instance),
         ];
     }

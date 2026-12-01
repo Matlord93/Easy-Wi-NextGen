@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"easywi/agent/internal/jobs"
+	"easywi/agent/internal/system"
 )
 
 const (
@@ -135,6 +136,7 @@ func handleInstanceCreate(job jobs.Job, senders ...JobLogSender) (jobs.Result, f
 		return failureResult(job.ID, err)
 	}
 
+	installStarted := time.Now()
 	if err := prepareManagedMinecraftInstall(instanceDir, osUsername, job.Payload, minecraftInstallProgress(job.ID, firstMinecraftLogSender(senders))); err != nil {
 		return failureResult(job.ID, err)
 	}
@@ -186,6 +188,7 @@ func handleInstanceCreate(job jobs.Job, senders ...JobLogSender) (jobs.Result, f
 	if err := runCommand("systemctl", "daemon-reload"); err != nil {
 		return failureResult(job.ID, err)
 	}
+	system.ReleaseInstalledFilesFromPageCache(filepath.Dir(instanceDir), instanceDir, installStarted)
 	if autostart {
 		if err := runCommand("systemctl", "enable", "--now", serviceName); err != nil {
 			return failureResult(job.ID, err)
@@ -440,6 +443,9 @@ func handleInstanceDelete(job jobs.Job) (jobs.Result, func() error) {
 	unitPath := filepath.Join("/etc/systemd/system", fmt.Sprintf("%s.service", serviceName))
 	if err := os.Remove(unitPath); err != nil && !os.IsNotExist(err) {
 		return failureResult(job.ID, fmt.Errorf("remove unit %s: %w", unitPath, err))
+	}
+	if err := os.Remove(unitPath + gameSwitchReceiptSuffix); err != nil && !os.IsNotExist(err) {
+		log.Printf("instance.remove: remove switch receipt for %s: %v", serviceName, err)
 	}
 
 	if commandExists("systemctl") {
@@ -809,6 +815,11 @@ func handleInstanceReinstall(job jobs.Job, logSender JobLogSender) (jobs.Result,
 	if err != nil {
 		return failureResult(job.ID, err)
 	}
+	if _, err := os.Lstat(filepath.Join(instanceDir, gameserverProfilesDirectory)); err == nil {
+		return failedResultWithErrorCode(job.ID, "GAME_PROFILES_PRESENT", "Reinstall blocked to protect the other games saved on this server.")
+	} else if !os.IsNotExist(err) {
+		return failureResult(job.ID, fmt.Errorf("inspect gameserver profiles before reinstalling: %w", err))
+	}
 	sharedSpecs, err := parseSharedPathSpecs(job.Payload)
 	if err != nil {
 		return failureResult(job.ID, err)
@@ -847,6 +858,7 @@ func handleInstanceReinstall(job jobs.Job, logSender JobLogSender) (jobs.Result,
 		return failureResult(job.ID, err)
 	}
 
+	installStarted := time.Now()
 	if _, err := os.Stat(instanceDir); err == nil {
 		storageRoot := userHomeDir
 		if instanceDir == userHomeDir {
@@ -927,7 +939,7 @@ func handleInstanceReinstall(job jobs.Job, logSender JobLogSender) (jobs.Result,
 	if err != nil {
 		return failureResult(job.ID, err)
 	}
-	startScriptPath, err := writeStartScriptInGameDir(userHomeDir, instanceDir, renderedStartParams)
+	startScriptPath, err := writeStartScriptInGameDir(gameserverScriptHome(userHomeDir, instanceDir), instanceDir, renderedStartParams)
 	if err != nil {
 		return failureResult(job.ID, err)
 	}
@@ -1040,6 +1052,7 @@ func handleInstanceReinstall(job jobs.Job, logSender JobLogSender) (jobs.Result,
 		return failureResult(job.ID, fmt.Errorf("serverconfig.xml: %w", err))
 	}
 
+	system.ReleaseInstalledFilesFromPageCache(filepath.Dir(userHomeDir), instanceDir, installStarted)
 	if autostart {
 		if err := runCommand("systemctl", "enable", serviceName); err != nil {
 			log.Printf("instance.install: enable service %s (best-effort): %v", serviceName, err)
@@ -1692,7 +1705,7 @@ func applyInstanceRuntimeOverrides(payload map[string]any) (map[string]string, e
 		}
 	}
 	if startParams != "" {
-		startScriptPath, err := writeStartScriptInGameDir(userHomeDir, instanceDir, renderedStartParams)
+		startScriptPath, err := writeStartScriptInGameDir(gameserverScriptHome(userHomeDir, instanceDir), instanceDir, renderedStartParams)
 		if err != nil {
 			return updates, err
 		}

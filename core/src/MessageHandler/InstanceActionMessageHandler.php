@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\MessageHandler;
 
+use App\Module\Gameserver\Application\GameserverGameSwitcher;
 use App\Message\InstanceActionMessage;
 use App\Module\Core\Application\AuditLoggerInterface;
 use App\Module\Core\Application\JobLogger;
@@ -92,6 +93,7 @@ final class InstanceActionMessageHandler
             $blocking = $this->jobRepository->findLatestForInstance($id, 1, [
                 'instance.addon.install', 'instance.addon.update', 'instance.addon.remove',
                 'instance.start', 'instance.stop', 'instance.restart', 'instance.reinstall',
+                GameserverGameSwitcher::JOB_TYPE,
                 'sniper.install', 'sniper.update', 'instance.backup.create', 'instance.backup.restore',
             ], [JobStatus::Queued, JobStatus::Claimed, JobStatus::Running]);
             if ($blocking !== []) {
@@ -250,11 +252,14 @@ final class InstanceActionMessageHandler
         }
 
         $backup = new Backup($definition, BackupStatus::Queued);
+        $backup->setGameTemplateId($instance->getTemplate()->getId());
         $this->entityManager->persist($backup);
         $this->entityManager->flush();
 
         $jobPayload = array_merge($payload, [
             'backup_id' => $backup->getId(),
+            'template_id' => $instance->getTemplate()->getId(),
+            'install_path' => $instance->getInstallPath(),
         ]);
 
         $job = new Job('instance.backup.create', $jobPayload);
@@ -319,6 +324,10 @@ final class InstanceActionMessageHandler
             throw new \RuntimeException('Backup not found.');
         }
 
+        if (!$backup->matchesGameTemplate($instance)) {
+            throw new \RuntimeException('backup_game_template_mismatch');
+        }
+
         if (($backup->getArchivePath() ?? '') === '') {
             throw new \RuntimeException('Backup archive path is missing.');
         }
@@ -337,6 +346,8 @@ final class InstanceActionMessageHandler
         $jobPayload = array_merge($payload, [
             'backup_path' => $backup->getArchivePath(),
             'backup_sha256' => $backup->getChecksumSha256(),
+            'template_id' => $instance->getTemplate()->getId(),
+            'install_path' => $instance->getInstallPath(),
         ]);
 
         $job = new Job('instance.backup.restore', $jobPayload);

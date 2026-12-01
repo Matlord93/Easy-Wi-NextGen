@@ -437,6 +437,14 @@ final class AdminBackupController
             return $this->responseEnvelopeFactory->error($request, 'backup_id is required.', 'backup_target_invalid', JsonResponse::HTTP_BAD_REQUEST);
         }
 
+        $backup = $this->backupRepository->find((int) $backupId);
+        if ($backup === null || $backup->getDefinition()->getTargetType() !== BackupTargetType::Game || $backup->getDefinition()->getTargetId() !== (string) $instance->getId()) {
+            return $this->responseEnvelopeFactory->error($request, $this->translator->trans('error_not_found'), 'backup_not_found', JsonResponse::HTTP_NOT_FOUND);
+        }
+        if (!$backup->matchesGameTemplate($instance)) {
+            return $this->responseEnvelopeFactory->error($request, $this->translator->trans('backup_game_template_mismatch'), 'BACKUP_GAME_TEMPLATE_MISMATCH', JsonResponse::HTTP_CONFLICT);
+        }
+
         $active = $this->jobRepository->findLatestActiveByTypesAndInstanceId(['instance.backup.create', 'instance.backup.restore'], $instance->getId() ?? 0);
         if ($active !== null) {
             if ($active->getType() === 'instance.backup.restore') {

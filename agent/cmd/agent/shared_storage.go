@@ -52,7 +52,7 @@ var overlayMountFn = func(lowerdir, upperdir, workdir, merged string) error {
 }
 var mountCheckFn = isBindMounted
 
-func chownInstanceTreeNoFollow(instanceDir, osUsername string) error {
+func chownInstanceTreeNoFollow(instanceDir, osUsername string, skipDirectories ...string) error {
 	uid, gid, err := lookupIDs(osUsername, osUsername)
 	if err != nil {
 		return err
@@ -60,6 +60,11 @@ func chownInstanceTreeNoFollow(instanceDir, osUsername string) error {
 	return filepath.WalkDir(instanceDir, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
+		}
+		for _, skip := range skipDirectories {
+			if path == skip && d.IsDir() {
+				return filepath.SkipDir
+			}
 		}
 		info, err := os.Lstat(path)
 		if err != nil {

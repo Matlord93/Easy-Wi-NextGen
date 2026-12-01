@@ -40,6 +40,7 @@ final class GameserverBackupScheduleRunner
     private const BLOCKING_JOB_TYPES = [
         'instance.backup.create',
         'instance.backup.restore',
+        GameserverGameSwitcher::JOB_TYPE,
         'instance.reinstall',
         'instance.start',
         'instance.stop',
@@ -160,6 +161,7 @@ final class GameserverBackupScheduleRunner
         }
 
         $backup = new Backup($definition, BackupStatus::Queued);
+        $backup->setGameTemplateId($instance->getTemplate()->getId());
         $this->entityManager->persist($backup);
         $this->entityManager->flush();
 
@@ -259,6 +261,7 @@ final class GameserverBackupScheduleRunner
             'base_dir' => ($instance->getInstanceBaseDir() ?? ''),
             'definition_id' => (string) ($definition->getId() ?? ''),
             'backup_id' => (string) ($backup->getId() ?? ''),
+            'template_id' => $instance->getTemplate()->getId(),
             'retention_days' => (string) $schedule->getRetentionDays(),
             'retention_count' => (string) $schedule->getRetentionCount(),
             'compression' => $schedule->getCompression(),

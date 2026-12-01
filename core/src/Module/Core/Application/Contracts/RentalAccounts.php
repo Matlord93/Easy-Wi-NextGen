@@ -76,7 +76,13 @@ final readonly class RentalAccounts
 
     public function availableCreditUnits(RentalAccount $account): int
     {
-        $debt = (int) $this->em->getConnection()->fetchOne("SELECT COALESCE(SUM(CASE WHEN i.amount_due_cents > COALESCE((SELECT SUM(p.amount_cents) FROM payments p WHERE p.invoice_id=i.id AND p.status='succeeded'),0) THEN i.amount_due_cents - COALESCE((SELECT SUM(p.amount_cents) FROM payments p WHERE p.invoice_id=i.id AND p.status='succeeded'),0) ELSE 0 END),0) FROM invoices i WHERE i.customer_id=? AND i.currency=? AND i.status IN ('open','past_due')", [$account->getCustomer()->getId(), $account->getCurrency()]);
+        $debt = (int) $this->em->getConnection()->fetchOne(<<<'SQL'
+            SELECT COALESCE(SUM(CASE WHEN i.amount_due_cents > COALESCE((SELECT SUM(p.amount_cents) FROM payments p WHERE p.invoice_id=i.id AND p.status='succeeded'),0)
+                THEN i.amount_due_cents - COALESCE((SELECT SUM(p.amount_cents) FROM payments p WHERE p.invoice_id=i.id AND p.status='succeeded'),0) ELSE 0 END),0)
+            FROM invoices i
+            WHERE i.customer_id=? AND i.currency=? AND i.status IN ('open','past_due')
+                AND NOT EXISTS (SELECT 1 FROM shop_contracts c WHERE c.prepayment_invoice_id=i.id)
+            SQL, [$account->getCustomer()->getId(), $account->getCurrency()]);
         if ($debt >= $account->getCreditLimitCents()) {
             return 0;
         }

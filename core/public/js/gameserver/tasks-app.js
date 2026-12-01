@@ -97,14 +97,15 @@
             logsBtn.dataset.open = task.id;
             logsBtn.textContent = tr('logs');
 
-            const cancelBtn = document.createElement('button');
-            cancelBtn.type = 'button';
-            cancelBtn.className = 'ui-button ui-button--danger';
-            cancelBtn.dataset.cancel = task.id;
-            cancelBtn.textContent = tr('cancel');
-
             actionsCell.appendChild(logsBtn);
-            actionsCell.appendChild(cancelBtn);
+            if (task.can_cancel !== false) {
+                const cancelBtn = document.createElement('button');
+                cancelBtn.type = 'button';
+                cancelBtn.className = 'ui-button ui-button--danger';
+                cancelBtn.dataset.cancel = task.id;
+                cancelBtn.textContent = tr('cancel');
+                actionsCell.appendChild(cancelBtn);
+            }
 
             [idCell, typeCell, statusCell, createdCell, actionsCell].forEach((cell) => tr_el.appendChild(cell));
             jobsBody.appendChild(tr_el);

@@ -18,6 +18,7 @@ use App\Module\Core\Domain\Entity\Template;
 use App\Module\Core\Domain\Entity\Ts3Node;
 use App\Module\Core\Domain\Entity\Ts6Node;
 use App\Module\Core\Domain\Enum\ShopProductKind;
+use App\Module\Gameserver\Application\GameserverSwitchCompatibility;
 use App\Module\Nodes\Domain\Entity\ProxmoxCluster;
 use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
@@ -27,13 +28,14 @@ use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Security\Csrf\CsrfToken;
 use Symfony\Component\Security\Csrf\CsrfTokenManagerInterface;
+use Symfony\Contracts\Translation\TranslatorInterface;
 use Twig\Environment;
 
 final readonly class AdminRentalProductController
 {
     private const KINDS = 'gameserver|kvm|proxmox|teamspeak3|teamspeak6|webspace|domain';
 
-    public function __construct(private EntityManagerInterface $em, private SiteResolver $sites, private AuditLoggerInterface $audit, private CsrfTokenManagerInterface $csrf, private Environment $twig, private RentalCapacity $capacity, private \App\Module\Core\Application\Billing\PaymentSettings $payments, private \App\Module\Gameserver\Application\GameserverInstallDirectory $directories)
+    public function __construct(private EntityManagerInterface $em, private SiteResolver $sites, private AuditLoggerInterface $audit, private CsrfTokenManagerInterface $csrf, private Environment $twig, private RentalCapacity $capacity, private \App\Module\Core\Application\Billing\PaymentSettings $payments, private \App\Module\Gameserver\Application\GameserverInstallDirectory $directories, private TranslatorInterface $translator)
     {
     }
 
@@ -104,12 +106,16 @@ final readonly class AdminRentalProductController
         if ($id > 0 && (null === $product || $product->getSiteId() !== $site->getId() || $product->getKind() !== $kind)) {
             return new Response('Product not found.', 404);
         }
+        $selectedGameTemplateIds = GameserverSwitchCompatibility::parseTemplateIds($product?->getProvisioningOptions()['game_template_ids'] ?? null);
         $error = null;
         if ($request->isMethod('POST')) {
             if (!$this->csrf->isTokenValid(new CsrfToken('rental-products', $request->request->getString('_token')))) {
                 return new Response('Invalid CSRF token.', 403);
             }
             try {
+                if (ShopProductKind::Gameserver === $kind && ($request->request->has('edit_game_templates') || $request->request->has('game_template_ids'))) {
+                    $selectedGameTemplateIds = self::submittedGameTemplateIds($request->request->all()['game_template_ids'] ?? []);
+                }
                 if ($request->request->getString('kind') !== $kind->value || $request->request->getInt('product_id') !== ($product?->getId() ?? 0)) {
                     throw new \InvalidArgumentException('Produktart und Produktzuordnung dürfen nicht verändert werden.');
                 }
@@ -143,11 +149,22 @@ final readonly class AdminRentalProductController
                 }
                 $options = [];
                 if (ShopProductKind::Gameserver === $kind) {
+                    if ($request->request->has('billing_policy')) {
+                        $billingPolicy = $request->request->all()['billing_policy'] ?? null;
+                        if (!is_string($billingPolicy) || !in_array($billingPolicy, ['usage', 'monthly_prepaid', 'choice'], true)) {
+                            throw new \InvalidArgumentException($this->translator->trans('workspace_shop_billing_policy_invalid', [], 'panel_modules'));
+                        }
+                        $options['billing_policy'] = $billingPolicy;
+                    }
                     $slots = $request->request->getInt('slots', $product?->getGameserverSlots() ?? \App\Module\Core\Domain\Entity\Instance::DEFAULT_SLOTS);
                     if ($slots < 1 || $slots > 1024) {
                         throw new \InvalidArgumentException('Die Slotzahl muss zwischen 1 und 1024 liegen.');
                     }
                     $options['game_slots'] = $slots;
+                    $gameTemplateIds = $this->allowedGameTemplateIds($template, $node, $selectedGameTemplateIds);
+                    if ($gameTemplateIds !== [] || isset($product?->getProvisioningOptions()['game_template_ids'])) {
+                        $options['game_template_ids'] = implode(',', $gameTemplateIds);
+                    }
                     $root = trim($request->request->getString('instance_base_dir'));
                     if ('' !== $root) {
                         $root = $this->directories->resolve($node, $root);
@@ -247,8 +264,64 @@ final readonly class AdminRentalProductController
             'categories' => $this->em->getRepository(ShopCategory::class)->findBy(['siteId' => $site->getId()], ['sortOrder' => 'ASC']),
             'nodes' => $agentKind ? $this->em->getRepository(Agent::class)->findAll() : [],
             'proxmox_clusters' => ShopProductKind::Proxmox === $kind ? $this->em->getRepository(ProxmoxCluster::class)->findBy([], ['name' => 'ASC']) : [],
-            'templates' => ShopProductKind::Gameserver === $kind ? $this->em->getRepository(Template::class)->findAll() : [],
+            'templates' => ShopProductKind::Gameserver === $kind ? $this->em->getRepository(Template::class)->findAll() : [], 'selected_game_template_ids' => $selectedGameTemplateIds,
             'voice_nodes' => in_array($kind, [ShopProductKind::Teamspeak3, ShopProductKind::Teamspeak6], true) ? $this->em->getRepository(ShopProductKind::Teamspeak3 === $kind ? Ts3Node::class : Ts6Node::class)->findAll() : [], 'error' => $error]), null !== $error ? 422 : 200);
+    }
+
+    /** @return list<int> */
+    private static function submittedGameTemplateIds(mixed $values): array
+    {
+        if (!is_array($values) || !array_is_list($values)) {
+            throw new \InvalidArgumentException('Die Auswahl der freigegebenen Spiele ist ungültig.');
+        }
+
+        $ids = [];
+        foreach (array_keys($values) as $index) {
+            if (!is_int($values[$index] ?? null) && !is_string($values[$index] ?? null)) {
+                throw new \InvalidArgumentException('Die Auswahl der freigegebenen Spiele ist ungültig.');
+            }
+            $id = filter_var($values[$index] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            if (!is_int($id)) {
+                throw new \InvalidArgumentException('Die Auswahl der freigegebenen Spiele ist ungültig.');
+            }
+            $ids[$id] = $id;
+        }
+
+        return array_values($ids);
+    }
+
+    /**
+     * @param list<int> $selected
+     * @return list<int>
+     */
+    private function allowedGameTemplateIds(Template $default, Agent $node, array $selected): array
+    {
+        $defaultId = $default->getId();
+        $alternatives = array_values(array_filter($selected, static fn (int $id): bool => $id !== $defaultId));
+        if ($alternatives === [] || $defaultId === null) {
+            return [];
+        }
+
+        $stats = JsonMap::strings($node->getLastHeartbeatStats());
+        $metadata = JsonMap::strings($node->getMetadata());
+        if (strtolower($stats['os'] ?? $metadata['platform_family'] ?? $metadata['os'] ?? $metadata['os_type'] ?? 'linux') !== 'linux') {
+            throw new \InvalidArgumentException('Ein Spielwechsel ist nur auf Linux-Agenten verfügbar.');
+        }
+
+        $templates = $this->em->getRepository(Template::class)->findBy(['id' => $alternatives]);
+        if (count($templates) !== count($alternatives)) {
+            throw new \InvalidArgumentException('Mindestens eines der ausgewählten Spiele ist nicht mehr verfügbar.');
+        }
+        foreach ($templates as $template) {
+            if (!GameserverSwitchCompatibility::templatesCompatible($default, $template)) {
+                throw new \InvalidArgumentException($this->translator->trans('workspace_shop_game_template_incompatible', ['%game%' => $template->getDisplayName()], 'panel_modules'));
+            }
+        }
+
+        $alternatives[] = $defaultId;
+        sort($alternatives, SORT_NUMERIC);
+
+        return $alternatives;
     }
 
     #[Route('/admin/shop/rental-products/{kind}/{id}/capacity', name: 'admin_rental_product_capacity', requirements: ['kind' => self::KINDS, 'id' => '\d+'], methods: ['GET', 'POST'])]

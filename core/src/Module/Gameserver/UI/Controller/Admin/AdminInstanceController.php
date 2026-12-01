@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Module\Gameserver\UI\Controller\Admin;
 
+use App\Module\Gameserver\Application\GameserverGameSwitcher;
 use App\Repository\QueryParameter;
 use App\Infrastructure\Doctrine\EntityIdentifier;
 use App\Infrastructure\Config\JsonArray;
@@ -24,6 +25,8 @@ use App\Module\Core\Domain\Entity\InstanceSftpCredential;
 use App\Module\Core\Domain\Entity\InvoicePreferences;
 use App\Module\Core\Domain\Entity\Job;
 use App\Module\Core\Domain\Entity\ShopOrder;
+use App\Module\Core\Domain\Entity\ShopContract;
+use App\Module\Gameserver\Application\GameserverMemoryBudget;
 use App\Module\Core\Domain\Entity\ShopRental;
 use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Entity\Template;
@@ -31,6 +34,8 @@ use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Core\Domain\Enum\InstanceUpdatePolicy;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Gameserver\Application\GameServerInstallPathManager;
+use App\Module\Gameserver\Application\GameserverSwitchCompatibility;
+use App\Module\Gameserver\Application\GameserverSwitchPortReservation;
 use App\Module\Gameserver\Application\InstanceInstallService;
 use App\Module\Gameserver\Application\InstanceQueryService;
 use App\Module\Gameserver\Infrastructure\Client\AgentGameServerClient;
@@ -52,6 +57,7 @@ use App\Repository\UserRepositoryInterface;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
 use Symfony\Component\Routing\Attribute\Route;
 use Twig\Environment;
@@ -91,6 +97,8 @@ final class AdminInstanceController
         private readonly PortLeaseManagerInterface $portLeaseManager,
         private readonly Environment $twig,
         private readonly TranslatorInterface $translator,
+        private readonly GameserverSwitchPortReservation $switchPorts,
+        private readonly LockFactory $locks,
         ?GameServerInstallPathManager $installPathManager = null,
         private readonly ?\App\Module\Gameserver\Application\MinecraftCatalogService $minecraftCatalog = null,
         private readonly ?\App\Module\Gameserver\Application\MinecraftPortReservations $minecraftReservations = null,
@@ -481,6 +489,9 @@ final class AdminInstanceController
         if ($instance === null) {
             return new Response($this->translator->trans('error_not_found'), Response::HTTP_NOT_FOUND);
         }
+        if ($this->jobRepository->findLatestActiveByTypesAndInstanceId([GameserverGameSwitcher::JOB_TYPE], $id) !== null) {
+            return new Response($this->translator->trans('customer_game_switch_busy', [], 'portal'), Response::HTTP_CONFLICT);
+        }
 
         $portBlock = null;
         if ($instance->getPortBlockId() !== null) {
@@ -500,7 +511,7 @@ final class AdminInstanceController
             'agent_id' => $instance->getNode()->getId(),
             'instance_id' => (string) $instance->getId(),
             'customer_id' => (string) $instance->getCustomer()->getId(),
-            'install_path' => $instance->getInstallPath(),
+            'install_path' => $instance->getGameSwitchRoot() ?? $instance->getInstallPath(),
             'base_dir' => $instance->getInstanceBaseDir(),
         ]);
         $this->entityManager->persist($deleteJob);
@@ -636,7 +647,127 @@ final class AdminInstanceController
     {
         return new Response($this->twig->render('admin/instances/edit.html.twig', [
             'activeNav' => 'game-instances', 'instance' => $instance, 'errors' => $errors, 'saved' => $saved,
+            'compatible_game_templates' => array_values(array_filter(
+                $this->templateRepository->findBy([], ['displayName' => 'ASC', 'id' => 'ASC']),
+                static fn (Template $template): bool => $template->getId() !== $instance->getTemplate()->getId()
+                    && GameserverSwitchCompatibility::templatesCompatible($instance->getTemplate(), $template),
+            )),
         ]), $errors === [] ? 200 : 422);
+    }
+
+    #[Route(path: '/{id}/allowed-games', name: 'admin_instances_allowed_games_save', requirements: ['id' => '\\d+'], methods: ['POST'])]
+    public function updateAllowedGames(Request $request, int $id): Response
+    {
+        $actor = RequestActor::user($request);
+        if (!$actor instanceof User || !$actor->isAdmin()) {
+            return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
+        }
+        $instance = $this->instanceRepository->find($id);
+        if ($instance === null) {
+            return new Response($this->translator->trans('error_not_found'), Response::HTTP_NOT_FOUND);
+        }
+        if ($this->editorCsrf === null || !$this->editorCsrf->isTokenValid(new \Symfony\Component\Security\Csrf\CsrfToken('admin_instance_edit_'.$id, $request->request->getString('_token')))) {
+            return new Response('Invalid CSRF token.', Response::HTTP_FORBIDDEN);
+        }
+
+        $lock = $this->locks->createLock('gameserver.game_switch.'.$id);
+        if (!$lock->acquire()) {
+            return $this->renderEditor($instance, [$this->translator->trans('customer_game_switch_busy', [], 'portal')]);
+        }
+        try {
+            $this->entityManager->refresh($instance);
+
+            return $this->saveAllowedGames($request, $instance, $actor, $id);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function saveAllowedGames(Request $request, Instance $instance, User $actor, int $id): Response
+    {
+        if ($this->jobRepository->findLatestActiveByTypesAndInstanceId([GameserverGameSwitcher::JOB_TYPE], $id) !== null) {
+            return $this->renderEditor($instance, [$this->translator->trans('customer_game_switch_busy', [], 'portal')]);
+        }
+
+        $rawIds = $request->request->all()['allowed_game_template_ids'] ?? [];
+        $ids = [];
+        if (!is_array($rawIds)) {
+            return $this->renderEditor($instance, [$this->translator->trans('allowed_games_invalid', [], 'panel_modules')]);
+        }
+        foreach ($rawIds as $rawId) {
+            if ((!is_string($rawId) && !is_int($rawId)) || filter_var($rawId, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false) {
+                return $this->renderEditor($instance, [$this->translator->trans('allowed_games_invalid', [], 'panel_modules')]);
+            }
+            $ids[] = (int) $rawId;
+        }
+        $currentId = $instance->getTemplate()->getId();
+        $ids = array_values(array_unique(array_filter($ids, static fn (int $templateId): bool => $templateId !== $currentId)));
+        $templates = [];
+        if ($ids !== []) {
+            $stats = JsonMap::strings($instance->getNode()->getLastHeartbeatStats());
+            $metadata = JsonMap::strings($instance->getNode()->getMetadata());
+            if (strtolower($stats['os'] ?? $metadata['platform_family'] ?? $metadata['os'] ?? $metadata['os_type'] ?? 'linux') !== 'linux') {
+                return $this->renderEditor($instance, [$this->translator->trans('allowed_games_linux_only', [], 'panel_modules')]);
+            }
+            $templates = $this->templateRepository->findBy(['id' => $ids]);
+            if (count($templates) !== count($ids)) {
+                return $this->renderEditor($instance, [$this->translator->trans('allowed_games_invalid', [], 'panel_modules')]);
+            }
+            $runtimeBudget = $this->rentalRuntimeBudget($instance);
+            foreach ($templates as $template) {
+                if ($runtimeBudget !== null && GameserverMemoryBudget::runtimeMiB($instance->getRamLimit(), JsonMap::strings($template->getInstallResolver())['type'] ?? '') > $runtimeBudget) {
+                    return $this->renderEditor($instance, [$this->translator->trans('allowed_games_runtime_budget', [], 'panel_modules')]);
+                }
+                if (!GameserverSwitchCompatibility::templatesCompatible($instance->getTemplate(), $template)) {
+                    return $this->renderEditor($instance, [$this->translator->trans('allowed_games_incompatible', [], 'panel_modules')]);
+                }
+            }
+            if ($currentId === null) {
+                return $this->renderEditor($instance, [$this->translator->trans('allowed_games_invalid', [], 'panel_modules')]);
+            }
+            $ids[] = $currentId;
+            sort($ids, SORT_NUMERIC);
+        }
+        try {
+            $this->entityManager->getConnection()->transactional(function () use ($instance, $actor, $templates, $ids): void {
+                if ($templates !== []) {
+                    $this->switchPorts->reserveForGames($instance, $templates);
+                }
+                $instance->setAllowedGameTemplateIds($ids);
+                $this->entityManager->persist($instance);
+                $this->auditLogger->log($actor, 'instance.allowed_games.updated', [
+                    'instance_id' => $instance->getId(),
+                    'allowed_game_template_ids' => $instance->getAllowedGameTemplateIds(),
+                ]);
+                $this->entityManager->flush();
+            });
+        } catch (\DomainException $exception) {
+            return $this->renderEditor($instance, [$this->translator->trans($exception->getMessage(), [], 'portal')]);
+        }
+
+        return new \Symfony\Component\HttpFoundation\RedirectResponse('/admin/instances/'.$id.'/edit?saved=1');
+    }
+
+    private function rentalRuntimeBudget(Instance $instance): ?int
+    {
+        $order = $this->entityManager->getRepository(ShopOrder::class)->findOneBy(['instance' => $instance]);
+        if ($order === null) {
+            return null;
+        }
+        $contract = $this->entityManager->getRepository(ShopContract::class)->findOneBy(['order' => $order]);
+        if ($contract === null) {
+            return null;
+        }
+        $quote = $contract->getConfiguration();
+        $recorded = filter_var($quote['runtime_ram_mib'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if ($recorded !== false) {
+            return $recorded;
+        }
+        $originalId = filter_var($quote['template_id'] ?? $instance->getOriginalGameTemplateId(), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $original = $originalId !== false ? $this->templateRepository->find($originalId) : null;
+        $bookedRam = filter_var($quote['ram_mib'] ?? $instance->getRamLimit(), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+
+        return GameserverMemoryBudget::runtimeMiB($bookedRam !== false ? $bookedRam : $instance->getRamLimit(), $original !== null ? (JsonMap::strings($original->getInstallResolver())['type'] ?? '') : '');
     }
 
     #[Route(path: '/{id}/edit', name: 'admin_instances_edit_save', requirements: ['id' => '\d+'], defaults: ['_panel_editor' => true], methods: ['POST'])]
@@ -1446,6 +1577,7 @@ final class AdminInstanceController
             'instance.start',
             'instance.stop',
             'instance.restart',
+            GameserverGameSwitcher::JOB_TYPE,
             'instance.reinstall',
             'instance.backup.create',
             'instance.backup.restore',

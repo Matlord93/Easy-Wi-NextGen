@@ -9,6 +9,7 @@ use App\Infrastructure\Config\ScalarValue;
 use App\Module\Core\Application\SetupChecker;
 use App\Module\Core\Domain\Entity\Agent;
 use App\Module\Core\Domain\Entity\Instance;
+use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Gameserver\Application\Configuration\SourceServerSetup;
 use App\Module\Ports\Application\PortLeaseManagerInterface;
 use App\Module\Ports\Infrastructure\Repository\PortBlockRepositoryInterface;
@@ -37,6 +38,10 @@ final class InstanceInstallService
      */
     public function getInstallStatus(Instance $instance): array
     {
+        if ($instance->getStatus() === InstanceStatus::Suspended) {
+            return ['is_ready' => false, 'error_code' => 'INSTANCE_SUSPENDED'];
+        }
+
         $status = $this->setupChecker->getSetupStatus($instance);
         if (!$status['is_ready']) {
             return [

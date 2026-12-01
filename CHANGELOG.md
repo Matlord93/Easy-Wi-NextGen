@@ -2,7 +2,22 @@
 
 Änderungen am Easy-Wi NextGen Panel, Agent und Installer.
 
+## 2026-12-01 · Unveröffentlicht
+
+### Shop und Gameserver
+
+- Kunden können beim Bestellen im Panel und im öffentlichen Shop das Spiel für die Erstinstallation aus den freigegebenen Vorlagen auswählen. Die Auswahl bleibt bei Anmeldung, Registrierung und Profilergänzung erhalten.
+- Der Betreiber kann Gameserver-Tarife mit Nutzungsabrechnung, Vorkasse für 30 Tage oder beiden Optionen anbieten. Bei Vorkasse erstellt das Panel die Rechnung bei der Bestellung. Die Bereitstellung startet nach bestätigter vollständiger Zahlung. Folgerechnungen werden im Voraus erstellt.
+
+### Linux-Agent
+
+- Der Agent meldet geeignete Installationsdateien nach erfolgreicher Installation, Neuinstallation oder einem Spielwechsel zur Freigabe aus dem Linux-Dateicache.
+
 ## 2026-11-29 · Unveröffentlicht
+
+### Kunden-Shop
+
+- Der Shop im Kundenbereich hat einen eigenen Katalog mit Produktdetails und Vertragsabschluss im Panel-Layout. Er ist auch ohne öffentliches CMS und vor der ersten Bestellung erreichbar.
 
 ### Gameserver im Kundenbereich
 
@@ -10,6 +25,10 @@
 - Die Suche findet Gameserver nach Name, Spiel, Adresse oder Server-ID. Statusfilter und Zähler folgen dem bestätigten Prozesszustand. Start, Stopp und Neustart sind in jeder Karte erreichbar. Ausgewählte oder alle laufenden Gameserver lassen sich gesammelt neu starten.
 - Übersicht und Detailansicht unterscheiden Online, Offline, LAN-Modus und Abgestürzt. Während einer laufenden Abfrage bleibt der zuletzt bestätigte Status sichtbar. Das Panel verwirft verspätete Ergebnisse von Abfragen, die vor einem Start oder Stopp eingereiht wurden.
 - Die Speicherbelegung in der Gameserver-Übersicht lädt den gespeicherten Messwert einmal pro Minute und beim manuellen Aktualisieren. Der Scheduler plant die Messungen anhand aktueller Agenten-Heartbeats ein, auch bei hoher Auslastung des Agenten.
+
+- Im Shop-Produkt und im Admin-Editor eines Gameservers lassen sich kompatible Spiele freigeben. Der Kunde kann anschließend zwischen diesen Spielen wechseln. Nach ausdrücklicher Bestätigung wird das gewählte Spiel neu installiert. Beim erfolgreichen Wechsel werden die Dateien, Spielstände, Einstellungen und Plugins des bisherigen Spiels gelöscht. Die Umstellung benötigt ein aktualisiertes Panel und einen aktualisierten Linux-Agenten.
+
+- Für freigegebene Spiele mit unterschiedlichen Portanforderungen reserviert das Panel bei der Bestellung einen gemeinsamen Block für das Spiel mit dem größten Bedarf. CS2 und CS:GO Legacy können denselben Vertrag nutzen. Der Agent erhält jeweils die Ports des aktiven Spiels. Bei bestehenden Gameservern kann der Admin den Block beim Freigeben weiterer Spiele um die freien, direkt folgenden Ports erweitern.
 
 ### Aufgaben und Logs
 

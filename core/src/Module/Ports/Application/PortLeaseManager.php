@@ -74,6 +74,49 @@ final class PortLeaseManager implements PortLeaseManagerInterface
         return $this->reserve($pool, fn (): array => [$this->buildBlock($pool, $customer, $size)])[0];
     }
 
+    #[\Override]
+    public function extendBlock(PortBlock $block, int $size): void
+    {
+        $this->reserve($block->getPool(), function () use ($block, $size): array {
+            // Allocation and extension serialize on the same node row. Discard
+            // a stale block end only after acquiring that lock.
+            $this->em->refresh($block);
+            $pool = $block->getPool();
+            $this->em->refresh($pool);
+            if (!$pool->isEnabled()) {
+                throw new \RuntimeException('Portbereich ist deaktiviert.');
+            }
+            $currentSize = $block->getEndPort() - $block->getStartPort() + 1;
+            if ($size < $currentSize || $size <= 0) {
+                throw new \RuntimeException('Port blocks cannot be shrunk.');
+            }
+            if ($size === $currentSize) {
+                return [];
+            }
+            if ($block->getStartPort() < $pool->getStartPort() || $size > min(65535, $pool->getEndPort()) - $block->getStartPort() + 1) {
+                throw new \RuntimeException('Extended port block must stay within its pool.');
+            }
+            $end = $block->getStartPort() + $size - 1;
+            foreach ($this->portBlockRepository->findByNode($pool->getNode()) as $other) {
+                if ($other->getId() === $block->getId()) {
+                    continue;
+                }
+                // A block loaded before waiting for the node lock may also
+                // have been extended by the preceding transaction.
+                $this->em->refresh($other);
+                if ($other->getStartPort() <= $end && $other->getEndPort() >= $block->getStartPort()) {
+                    throw new \RuntimeException('Extended port block overlaps an existing reservation.');
+                }
+            }
+            // Existing ports can belong to a running server. Probe and check
+            // allocations only for the newly claimed right-adjacent tail.
+            $this->assertPortsFree($pool, range($block->getEndPort() + 1, $end));
+            $block->extendTo($end);
+
+            return [$block];
+        });
+    }
+
     private function buildBlock(PortPool $pool, User $customer, int $size): PortBlock
     {
         if ($size <= 0) {

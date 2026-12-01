@@ -341,3 +341,98 @@ func TestUploadBackupToNextcloudBuildsDavPathAndEscapesSegments(t *testing.T) {
 		t.Fatalf("remoteURL=%q, want suffix %q", remoteURL, wantPath)
 	}
 }
+
+func TestGameBackupExcludesReservedStagingProfiles(t *testing.T) {
+	source := t.TempDir()
+	profile := filepath.Join(source, ".easywi-games", "2")
+	if err := os.MkdirAll(profile, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profile, "save"), []byte("other game"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "save"), []byte("current game"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "backup.tar.gz")
+	if err := createTarGzArchive(archive, source); err != nil {
+		t.Fatal(err)
+	}
+	destination := t.TempDir()
+	if err := extractTarGzArchive(archive, destination); err != nil {
+		t.Fatal(err)
+	}
+	if content, err := os.ReadFile(filepath.Join(destination, "save")); err != nil || string(content) != "current game" {
+		t.Fatalf("current game not archived: %q %v", content, err)
+	}
+	if _, err := os.Stat(filepath.Join(destination, ".easywi-games")); !os.IsNotExist(err) {
+		t.Fatalf("reserved staging profiles included: %v", err)
+	}
+}
+
+func TestRestoreLegacyBackupDoesNotOverwriteReservedStagingProfiles(t *testing.T) {
+	archive := filepath.Join(t.TempDir(), "old-backup.tar.gz")
+	file, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(file)
+	tw := tar.NewWriter(gz)
+	for _, name := range []string{"save", ".easywi-games/2/save", "./.easywi-games/2/save", "folder/../.easywi-games/2/save"} {
+		content := "old backup"
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: int64(len(content)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	destination := t.TempDir()
+	profile := filepath.Join(destination, ".easywi-games", "2")
+	if err := os.MkdirAll(profile, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profile, "save"), []byte("staging save"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateBackupArchivePaths(archive, destination); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractTarGzArchive(archive, destination); err != nil {
+		t.Fatal(err)
+	}
+	if content, err := os.ReadFile(filepath.Join(profile, "save")); err != nil || string(content) != "staging save" {
+		t.Fatalf("profile overwritten: %q %v", content, err)
+	}
+	if content, err := os.ReadFile(filepath.Join(destination, "save")); err != nil || string(content) != "old backup" {
+		t.Fatalf("current game not restored: %q %v", content, err)
+	}
+}
+
+func TestReservedProfileArchiveNamesAcrossPlatforms(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		windows, reserved bool
+	}{
+		{".easywi-games/2/save", false, true},
+		{"./.easywi-games/2/save", false, true},
+		{"folder/../.easywi-games/2/save", false, true},
+		{"nested/.easywi-games/save", false, false},
+		{".EASYWI-GAMES/2/save", false, false},
+		{`.EASYWI-GAMES\2\save`, true, true},
+		{`nested\.easywi-games\save`, true, false},
+	} {
+		if got := isRetainedGameProfileEntry(tc.name, tc.windows); got != tc.reserved {
+			t.Errorf("%q windows=%v: got %v", tc.name, tc.windows, got)
+		}
+	}
+}

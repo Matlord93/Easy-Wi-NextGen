@@ -7,6 +7,7 @@ namespace App\Module\Core\Application\Billing;
 use App\Module\Core\Application\AuditLoggerInterface;
 use App\Module\Core\Domain\Entity\DunningReminder;
 use App\Module\Core\Domain\Entity\Invoice;
+use App\Module\Core\Domain\Entity\ShopContract;
 use App\Module\Core\Domain\Enum\InvoiceStatus;
 use App\Repository\DunningReminderRepository;
 use Doctrine\ORM\EntityManagerInterface;
@@ -37,6 +38,10 @@ final class DunningWorkflow
                 return null;
             }
             if ($invoice->getDueDate() > $now) {
+                return null;
+            }
+            // Renewal holds and reminders use the rental lifecycle and its fixed invoice amount.
+            if ($this->entityManager->getRepository(ShopContract::class)->count(['prepaymentInvoice' => $invoice, 'billingMode' => 'monthly_prepaid']) > 0) {
                 return null;
             }
 

@@ -162,6 +162,43 @@ workspace_content_blocks: Content blocks
 workspace_block_editor: Create / edit block
 workspace_shop_title: Shop and rental contracts
 workspace_shop_intro: Choose products, manage contracts and track orders.
+workspace_shop_search: Search products
+workspace_shop_category: Category
+workspace_shop_all_categories: All categories
+workspace_shop_view_product: View details
+workspace_shop_configure_product: Configure rental
+workspace_shop_included_games: Included games
+workspace_shop_initial_game: Default installation
+workspace_shop_default_game_template: Preselected game
+workspace_shop_manage_game_templates: Manage game templates
+workspace_shop_additional_game_templates: Additional games for ordering and switching
+workspace_shop_game_template_help: "Select additional Linux game templates. Customers can choose the game to install when ordering. The reserved port block covers the largest requirement of any available game."
+workspace_shop_game_template_incompatible: "“%game%” cannot be used for switching from the initial template. Check the templates’ Linux support and port definitions."
+workspace_shop_billing_policy: Product billing
+workspace_shop_billing_policy_usage: Per-minute billing with wallet credit or an invoice after use
+workspace_shop_billing_policy_monthly_prepaid: Monthly advance payment by invoice
+workspace_shop_billing_policy_choice: Choice of per-minute billing or advance payment
+workspace_shop_billing_policy_help: "With advance payment, customers receive an invoice for 30 days when they order. Provisioning begins as soon as the invoice is paid."
+workspace_shop_billing_policy_invalid: The selected billing option is invalid.
+workspace_shop_no_products: No matching products.
+workspace_shop_previous_products: Previous products
+workspace_shop_next_products: More products
+workspace_shop_no_orders: No orders yet.
+workspace_shop_previous_orders: Previous orders
+workspace_shop_next_orders: More orders
+workspace_shop_no_prepaid_services: No prepaid services.
+workspace_shop_months: Months
+workspace_shop_extend: Order an extension
+workspace_shop_paid_until: 'Paid until %date%'
+workspace_shop_auto_renew_active: Automatic renewal invoice enabled
+workspace_shop_auto_renew_inactive: Automatic renewal disabled
+workspace_shop_stop_auto_renew: Stop automatic renewal invoices
+workspace_shop_monthly_price: '%price% per month including tax'
+workspace_shop_server_resources: '%cpu% CPU · %ram% GiB RAM · %disk% GiB storage'
+workspace_shop_webspace_resources: '%disk% GiB web space · PHP %php%'
+workspace_shop_voice_resources: '%slots% voice slots'
+workspace_shop_domain_term: 'for a fixed term of %months% months'
+workspace_shop_minute_term: per 30 days · cancel at any minute
 workspace_my_contracts: My rental contracts
 workspace_wallet: Balance and transactions
 workspace_catalog: Product catalogue
@@ -339,3 +376,14 @@ workspace_cms_library_title_long: "The title must not exceed 180 characters."
 workspace_cms_library_alt_long: "The alternative text must not exceed 180 characters."
 workspace_cms_library_file_error: "Please select a file or retry the failed upload."
 workspace_cms_library_cancel: "Cancel"
+
+allowed_games: "Games available to the customer"
+allowed_games_hint: "Select additional compatible games the customer may switch between. No selection disables switching. The current game remains allowed too. Every successful switch irreversibly deletes all previous game data and installs the target fresh, even when switching back. Separately created backups retain their own retention rules."
+allowed_games_port_hint: "Saving reserves enough ports for the game with the largest requirement. If the block needs to grow, the adjacent ports must be available. The first port stays the same."
+allowed_games_current: "Current game"
+allowed_games_none: "No other compatible games available."
+allowed_games_invalid: "Please select only available games."
+allowed_games_incompatible: "At least one selected game is incompatible with the current template."
+allowed_games_linux_only: "Game switching is only available on Linux agents."
+
+allowed_games_runtime_budget: "This game needs more runtime RAM than this rental contract reserves. Increase the contract’s reserved capacity first or select a game requiring less RAM."

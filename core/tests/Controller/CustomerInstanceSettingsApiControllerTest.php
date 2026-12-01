@@ -12,6 +12,7 @@ use App\Module\Core\Domain\Enum\InstanceUpdatePolicy;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Gameserver\UI\Controller\Customer\CustomerInstanceSettingsApiController;
 use App\Repository\InstanceRepositoryInterface;
+use App\Repository\JobRepositoryInterface;
 use PHPUnit\Framework\TestCase;
 use Symfony\Contracts\Translation\TranslatorInterface;
 use Symfony\Component\HttpFoundation\Request;
@@ -291,6 +292,7 @@ final class CustomerInstanceSettingsApiControllerTest extends TestCase
 
         $prop = $reflection->getProperty('instanceRepository');
         $prop->setValue($controller, $instanceRepo);
+        $reflection->getProperty('jobs')->setValue($controller, $this->createStub(JobRepositoryInterface::class));
 
         $translatorProp = $reflection->getProperty('translator');
         $translatorProp->setValue($controller, $this->createStub(TranslatorInterface::class));

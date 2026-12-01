@@ -8,6 +8,7 @@ use App\Infrastructure\Config\JsonMap;
 use App\Module\Core\Domain\Entity\Agent;
 use App\Module\Core\Domain\Entity\Job;
 use App\Module\Gameserver\Application\GameServerPathResolver;
+use App\Module\Gameserver\Application\GameserverGameSwitcher;
 use App\Repository\AgentRepositoryInterface;
 use App\Repository\InstanceRepositoryInterface;
 use App\Repository\JobRepositoryInterface;
@@ -48,6 +49,7 @@ final readonly class DiskScanScheduler
         $queuedScans = 0;
         $queuedStats = 0;
         $activeScans = $this->jobRepository->findActivePayloadValues('instance.disk.scan', 'instance_id');
+        $activeSwitches = $this->jobRepository->findActivePayloadValues(GameserverGameSwitcher::JOB_TYPE, 'instance_id');
         $activeStats = $this->jobRepository->findActivePayloadValues('node.disk.stat', 'node_id');
 
         $nodes = array_filter($this->agentRepository->findWithActiveHeartbeat($now), static function (Agent $node): bool {
@@ -56,10 +58,10 @@ final readonly class DiskScanScheduler
 
             return strtolower($stats['os'] ?? $metadata['os'] ?? $metadata['os_type'] ?? 'linux') !== 'windows';
         });
-        $instances = $this->instanceRepository->findScanCandidates(array_values($nodes), $now, self::DEFAULT_BATCH_LIMIT, array_keys($activeScans));
+        $instances = $this->instanceRepository->findScanCandidates(array_values($nodes), $now, self::DEFAULT_BATCH_LIMIT, array_keys($activeScans + $activeSwitches));
         foreach ($instances as $instance) {
             try {
-                $path = $this->filesystemResolver->resolveRoot($instance);
+                $path = $instance->getGameSwitchRoot() ?? $this->filesystemResolver->resolveRoot($instance);
             } catch (\RuntimeException $error) {
                 $instance->setDiskLastScannedAt($now);
                 $instance->setDiskScanError($error->getMessage());

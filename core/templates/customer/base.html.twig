@@ -53,7 +53,6 @@
 {% set customerHasDatabase = customer_has_module('database') %}
 {% set customerHasDomain   = customer_has_module('domain') %}
 {% set customerHasMail     = customer_has_module('mail') %}
-{% set customerHasShop     = customer_has_module('shop') %}
 
 {% set extensionItems = extension_menu_items('customer') %}
 {% set gdprItems = extensionItems is not empty
@@ -106,7 +105,8 @@
     moduleMail and customerHasMail  ? { key: 'mail',    label: t('customer_nav_mail', page_locale()),    href: path('customer_mail'),    iconSvg: icon.mail } : null
 ]|filter(v => v) %}
 
-{% set marketplaceVisible = moduleBilling and customerHasShop %}
+{% set marketplaceVisible = moduleBilling and module_enabled('shop') %}
+{% set shopHistoryVisible = moduleBilling and not marketplaceVisible and customer_has_module('shop') %}
 
 {% set profileUser = current_user() %}
 {% set profileSummary = profileUser ? {
@@ -156,10 +156,10 @@
         open: false,
         items: gdprItems|map(item => item|merge({ iconSvg: icon.gdpr }))
     } : null,
-    marketplaceVisible ? {
+    marketplaceVisible or shopHistoryVisible ? {
         label: t('customer_nav_group_marketplace', page_locale()),
         open: false,
-        items: ([{ key: 'shop', label: t('customer_nav_shop', page_locale()), href: path('customer_shop'), iconSvg: icon.shop }]|merge(marketplaceItems))
+        items: ([{ key: 'shop', label: marketplaceVisible ? t('customer_nav_shop', page_locale()) : 'workspace_orders'|trans({}, 'panel_modules'), href: path('customer_shop'), iconSvg: icon.shop }]|merge(marketplaceItems))
     } : null
 ]|filter(v => v) %}
 

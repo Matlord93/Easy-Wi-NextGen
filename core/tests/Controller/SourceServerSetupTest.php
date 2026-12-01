@@ -19,6 +19,8 @@ use App\Module\Gameserver\Application\GameServerPathResolver;
 use App\Module\Gameserver\Application\GameserverInstanceScheduleRunner;
 use App\Module\Gameserver\Application\InstanceJobPayloadBuilder;
 use App\Module\Gameserver\UI\Controller\Customer\CustomerGameConfigurationController;
+use App\Module\Ports\Domain\Entity\PortBlock;
+use App\Module\Ports\Domain\Entity\PortPool;
 use App\Repository\InstanceRepositoryInterface;
 use App\Repository\JobRepositoryInterface;
 use Doctrine\ORM\EntityManagerInterface;
@@ -60,9 +62,17 @@ final class SourceServerSetupTest extends AbstractWebTestCase
     public function testLegacyActionsUseTheSavedSourceStartupConfiguration(string $action, string $jobType, bool $workshop): void
     {
         $instance = $this->seedSource(iterator_to_array(self::sourceTemplates())['cs2'][0]);
+        $instance->getTemplate()->setRequiredPorts([['name' => 'game', 'protocol' => 'udp']]);
+        $pool = new PortPool($instance->getNode(), 'Source games', 'game', 27015, 27020);
+        $block = new PortBlock($pool, $instance->getCustomer(), 27015, 27018);
+        $block->assignInstance($instance);
+        $instance->setPortBlockId($block->getId());
         $instance->setSetupVars(['MAP' => 'de_nuke', 'WORKSHOP_COLLECTION' => $workshop ? '123456' : '']);
         $instance->setCurrentSlots(12);
-        self::getContainer()->get(EntityManagerInterface::class)->flush();
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $em->persist($pool);
+        $em->persist($block);
+        $em->flush();
         $id = $instance->getId();
         self::ensureKernelShutdown();
         $client = static::createClient();
@@ -73,6 +83,9 @@ final class SourceServerSetupTest extends AbstractWebTestCase
         $job = self::getContainer()->get(JobRepositoryInterface::class)->findLatestByTypeAndInstanceId($jobType, $id);
         self::assertNotNull($job);
         $payload = $job->getPayload();
+        self::assertSame('game', $payload['required_ports']);
+        self::assertSame('27015', $payload['port_block_ports']);
+        self::assertSame([27015], $payload['ports']);
         $values = array_column($payload['env_vars'], 'value', 'key');
         self::assertSame('de_nuke', $values['MAP']);
         self::assertSame('12', $values['MAX_PLAYERS']);
@@ -360,7 +373,7 @@ final class SourceServerSetupTest extends AbstractWebTestCase
         $csrf = $this->createStub(CsrfTokenManagerInterface::class);
         $csrf->method('isTokenValid')->willReturnCallback(static fn ($token): bool => 'valid' === $token->getValue());
 
-        return new CustomerGameConfigurationController(self::getContainer()->get(InstanceRepositoryInterface::class), self::getContainer()->get(StructuredGameConfiguration::class), $files, $csrf, self::getContainer()->get(EntityManagerInterface::class));
+        return new CustomerGameConfigurationController(self::getContainer()->get(InstanceRepositoryInterface::class), self::getContainer()->get(StructuredGameConfiguration::class), $files, $csrf, self::getContainer()->get(EntityManagerInterface::class), self::getContainer()->get(\App\Repository\JobRepositoryInterface::class), self::getContainer()->get(\Symfony\Contracts\Translation\TranslatorInterface::class));
     }
 
     public function testMissingDocumentedOptionsCanBeAddedWithNormalWriteProtection(): void

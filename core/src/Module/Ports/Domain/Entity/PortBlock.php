@@ -118,6 +118,17 @@ class PortBlock implements ResourceEventSource
         return $this->endPort;
     }
 
+    public function extendTo(int $endPort): void
+    {
+        if ($endPort < $this->endPort || $endPort > $this->pool->getEndPort() || $endPort > 65535) {
+            throw new \RuntimeException('Port block extension is outside its allowed range.');
+        }
+        if ($endPort !== $this->endPort) {
+            $this->endPort = $endPort;
+            $this->touch();
+        }
+    }
+
     /**
      * @return int[]
      */

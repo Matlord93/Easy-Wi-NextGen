@@ -10,21 +10,35 @@ use App\Module\Core\Application\Contracts\ContractQuote;
 use App\Module\Core\Application\Contracts\RentalAccounts;
 use App\Module\Core\Application\Contracts\RentalCapacity;
 use App\Module\Core\Application\Contracts\RentalContracts;
+use App\Module\Core\Application\Billing\PaymentRecorder;
 use App\Module\Core\Domain\Entity\Agent;
+use App\Module\Core\Domain\Entity\AuditLog;
+use App\Module\Core\Domain\Entity\InstanceSchedule;
 use App\Module\Core\Domain\Entity\Invoice;
 use App\Module\Core\Domain\Entity\Job;
+use App\Module\Core\Domain\Entity\PaymentCheckout;
+use App\Module\Core\Domain\Entity\RentalCapacityLease;
 use App\Module\Core\Domain\Entity\RentalCredit;
 use App\Module\Core\Domain\Entity\ShopCategory;
 use App\Module\Core\Domain\Entity\ShopContract;
+use App\Module\Core\Domain\Entity\ShopCoupon;
 use App\Module\Core\Domain\Entity\ShopProduct;
 use App\Module\Core\Domain\Entity\Site;
 use App\Module\Core\Domain\Entity\Template;
 use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Enum\InvoiceStatus;
+use App\Module\Core\Domain\Enum\InstanceScheduleAction;
+use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Core\Domain\Enum\JobStatus;
+use App\Module\Core\Domain\Enum\PaymentStatus;
 use App\Module\Core\Domain\Enum\ShopProductKind;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Core\Domain\ValueObject\MinuteTariff;
+use App\Module\Gameserver\Infrastructure\Client\AgentGameServerClientInterface;
+use App\Module\PanelCustomer\UI\Controller\Api\AgentApiController;
+use App\Module\Ports\Application\NodePortAvailability;
+use App\Module\Ports\Domain\Entity\PortBlock;
+use App\Module\Ports\Domain\Entity\PortPool;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\SchemaTool;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -115,6 +129,181 @@ final class RentalContractWorkflowTest extends KernelTestCase
         self::assertSame('active', $contract->getStatus());
     }
 
+    public function testMonthlyPrepaymentWaitsForFullPaymentAndStartsThePaidTermOnlyAfterProvisioning(): void
+    {
+        $this->product->configureKind(ShopProductKind::Gameserver, ['billing_policy' => 'monthly_prepaid']);
+        $this->em->flush();
+        $account = $this->accounts->forCustomer($this->customer, 'EUR');
+        $availableCredit = $this->accounts->availableCreditUnits($account);
+        self::assertGreaterThan(0, $availableCredit);
+        $nonce = str_repeat('b', 32);
+        $contract = $this->order('monthly_prepaid', nonce: $nonce);
+        $invoice = $contract->getPrepaymentInvoice();
+        self::assertNotNull($invoice);
+        self::assertSame($invoice->getId(), $this->order('monthly_prepaid', nonce: $nonce)->getPrepaymentInvoice()?->getId());
+        self::assertSame(43200, $invoice->getAmountTotalCents());
+        self::assertSame(InvoiceStatus::Open, $invoice->getStatus());
+        self::assertNull($contract->getOrder()->getInstance());
+        self::assertSame($availableCredit, $this->accounts->availableCreditUnits($account));
+
+        $request = Request::create('https://localhost/shop');
+        $now = new \DateTimeImmutable();
+        $this->service->run($now, $request);
+        self::assertSame('pending', $contract->getStatus());
+        self::assertNull($contract->getJobId());
+        self::assertNull($contract->getOrder()->getInstance());
+
+        $payments = self::getContainer()->get(PaymentRecorder::class);
+        $payments->record($invoice, 'bank_transfer', 'prepaid-test-partial', 100, 'EUR', PaymentStatus::Succeeded);
+        $this->service->run($now->modify('+1 minute'), $request);
+        self::assertNull($contract->getJobId());
+
+        $payments->record($invoice, 'bank_transfer', 'prepaid-test-full', 43100, 'EUR', PaymentStatus::Succeeded);
+        $provided = $now->modify('+2 minutes');
+        $this->activate($contract, $provided);
+        self::assertTrue($contract->hasAppliedPrepayment());
+        self::assertSame($provided->modify('+30 days')->format(DATE_ATOM), $contract->getTermEndsAt()?->format(DATE_ATOM));
+        self::assertSame(0, $contract->getChargedMinutes());
+
+        $end = $contract->getTermEndsAt() ?? throw new \LogicException('Expected paid period.');
+        $this->service->run($end->modify('-7 days'), $request);
+        $renewal = $contract->getPrepaymentInvoice();
+        self::assertNotNull($renewal);
+        self::assertNotSame($invoice->getId(), $renewal->getId());
+        self::assertSame(43200, $renewal->getAmountTotalCents());
+        $this->service->run($end->modify('-6 days'), $request);
+        self::assertSame($renewal->getId(), $contract->getPrepaymentInvoice()?->getId());
+        $payments->record($renewal, 'bank_transfer', 'prepaid-test-renewal', 43200, 'EUR', PaymentStatus::Succeeded);
+        $this->service->cancel($contract, $this->customer, $request, $end->modify('-5 days'));
+        self::assertSame('active', $contract->getStatus());
+
+        $this->service->run($end, $request);
+        self::assertSame($end->modify('+30 days')->format(DATE_ATOM), $contract->getTermEndsAt()?->format(DATE_ATOM));
+        self::assertSame(0, $contract->getChargedMinutes());
+        $this->service->run($end->modify('+24 days'), $request);
+        self::assertSame($renewal->getId(), $contract->getPrepaymentInvoice()?->getId());
+        $this->service->run($end->modify('+30 days'), $request);
+        self::assertSame('stopping', $contract->getStatus());
+        self::assertNotNull($contract->getStopJobId());
+    }
+
+    public function testUnpaidMonthlyOrderExpiresAndReturnsCapacityWithoutCreatingAResource(): void
+    {
+        $this->product->configureKind(ShopProductKind::Gameserver, ['billing_policy' => 'monthly_prepaid']);
+        $coupon = new ShopCoupon($this->product->getSiteId(), 'EXPIRY10', 'percent', 10, maximumUses: 1);
+        $this->em->persist($coupon);
+        $this->em->flush();
+        $contract = $this->order('monthly_prepaid', ['coupon' => 'EXPIRY10']);
+        $invoice = $contract->getPrepaymentInvoice();
+        self::assertNotNull($invoice);
+        $leases = $this->em->getRepository(RentalCapacityLease::class);
+        self::assertNotNull($leases->findOneBy(['contract' => $contract, 'releasedAt' => null]));
+        self::assertSame(1, $coupon->getUsedCount());
+        $payments = self::getContainer()->get(PaymentRecorder::class);
+        $payments->record($invoice, 'bank_transfer', 'prepaid-expiry-partial', 100, 'EUR', PaymentStatus::Succeeded);
+
+        $this->service->run($invoice->getDueDate()->modify('+1 minute'), Request::create('https://localhost/shop'));
+        self::assertSame('ended', $contract->getStatus());
+        self::assertSame(InvoiceStatus::Cancelled, $invoice->getStatus());
+        self::assertNull($contract->getOrder()->getInstance());
+        self::assertNull($leases->findOneBy(['contract' => $contract, 'releasedAt' => null]));
+        self::assertSame(0, $coupon->getUsedCount());
+        $review = $this->em->getRepository(AuditLog::class)->findOneBy(['action' => 'rental.prepayment.settlement_review']);
+        self::assertSame(['invoice_id' => $invoice->getId(), 'received_cents' => 100], $review?->getPayload());
+    }
+
+    public function testMonthlyPrepaymentSuspendsWhileRenewalSettlesAndRestoresTheSameServer(): void
+    {
+        $this->product->configureKind(ShopProductKind::Gameserver, ['billing_policy' => 'monthly_prepaid']);
+        $this->em->flush();
+        $contract = $this->order('monthly_prepaid');
+        $invoice = $contract->getPrepaymentInvoice();
+        self::assertNotNull($invoice);
+        $payments = self::getContainer()->get(PaymentRecorder::class);
+        $payments->record($invoice, 'bank_transfer', 'prepaid-hold-initial', $invoice->getAmountTotalCents(), 'EUR', PaymentStatus::Succeeded);
+        $this->activate($contract, new \DateTimeImmutable());
+        $instance = $contract->getOrder()->getInstance();
+        self::assertNotNull($instance);
+        $schedule = new InstanceSchedule($instance, $this->customer, InstanceScheduleAction::Restart, '0 4 * * *', 'UTC', true);
+        $this->em->persist($schedule);
+        $this->em->flush();
+
+        $request = Request::create('https://localhost/shop');
+        $end = $contract->getTermEndsAt() ?? throw new \LogicException('Expected paid period.');
+        $this->service->run($end->modify('-7 days'), $request);
+        $renewal = $contract->getPrepaymentInvoice();
+        self::assertNotNull($renewal);
+        $checkout = new PaymentCheckout($renewal, 'stripe', 'prepaid-hold-renewal', $renewal->getAmountTotalCents(), 'EUR');
+        (new \ReflectionProperty($checkout, 'createdAt'))->setValue($checkout, $end->modify('-1 minute'));
+        $this->em->persist($checkout);
+        $this->em->flush();
+
+        $this->service->run($end, $request);
+        self::assertTrue($contract->isPrepaymentOnHold());
+        self::assertSame('active', $contract->getStatus());
+        self::assertSame(InstanceStatus::Suspended, $instance->getStatus());
+        self::assertTrue($schedule->isEnabled());
+        $stop = $this->em->find(Job::class, $contract->getStopJobId());
+        self::assertNotNull($stop);
+
+        $queuedStart = new Job('instance.start', ['agent_id' => $instance->getNode()->getId(), 'instance_id' => (string) $instance->getId()]);
+        $this->em->persist($queuedStart);
+        $this->em->flush();
+        $agentApi = self::getContainer()->get(AgentApiController::class);
+        $this->em->getConnection()->transactional(static function () use ($agentApi, $instance): void {
+            (new \ReflectionMethod($agentApi, 'buildJobsResponse'))->invoke($agentApi, $instance->getNode());
+        });
+        self::assertSame(JobStatus::Cancelled, $queuedStart->getStatus());
+        self::assertSame(JobStatus::Claimed, $stop->getStatus());
+
+        $payments->record($renewal, 'stripe', 'prepaid-hold-renewal', $renewal->getAmountTotalCents(), 'EUR', PaymentStatus::Succeeded);
+        $this->service->run($end->modify('+1 minute'), $request);
+        self::assertTrue($contract->isPrepaymentOnHold());
+        self::assertSame($stop->getId(), $contract->getStopJobId());
+
+        $stop->transitionTo(JobStatus::Running);
+        $stop->transitionTo(JobStatus::Succeeded);
+        $this->em->flush();
+        $resumedAt = $end->modify('+2 minutes');
+        $this->service->run($resumedAt, $request);
+        self::assertFalse($contract->isPrepaymentOnHold());
+        self::assertSame($instance, $contract->getOrder()->getInstance());
+        self::assertSame(InstanceStatus::Stopped, $instance->getStatus());
+        self::assertSame($resumedAt->modify('+30 days')->format(DATE_ATOM), $contract->getTermEndsAt()?->format(DATE_ATOM));
+        self::assertTrue($schedule->isEnabled());
+    }
+
+    public function testMonthlyPrepaymentCanExpireAfterThePendingCheckoutSettlementWindow(): void
+    {
+        $this->product->configureKind(ShopProductKind::Gameserver, ['billing_policy' => 'monthly_prepaid']);
+        $this->em->flush();
+        $contract = $this->order('monthly_prepaid');
+        $invoice = $contract->getPrepaymentInvoice();
+        self::assertNotNull($invoice);
+        $checkout = new PaymentCheckout($invoice, 'stripe', 'prepaid-initial-settling', $invoice->getAmountTotalCents(), 'EUR');
+        $checkoutStartedAt = $invoice->getDueDate()->modify('-2 days');
+        (new \ReflectionProperty($checkout, 'createdAt'))->setValue($checkout, $checkoutStartedAt);
+        $this->em->persist($checkout);
+        $this->em->flush();
+
+        $request = Request::create('https://localhost/shop');
+        try {
+            $this->service->cancel($contract, $this->customer, $request, $checkoutStartedAt);
+            self::fail('Cancellation must wait for the in-flight payment.');
+        } catch (\DomainException $error) {
+            self::assertStringContainsString('Zahlung wird gerade verarbeitet', $error->getMessage());
+        }
+        self::assertTrue($this->em->isOpen());
+        self::assertNull($contract->getCancelledAt());
+        $this->service->run($invoice->getDueDate()->modify('+1 day'), $request);
+        self::assertSame('pending', $contract->getStatus());
+        self::assertSame(InvoiceStatus::Open, $invoice->getStatus());
+        self::assertNull($contract->getOrder()->getInstance());
+        $this->service->run($checkoutStartedAt->modify('+14 days +1 minute'), $request);
+        self::assertSame('ended', $contract->getStatus());
+        self::assertSame(InvoiceStatus::Cancelled, $invoice->getStatus());
+    }
+
     public function testShopGameserverUsesTheConfiguredNodeDirectoryAndKeepsExistingInstallPath(): void
     {
         $node = $this->product->getProvisioningNode();
@@ -195,6 +384,36 @@ final class RentalContractWorkflowTest extends KernelTestCase
         self::assertSame('provisioning', $contract->getStatus());
         self::assertSame(0, $contract->getChargedMinutes());
         self::assertSame(0, $contract->getPendingUnits());
+    }
+
+    public function testGameserverChoicesAreTakenFromTheOrderedProductAndKeptWithTheInstance(): void
+    {
+        $defaultId = $this->product->getGameTemplate()?->getId();
+        self::assertNotNull($defaultId);
+        $alternative = new Template('rental-alternative', 'Alternative', '', null, null, [], './server', [], [], [], [], 'true', 'true', [], [], [], [], ['linux']);
+        $this->em->persist($alternative);
+        $this->em->flush();
+        $alternativeId = $alternative->getId();
+        self::assertNotNull($alternativeId);
+
+        $this->product->configureKind(ShopProductKind::Gameserver, ['game_template_ids' => (string) $alternativeId]);
+        $this->em->flush();
+        $contract = $this->order(extra: ['game_template_ids' => '999999', 'template_id' => (string) $alternativeId]);
+        $instance = $contract->getOrder()->getInstance();
+        self::assertNotNull($instance);
+        $allowed = [$defaultId, $alternativeId];
+        sort($allowed, SORT_NUMERIC);
+        self::assertSame($defaultId, $contract->getConfiguration()['template_id']);
+        self::assertSame(implode(',', $allowed), $contract->getConfiguration()['game_template_ids']);
+        self::assertSame($allowed, $instance->getAllowedGameTemplateIds());
+
+        $this->product->configureKind(ShopProductKind::Gameserver, []);
+        $this->em->flush();
+        $this->em->refresh($instance);
+        self::assertSame($allowed, $instance->getAllowedGameTemplateIds());
+        $fixed = $this->order();
+        self::assertArrayNotHasKey('game_template_ids', $fixed->getConfiguration());
+        self::assertSame([], $fixed->getOrder()->getInstance()?->getAllowedGameTemplateIds());
     }
 
     public function testCancellationBillsOnlyStartedMinutesAndIsIdempotent(): void
@@ -893,6 +1112,194 @@ final class RentalContractWorkflowTest extends KernelTestCase
         // without rewriting existing tariffs or reservations.
         $this->em->getConnection()->executeStatement('UPDATE rental_capacity_leases SET ram_mib=4096 WHERE contract_id=?', [$contract->getId()]);
         self::assertSame(0, $capacity->available($pool)['ram_mib']);
+    }
+
+    public function testFlexibleGameserverReservesTheLargestCompatibleRuntimeMemoryBudget(): void
+    {
+        $javaGame = new Template('rental-java-alternative', 'Java Alternative', '', null, null, [], './server', [], [], [], [], 'true', 'true', [], [], supportedOs: ['linux']);
+        $javaGame->setInstallResolver(['type' => 'minecraft_vanilla']);
+        $this->em->persist($javaGame);
+        $this->em->flush();
+        $this->product->configureKind(ShopProductKind::Gameserver, ['game_template_ids' => (string) $javaGame->getId()]);
+        $this->product->setRamLimit(4);
+        $pool = $this->em->find(\App\Module\Core\Domain\Entity\RentalCapacityPool::class, 'agent:'.$this->product->getNode()->getId());
+        $pool->configure(['cpu' => 2, 'ram_mib' => 5120, 'disk_mib' => 40960, 'systems' => 2], true);
+        $this->em->flush();
+
+        $capacity = self::getContainer()->get(RentalCapacity::class);
+        self::assertSame(5120, $capacity->inspect($this->product)['required']['ram_mib']);
+        $quote = $this->quotes->build($this->product, ['billing_mode' => 'postpaid'], true);
+        self::assertSame(4096, $quote['ram_mib']);
+        self::assertSame(5120, $quote['runtime_ram_mib']);
+        $selectedQuote = $this->quotes->build($this->product, ['game_template_id' => (string) $javaGame->getId()], true);
+        self::assertSame($javaGame->getId(), $selectedQuote['template_id']);
+        self::assertSame($quote['runtime_ram_mib'], $selectedQuote['runtime_ram_mib']);
+
+        $contract = $this->order();
+        self::assertSame($this->product->getGameTemplate(), $contract->getOrder()->getInstance()?->getTemplate());
+        self::assertSame(4096, $contract->getOrder()->getInstance()?->getRamLimit());
+        self::assertSame(0, $capacity->available($pool)['ram_mib']);
+    }
+
+    public function testFlexibleGameserverCheckoutReservesTheLargestPortBlockBeforeInstall(): void
+    {
+        $agent = $this->createStub(AgentGameServerClientInterface::class);
+        $agent->method('checkFreePortsForNode')->willReturnCallback(static fn (Agent $node, array $checks): array => array_map(static fn (array $check): array => $check + ['free' => true], $checks));
+        self::getContainer()->set(NodePortAvailability::class, new NodePortAvailability($agent));
+
+        $this->setFlexibleShopProductPorts(27010);
+        $pool = $this->em->find(\App\Module\Core\Domain\Entity\RentalCapacityPool::class, 'agent:'.$this->product->getNode()->getId());
+        $pool->configure(['cpu' => 2, 'ram_mib' => 4096, 'disk_mib' => 40960, 'ports' => 4, 'systems' => 2], true);
+        $this->em->flush();
+
+        $capacity = self::getContainer()->get(RentalCapacity::class);
+        self::assertSame(3, $capacity->inspect($this->product)['required']['ports']);
+        $contract = $this->order();
+        self::assertSame(3, $contract->getConfiguration()['port_count']);
+        $instance = $contract->getOrder()->getInstance();
+        self::assertNotNull($instance);
+        $block = $this->em->getRepository(PortBlock::class)->findByInstance($instance);
+        self::assertSame([27000, 27001, 27002], $block?->getPorts());
+        self::assertSame(27000, $instance->getAssignedPort());
+        self::assertSame(1, $capacity->available($pool)['ports']);
+
+        $this->service->run(new \DateTimeImmutable(), Request::create('/shop'));
+        $job = $this->em->find(Job::class, $contract->getJobId());
+        self::assertSame([27000], $job?->getPayload()['ports'] ?? null);
+        self::assertSame([['role' => 'game', 'protocol' => 'udp', 'port' => 27000]], $job?->getPayload()['port_reservations'] ?? null);
+
+        // A manually expanded legacy block counts against capacity as well.
+        $this->em->getConnection()->executeStatement('UPDATE rental_capacity_leases SET ports=1 WHERE contract_id=?', [$contract->getId()]);
+        self::assertSame(1, $capacity->available($pool)['ports']);
+        $this->em->wrapInTransaction(function () use ($capacity, $instance): void {
+            $capacity->assertAdditionalGameserverPorts($instance, 4);
+            $this->expectExceptionMessage('Die freigegebene Verkaufskapazität reicht für den größeren Portblock nicht aus.');
+            $capacity->assertAdditionalGameserverPorts($instance, 5);
+        });
+    }
+
+    public function testUnavailableFlexibleGameserverBlockRollsBackCheckout(): void
+    {
+        $this->setFlexibleShopProductPorts(27001);
+
+        try {
+            $this->order();
+            self::fail('The order was accepted without the required three-port block.');
+        } catch (\DomainException $exception) {
+            self::assertSame('customer_game_switch_ports_unavailable', $exception->getPrevious()?->getMessage());
+            self::assertStringNotContainsString('customer_game_switch_', $exception->getMessage());
+        }
+
+        $connection = $this->em->getConnection();
+        self::assertSame(0, (int) $connection->fetchOne('SELECT COUNT(*) FROM shop_contracts'));
+        self::assertSame(0, (int) $connection->fetchOne('SELECT COUNT(*) FROM rental_capacity_leases'));
+        self::assertSame(0, (int) $connection->fetchOne('SELECT COUNT(*) FROM port_blocks'));
+    }
+
+    public function testFlexibleGameserverUsesTheSelectedTemplateForInitialInstallation(): void
+    {
+        $agent = $this->createStub(AgentGameServerClientInterface::class);
+        $agent->method('checkFreePortsForNode')->willReturnCallback(static fn (Agent $node, array $checks): array => array_map(static fn (array $check): array => $check + ['free' => true], $checks));
+        self::getContainer()->set(NodePortAvailability::class, new NodePortAvailability($agent));
+
+        $alternative = $this->setFlexibleShopProductPorts(27010);
+        $alternative->setInstallCommand('echo selected-game-install');
+        $alternative->setStartParams('./selected-server');
+        $this->em->flush();
+        $original = $this->product->getGameTemplate();
+        self::assertNotNull($original);
+        $defaultQuote = $this->quotes->build($this->product, [], true);
+        self::assertSame($defaultQuote, $this->quotes->build($this->product, ['game_template_id' => (string) $original->getId()], true));
+
+        $selection = ['game_template_id' => (string) $alternative->getId()];
+        $selectedQuote = $this->quotes->build($this->product, $selection, true);
+        self::assertSame($alternative->getId(), $selectedQuote['template_id']);
+        self::assertSame($defaultQuote['game_template_ids'], $selectedQuote['game_template_ids']);
+        self::assertSame(3, $selectedQuote['port_count']);
+        self::assertNotSame(ContractQuote::digest($defaultQuote), ContractQuote::digest($selectedQuote));
+
+        $contract = $this->order(extra: $selection);
+        self::assertSame($alternative->getId(), $contract->getConfiguration()['template_id']);
+        $instance = $contract->getOrder()->getInstance();
+        self::assertNotNull($instance);
+        self::assertSame($alternative, $instance->getTemplate());
+        self::assertEqualsCanonicalizing([$original->getId(), $alternative->getId()], $instance->getAllowedGameTemplateIds());
+        $block = $this->em->getRepository(PortBlock::class)->findByInstance($instance);
+        self::assertSame([27000, 27001, 27002], $block?->getPorts());
+
+        $this->product->configureKind(ShopProductKind::Gameserver, []);
+        $this->em->flush();
+        $this->service->run(new \DateTimeImmutable(), Request::create('/shop'));
+        $job = $this->em->find(Job::class, $contract->getJobId());
+        self::assertNotNull($job, $contract->getStatus());
+        self::assertSame('echo selected-game-install', $job->getPayload()['install_command']);
+        self::assertSame('./selected-server', $job->getPayload()['start_params']);
+        self::assertSame([27000, 27001, 27002], $job->getPayload()['ports']);
+    }
+
+    public function testFlexibleGameserverRejectsUnlistedAndIncompatibleTemplates(): void
+    {
+        $alternative = $this->setFlexibleShopProductPorts(27010);
+        $unlisted = new Template('not-sold', 'Unlisted', '', null, null, [], './server', [], [], [], [], 'true', 'true', [], [], supportedOs: ['linux']);
+        $windows = new Template('windows-only', 'Windows only', '', null, null, [], './server', [], [], [], [], 'true', 'true', [], [], supportedOs: ['windows']);
+        $this->em->persist($unlisted);
+        $this->em->persist($windows);
+        $this->em->flush();
+        $this->product->configureKind(ShopProductKind::Gameserver, ['game_template_ids' => $alternative->getId().','.$windows->getId()]);
+        self::assertSame([$this->product->getGameTemplate(), $alternative], $this->quotes->gameTemplates($this->product));
+
+        foreach ([(string) $unlisted->getId(), (string) $windows->getId(), $alternative->getId().'forged', '+'.$alternative->getId(), ''] as $candidate) {
+            try {
+                $this->quotes->build($this->product, ['game_template_id' => $candidate], true);
+                self::fail('An unavailable game template was accepted.');
+            } catch (\InvalidArgumentException $exception) {
+                self::assertSame('Dieses Spiel ist für dieses Angebot nicht freigegeben.', $exception->getMessage());
+            }
+        }
+    }
+
+    public function testGameserverBillingPolicyQuotesTheMonthlyInvoiceAndRegularRenewalPrice(): void
+    {
+        self::assertSame(['postpaid', 'wallet'], $this->quotes->billingModes($this->product));
+        $this->product->configureKind(ShopProductKind::Gameserver, ['billing_policy' => 'choice']);
+        self::assertSame(['postpaid', 'wallet', 'monthly_prepaid'], $this->quotes->billingModes($this->product));
+        $this->product->configureKind(ShopProductKind::Gameserver, ['billing_policy' => 'monthly_prepaid']);
+        $this->em->persist(new ShopCoupon($this->product->getSiteId(), 'PREPAY10', 'percent', 10));
+        $this->em->flush();
+
+        self::assertSame(['monthly_prepaid'], $this->quotes->billingModes($this->product));
+        $quote = $this->quotes->build($this->product, ['coupon' => 'PREPAY10'], true);
+        self::assertSame('monthly_prepaid', $quote['billing_mode']);
+        self::assertSame(0, $quote['term_months']);
+        self::assertSame(38880, $quote['period_cents']);
+        self::assertSame(43200, $quote['base_monthly_cents']);
+
+        $this->expectExceptionMessage('Ungültige Zahlungsweise.');
+        $this->quotes->build($this->product, ['billing_mode' => 'postpaid'], true);
+    }
+
+    public function testGameserverMonthlyPrepaidQuoteRequiresAPositiveInvoice(): void
+    {
+        $this->product->configureKind(ShopProductKind::Gameserver, ['billing_policy' => 'choice']);
+        $this->em->persist(new ShopCoupon($this->product->getSiteId(), 'COVERSALL', 'percent', 100));
+        $this->em->flush();
+
+        $this->expectExceptionMessage('Für die monatliche Vorauszahlung muss ein positiver Rechnungsbetrag fällig sein.');
+        $this->quotes->build($this->product, ['billing_mode' => 'monthly_prepaid', 'coupon' => 'COVERSALL'], true);
+    }
+
+    private function setFlexibleShopProductPorts(int $rangeEnd): Template
+    {
+        $defaultPorts = [['name' => 'game', 'protocol' => 'udp']];
+        $this->product->getGameTemplate()->setRequiredPorts($defaultPorts);
+        $alternative = new Template('rental-extra-ports', 'Game with extra ports', '', null, null, [...$defaultPorts, ['name' => 'query', 'protocol' => 'udp'], ['name' => 'rcon', 'protocol' => 'tcp']], './server', [], [], [], [], 'true', 'true', [], [], supportedOs: ['linux']);
+        $this->em->persist($alternative);
+        $this->em->persist(new PortPool($this->product->getNode(), 'Flexible game ports', 'flex', 27000, $rangeEnd));
+        $this->em->flush();
+        $this->product->configureKind(ShopProductKind::Gameserver, ['game_template_ids' => (string) $alternative->getId()]);
+        $this->em->flush();
+
+        return $alternative;
     }
 
     public function testCapacityIsHeldBeforeProvisioningAndReleasedWhenAnUnprovisionedOrderIsCancelled(): void

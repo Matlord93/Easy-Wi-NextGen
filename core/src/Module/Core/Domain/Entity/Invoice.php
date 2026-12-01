@@ -242,6 +242,11 @@ class Invoice
         return $this->status === InvoiceStatus::Cancelled ? 0 : max(0, $this->amountDueCents - $this->getPaidAmountCents());
     }
 
+    public function isPaidInFull(): bool
+    {
+        return $this->status === InvoiceStatus::Paid && $this->getPaidAmountCents() >= max($this->amountTotalCents, $this->amountDueCents);
+    }
+
     public function cancel(string $reason, ?\DateTimeImmutable $now = null): void
     {
         if (trim($reason) === '' || mb_strlen($reason) > 255 || $this->status === InvoiceStatus::Cancelled) {

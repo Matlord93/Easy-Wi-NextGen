@@ -28,11 +28,15 @@
     </div></section>
     <section class="pm-invoice-payment">
     {% if invoice.status in ['open', 'past_due'] and invoice.amount_due > 0 %}
+    {% if payment_deadline_passed %}
+      <p class="ng-alert" role="status">{{ t('contract_prepaid_deadline_passed', page_locale()) }}</p>
+    {% else %}
     <form method="post" action="{{ path('customer_invoice_pay', {id: invoice.id}) }}" style="margin-top:15px;">
       <input type="hidden" name="_token" value="{{ csrf_token('billing') }}">
       {% if payment_methods is defined %}<label>{{ 'workspace_payment_method'|trans({},'panel_modules') }} <select class="form-input" name="provider">{% for method in payment_methods %}<option value="{{ method }}">{{ {card:'Karte (Stripe)',klarna:'Klarna (Stripe)',sepa_debit:'SEPA-Lastschrift (Stripe)',paypal:'PayPal',bank_transfer:'Überweisung'}[method] }}</option>{% endfor %}</select></label>{% endif %}
       <button class="ui-button ui-button--primary">{{ 'billing.pay'|trans({}, 'billing') }}</button>
     </form>
+    {% endif %}
     {% endif %}    </section>
     {% include 'billing/_history.html.twig' %}
 </div>

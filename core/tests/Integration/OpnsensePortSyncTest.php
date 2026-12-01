@@ -320,6 +320,24 @@ final class OpnsensePortSyncTest extends KernelTestCase
         self::assertTrue($sync->run());
         self::assertSame(['search_rule'], $calls);
 
+        if ($useBlock) {
+            $calls = [];
+            $replacement = new Template('control-only', 'Control only', null, null, null, [['name' => 'rcon', 'protocol' => 'tcp']], '', [], [], [], [], '', '', [], []);
+            $em->persist($replacement);
+            $instance->activateGame($replacement, '/srv/test-game');
+            $em->flush();
+            $trigger->synchronizeCommittedChanges();
+            self::assertSame(['search_rule', 'del_rule/'.$gameId, 'apply'], $calls);
+            self::assertSame([], $settings->read('state')['rules']);
+
+            $calls = [];
+            $instance->activateGame($template, '/srv/test-game');
+            $em->flush();
+            $trigger->synchronizeCommittedChanges();
+            self::assertSame(['search_rule', 'add_rule', 'apply'], $calls);
+            self::assertSame(25565, $settings->read('state')['rules'][0]['port']);
+        }
+
         if ($disable) {
             $calls = [];
             $rows[$gameId]['target'] = '192.168.10.21';

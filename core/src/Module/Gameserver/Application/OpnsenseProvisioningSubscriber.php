@@ -66,7 +66,7 @@ final class OpnsenseProvisioningSubscriber implements EventSubscriberInterface, 
             $changes = $work->getEntityChangeSet($entity);
             $status = $changes['status'] ?? null;
             if (($entity instanceof PortBlock && isset($changes['instance'])) || ($entity instanceof Instance && (
-                isset($changes['portBlockId']) || isset($changes['assignedPort']) || isset($changes['setupVars'])
+                isset($changes['portBlockId']) || isset($changes['assignedPort']) || isset($changes['setupVars']) || isset($changes['template'])
                 || (is_array($status) && in_array(InstanceStatus::Suspended, $status, true))
             ))) {
                 $this->pending = $manager;

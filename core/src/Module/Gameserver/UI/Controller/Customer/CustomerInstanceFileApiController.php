@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Module\Gameserver\UI\Controller\Customer;
 
+use App\Module\Gameserver\Application\GameserverGameSwitcher;
 use App\Infrastructure\Doctrine\EntityIdentifier;
 use App\Infrastructure\Config\JsonArray;
 use App\Infrastructure\Config\ScalarValue;
@@ -556,6 +557,10 @@ final class CustomerInstanceFileApiController
         $this->assertDataManagerEnabled($request);
         $customer = $this->requireCustomer($request);
         $instance = $this->findCustomerInstance($request, $customer, $id);
+        if ($blocked = $this->assertMutableFilesActionAllowed($request, $instance)) {
+            return $blocked;
+        }
+
 
         if (!$this->consumeLimiter($this->commandsLimiter, $request, $instance, $customer)) {
             return $this->rateLimitResponse($request);
@@ -756,6 +761,7 @@ final class CustomerInstanceFileApiController
             'instance.start',
             'instance.stop',
             'instance.restart',
+            GameserverGameSwitcher::JOB_TYPE,
             'instance.reinstall',
             'instance.backup.create',
             'instance.backup.restore',

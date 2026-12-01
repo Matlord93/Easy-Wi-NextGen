@@ -23,7 +23,9 @@ use App\Module\Gameserver\Infrastructure\Repository\GameProfileRepository;
 use App\Repository\BackupDefinitionRepository;
 use App\Repository\ConfigSchemaRepository;
 use App\Repository\GameDefinitionRepository;
+use App\Module\Gameserver\Application\GameserverGameSwitcher;
 use App\Repository\InstanceRepositoryInterface;
+use App\Repository\JobRepositoryInterface;
 use App\Repository\InstanceScheduleRepository;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -55,6 +57,7 @@ final class CustomerInstanceSettingsApiController
         private readonly GameProfileRepository $gameProfileRepository,
         private readonly EntityManagerInterface $entityManager,
         private readonly TranslatorInterface $translator,
+        private readonly JobRepositoryInterface $jobs,
         private readonly ?\App\Module\Core\Application\FileServiceClient $fileService = null,
         private readonly ?\App\Module\Gameserver\Application\InstanceJobPayloadBuilder $payloadBuilder = null,
     ) {
@@ -95,6 +98,10 @@ final class CustomerInstanceSettingsApiController
         try {
             $customer = $this->requireCustomer($request);
             $instance = $this->findCustomerInstance($customer, $id);
+            if ($this->jobs->findLatestActiveByTypesAndInstanceId([GameserverGameSwitcher::JOB_TYPE], $id) !== null) {
+                return $this->apiError($request, 'GAME_SWITCH_BUSY', $this->translator->trans('customer_game_switch_busy', [], 'portal'), JsonResponse::HTTP_CONFLICT);
+            }
+
             $payload = $request->toArray();
         } catch (\JsonException) {
             return $this->apiError($request, 'INVALID_INPUT', $this->translator->trans('error_invalid_json'), JsonResponse::HTTP_UNPROCESSABLE_ENTITY);
@@ -449,6 +456,10 @@ final class CustomerInstanceSettingsApiController
         try {
             $customer = $this->requireCustomer($request);
             $instance = $this->findCustomerInstance($customer, $id);
+            if ($this->jobs->findLatestActiveByTypesAndInstanceId([GameserverGameSwitcher::JOB_TYPE], $id) !== null) {
+                return $this->apiError($request, 'GAME_SWITCH_BUSY', $this->translator->trans('customer_game_switch_busy', [], 'portal'), JsonResponse::HTTP_CONFLICT);
+            }
+
             $payload = $request->toArray();
         } catch (\JsonException) {
             return $this->apiError($request, 'INVALID_INPUT', $this->translator->trans('error_invalid_json'), JsonResponse::HTTP_UNPROCESSABLE_ENTITY);
@@ -515,6 +526,10 @@ final class CustomerInstanceSettingsApiController
         try {
             $customer = $this->requireCustomer($request);
             $instance = $this->findCustomerInstance($customer, $id);
+            if ($this->jobs->findLatestActiveByTypesAndInstanceId([GameserverGameSwitcher::JOB_TYPE], $id) !== null) {
+                return $this->apiError($request, 'GAME_SWITCH_BUSY', $this->translator->trans('customer_game_switch_busy', [], 'portal'), JsonResponse::HTTP_CONFLICT);
+            }
+
             $payload = $request->toArray();
         } catch (\JsonException) {
             return $this->apiError($request, 'INVALID_INPUT', $this->translator->trans('error_invalid_json'), JsonResponse::HTTP_UNPROCESSABLE_ENTITY);
@@ -572,6 +587,10 @@ final class CustomerInstanceSettingsApiController
         try {
             $customer = $this->requireCustomer($request);
             $instance = $this->findCustomerInstance($customer, $id);
+            if ($this->jobs->findLatestActiveByTypesAndInstanceId([GameserverGameSwitcher::JOB_TYPE], $id) !== null) {
+                return $this->apiError($request, 'GAME_SWITCH_BUSY', $this->translator->trans('customer_game_switch_busy', [], 'portal'), JsonResponse::HTTP_CONFLICT);
+            }
+
             $config = $this->resolveConfigForInstance($instance, $configId);
         } catch (HttpExceptionInterface $exception) {
             return $this->mapException($request, $exception);

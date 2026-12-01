@@ -162,6 +162,43 @@ workspace_content_blocks: Inhaltsblöcke
 workspace_block_editor: Block anlegen / bearbeiten
 workspace_shop_title: Shop und Mietverträge
 workspace_shop_intro: Produkte auswählen, Verträge verwalten und Bestellungen verfolgen.
+workspace_shop_search: Produkte suchen
+workspace_shop_category: Kategorie
+workspace_shop_all_categories: Alle Kategorien
+workspace_shop_view_product: Details ansehen
+workspace_shop_configure_product: Tarif konfigurieren
+workspace_shop_included_games: Enthaltene Spiele
+workspace_shop_initial_game: Standardinstallation
+workspace_shop_default_game_template: Vorausgewähltes Spiel
+workspace_shop_manage_game_templates: Spielvorlagen verwalten
+workspace_shop_additional_game_templates: Weitere Spiele für Bestellung und Spielwechsel
+workspace_shop_game_template_help: "Wähle weitere Linux-Spielvorlagen. Kunden können das Spiel für die Erstinstallation bei der Bestellung auswählen. Der Portblock richtet sich nach dem größten Bedarf aller freigegebenen Spiele."
+workspace_shop_game_template_incompatible: "„%game%“ ist mit der Startvorlage für den Spielwechsel nicht geeignet. Prüfe die Linux-Unterstützung und die Portdefinitionen der Vorlagen."
+workspace_shop_billing_policy: Abrechnung des Angebots
+workspace_shop_billing_policy_usage: Minutengenau mit Guthaben oder Rechnung nach Nutzung
+workspace_shop_billing_policy_monthly_prepaid: Monatliche Vorkasse per Rechnung
+workspace_shop_billing_policy_choice: Auswahl zwischen minutengenauer Abrechnung und Vorkasse
+workspace_shop_billing_policy_help: "Bei Vorkasse erhält der Kunde bei der Bestellung die Rechnung für 30 Tage. Sobald sie bezahlt ist, beginnt die Bereitstellung."
+workspace_shop_billing_policy_invalid: Die gewählte Abrechnung ist ungültig.
+workspace_shop_no_products: Keine passenden Produkte.
+workspace_shop_previous_products: Vorherige Produkte
+workspace_shop_next_products: Weitere Produkte
+workspace_shop_no_orders: Noch keine Bestellungen.
+workspace_shop_previous_orders: Vorherige Bestellungen
+workspace_shop_next_orders: Weitere Bestellungen
+workspace_shop_no_prepaid_services: Keine vorausbezahlten Systeme.
+workspace_shop_months: Monate
+workspace_shop_extend: Verlängerung bestellen
+workspace_shop_paid_until: 'Bezahlt bis %date%'
+workspace_shop_auto_renew_active: Automatische Verlängerungsrechnung aktiv
+workspace_shop_auto_renew_inactive: Keine automatische Verlängerung
+workspace_shop_stop_auto_renew: Automatische Verlängerungsrechnungen beenden
+workspace_shop_monthly_price: '%price% im Monat inkl. Steuern'
+workspace_shop_server_resources: '%cpu% CPU · %ram% GiB RAM · %disk% GiB Speicher'
+workspace_shop_webspace_resources: '%disk% GiB Webspace · PHP %php%'
+workspace_shop_voice_resources: '%slots% Voice-Slots'
+workspace_shop_domain_term: 'für %months% Monate feste Laufzeit'
+workspace_shop_minute_term: je 30 Tage · minutengenau kündbar
 workspace_my_contracts: Meine Mietverträge
 workspace_wallet: Guthaben und Buchungen
 workspace_catalog: Produktkatalog
@@ -339,3 +376,14 @@ workspace_cms_library_title_long: "Der Titel darf höchstens 180 Zeichen enthalt
 workspace_cms_library_alt_long: "Der Alternativtext darf höchstens 180 Zeichen enthalten."
 workspace_cms_library_file_error: "Bitte eine Datei auswählen beziehungsweise den fehlgeschlagenen Upload wiederholen."
 workspace_cms_library_cancel: "Abbrechen"
+
+allowed_games: "Erlaubte Spiele für den Kunden"
+allowed_games_hint: "Wähle weitere kompatible Spiele, zwischen denen der Kunde wechseln darf. Ohne Auswahl ist der Spielwechsel deaktiviert. Das aktuelle Spiel bleibt ebenfalls erlaubt. Jeder erfolgreiche Wechsel löscht alle bisherigen Spieldaten unwiderruflich und installiert das Zielspiel frisch, auch beim Zurückwechseln. Separat erstellte Backups behalten ihre eigenen Aufbewahrungsregeln."
+allowed_games_port_hint: "Das Panel reserviert beim Speichern den größten Portbedarf der freigegebenen Spiele. Wenn eine Erweiterung nötig ist, müssen die anschließenden Ports frei sein. Der Startport bleibt erhalten."
+allowed_games_current: "Aktuelles Spiel"
+allowed_games_none: "Keine kompatiblen weiteren Spiele verfügbar."
+allowed_games_invalid: "Bitte wähle ausschließlich verfügbare Spiele aus."
+allowed_games_incompatible: "Mindestens eines der ausgewählten Spiele ist mit der aktuellen Vorlage nicht kompatibel."
+allowed_games_linux_only: "Ein Spielwechsel ist nur auf Linux-Agenten verfügbar."
+
+allowed_games_runtime_budget: "Das Spiel benötigt mehr Laufzeit-RAM, als für diesen Mietvertrag reserviert wurde. Erhöhe zuerst die vertraglich reservierte Kapazität oder wähle ein Spiel mit geringerem RAM-Bedarf."

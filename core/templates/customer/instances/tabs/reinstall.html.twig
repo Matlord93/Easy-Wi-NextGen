@@ -65,10 +65,47 @@
     </div>
 </div>
 
+<section id="gameserver-game-switch" class="cust-panel" style="margin-top:1.5rem"
+    data-url-options="{{ path('customer_instance_game_switch_options', {id: instance.id}) }}"
+    data-url-switch="{{ path('customer_instance_game_switch', {id: instance.id}) }}"
+    data-csrf-token="{{ csrf_token('gameserver-game-switch-' ~ instance.id) }}"
+    data-label-loading="{{ t('customer_reinstall_loading_options', locale) }}"
+    data-label-no-options="{{ t('customer_game_switch_no_options', locale) }}"
+    data-label-unavailable="{{ t('customer_game_switch_unavailable', locale) }}"
+    data-label-loading-failed="{{ t('common_loading_failed', locale) }}"
+    data-label-confirm-required="{{ t('customer_game_switch_confirm_required', locale) }}"
+    data-label-start="{{ t('customer_game_switch_start', locale) }}"
+    data-label-starting="{{ t('customer_reinstall_starting', locale) }}"
+    data-label-queued="{{ t('customer_game_switch_queued', locale) }}"
+    data-label-job-queued="{{ t('common_job_queued', locale) }}">
+    <div class="cust-panel__head"><h2 class="cust-panel__title">{{ t('customer_game_switch_title', locale) }}</h2></div>
+    <div class="cust-panel__body" style="display:flex;flex-direction:column;gap:1rem">
+        <p>{{ t('customer_game_switch_description', locale) }}</p>
+        <p class="ng-alert ng-alert--danger" role="note">{{ t('customer_game_switch_quota', locale) }}</p>
+        <p>{{ t('customer_game_switch_network', locale) }}</p>
+        <p>{{ t('customer_game_switch_backups', locale) }}</p>
+        <div class="form-field">
+            <label class="form-label" for="gs-game-switch-option">{{ t('customer_instances_reinstall_game', locale) }}</label>
+            <select id="gs-game-switch-option" class="form-input" disabled><option value="">{{ t('customer_reinstall_loading_options', locale) }}</option></select>
+        </div>
+        <p id="gs-game-switch-status" role="status" aria-live="polite"></p>
+        <label style="display:flex;align-items:center;gap:.625rem">
+            <input type="checkbox" id="gs-game-switch-confirm" disabled>
+            {{ t('customer_game_switch_confirm', locale) }}
+        </label>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:.75rem">
+            <button type="button" id="gs-game-switch-submit" class="ui-button ui-button--primary ui-button--sm" disabled>{{ t('customer_game_switch_start', locale) }}</button>
+            <a class="ui-button ui-button--ghost ui-button--sm" href="{{ path('customer_instance_detail', {id: instance.id, tab: 'tasks'}) }}">{{ t('customer_game_switch_tasks', locale) }}</a>
+        </div>
+        <div id="gs-game-switch-error" class="ng-alert ng-alert--danger" role="alert" style="display:none"></div>
+    </div>
+</section>
+
 <script src="{{ asset('js/gameserver/shared/domMount.js') }}"></script>
 <script src="{{ asset('js/gameserver/shared/errors.js') }}"></script>
 <script src="{{ asset('js/gameserver/shared/apiClient.js') }}"></script>
 <script src="{{ asset('js/gameserver/reinstall-app.js') }}"></script>
+<script src="{{ asset('js/gameserver/game-switch-app.js') }}"></script>
 
 {% if instance.template.install_resolver.type|default('') in ['minecraft_vanilla', 'papermc_paper', 'minecraft_spigot', 'minecraft_bungeecord', 'minecraft_bedrock'] %}
     {% include 'admin/minecraft/_catalog_script.html.twig' %}

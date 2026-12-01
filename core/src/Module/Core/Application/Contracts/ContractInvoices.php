@@ -85,6 +85,33 @@ final readonly class ContractInvoices
         $account->setCarry($mode, $units % MinuteTariff::UNITS_PER_CENT);
     }
 
+    public function issuePrepayment(ShopContract $contract, int $cents, \DateTimeImmutable $now, Request $request, ?\DateTimeImmutable $startsAt = null): Invoice
+    {
+        $settings = $this->settings->get();
+        $name = (string) ($contract->getConfiguration()['name'] ?? $contract->getKind()->label());
+        $period = $startsAt === null
+            ? '30 Tage ab bestätigter Bereitstellung'
+            : 'Verlängerung für 30 Tage nach Zahlungsabgleich';
+        $description = '#'.($contract->getId() ?? 0).' '.$name.' · '.$period;
+        $tax = InvoiceItems::calculate([
+            ['description' => $description, 'quantity' => '1', 'unit_price' => self::decimal($cents), 'tax_rate' => (string) $settings['tax_rate']],
+        ], (string) $settings['tax_mode']);
+        $invoice = new Invoice(
+            $contract->getCustomer(),
+            'RENT-'.$now->format('Ymd').'-'.strtoupper(bin2hex(random_bytes(10))),
+            $cents,
+            $contract->getAccount()->getCurrency(),
+            $startsAt ?? $now->modify('+7 days'),
+        );
+        $this->layouts->snapshot($invoice, $request, $tax, 'Gameserver · Monatsvorkasse');
+        $this->em->persist($invoice);
+        $contract->requestPrepayment($invoice);
+        $this->em->flush();
+        $this->archives->archiveInvoiceContent($invoice, $this->documents->generate($invoice, $request), $invoice->getNumber().'.pdf', 'application/pdf', $invoice->getCustomer());
+
+        return $invoice;
+    }
+
     private static function decimal(int $cents): string
     {
         return intdiv($cents, 100).'.'.str_pad((string) ($cents % 100), 2, '0', STR_PAD_LEFT);

@@ -22,7 +22,7 @@ final readonly class CheckoutSelection
     public function save(Request $request, ShopProduct $product, bool $public, array $input): string
     {
         $key = bin2hex(random_bytes(16));
-        $saved = array_intersect_key($input, array_flip(['variant_id', 'billing_mode', 'hostname', 'ssh_keys', 'coupon', 'domain_action']));
+        $saved = array_intersect_key($input, array_flip(['variant_id', 'billing_mode', 'hostname', 'ssh_keys', 'coupon', 'domain_action', 'game_template_id']));
         if ('' !== ($input['auth_code'] ?? '')) {
             $saved['auth_code_encrypted'] = $this->crypto->encrypt($input['auth_code']);
         }

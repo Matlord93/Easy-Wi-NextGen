@@ -16,6 +16,7 @@ use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Core\Domain\Enum\JobStatus;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Repository\InstanceRepositoryInterface;
+use App\Module\Gameserver\Application\GameserverGameSwitcher;
 use App\Repository\JobRepositoryInterface;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\Request;
@@ -192,6 +193,10 @@ final class CustomerInstanceFileManagerController
         $this->assertDataManagerEnabled();
         $customer = $this->requireCustomer($request);
         $instance = $this->findCustomerInstance($customer, $id);
+        if ($this->jobRepository->findLatestActiveByTypesAndInstanceId([GameserverGameSwitcher::JOB_TYPE], $id) !== null) {
+            return new Response($this->translator->trans('customer_game_switch_busy', [], 'portal'), Response::HTTP_CONFLICT);
+        }
+
         $this->assertInstanceRunning($instance);
         $path = trim((string) $request->request->get('path', ''));
         $name = trim((string) $request->request->get('name', ''));
@@ -222,6 +227,10 @@ final class CustomerInstanceFileManagerController
         $this->assertFilePushEnabled();
         $customer = $this->requireCustomer($request);
         $instance = $this->findCustomerInstance($customer, $id);
+        if ($this->jobRepository->findLatestActiveByTypesAndInstanceId([GameserverGameSwitcher::JOB_TYPE], $id) !== null) {
+            return new Response($this->translator->trans('customer_game_switch_busy', [], 'portal'), Response::HTTP_CONFLICT);
+        }
+
         $this->assertInstanceRunning($instance);
         $path = trim((string) $request->request->get('path', ''));
         $upload = $request->files->get('upload');
@@ -255,6 +264,10 @@ final class CustomerInstanceFileManagerController
         $this->assertDataManagerEnabled();
         $customer = $this->requireCustomer($request);
         $instance = $this->findCustomerInstance($customer, $id);
+        if ($this->jobRepository->findLatestActiveByTypesAndInstanceId([GameserverGameSwitcher::JOB_TYPE], $id) !== null) {
+            return new Response($this->translator->trans('customer_game_switch_busy', [], 'portal'), Response::HTTP_CONFLICT);
+        }
+
         $path = trim((string) $request->request->get('path', ''));
         $name = trim((string) $request->request->get('name', ''));
         if ($name === '') {
@@ -281,6 +294,10 @@ final class CustomerInstanceFileManagerController
         $this->assertDataManagerEnabled();
         $customer = $this->requireCustomer($request);
         $instance = $this->findCustomerInstance($customer, $id);
+        if ($this->jobRepository->findLatestActiveByTypesAndInstanceId([GameserverGameSwitcher::JOB_TYPE], $id) !== null) {
+            return new Response($this->translator->trans('customer_game_switch_busy', [], 'portal'), Response::HTTP_CONFLICT);
+        }
+
         $path = trim((string) $request->request->get('path', ''));
         $name = trim((string) $request->request->get('name', ''));
         if ($name === '') {

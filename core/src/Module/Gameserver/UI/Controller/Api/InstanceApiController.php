@@ -31,6 +31,8 @@ use App\Module\Ports\Infrastructure\Repository\PortPoolRepositoryInterface;
 use App\Repository\AgentRepositoryInterface;
 use App\Repository\InstanceRepositoryInterface;
 use App\Repository\InstanceScheduleRepository;
+use App\Repository\JobRepositoryInterface;
+use App\Module\Gameserver\Application\GameserverGameSwitcher;
 use App\Repository\TemplateRepository;
 use App\Repository\UserRepositoryInterface;
 use Cron\CronExpression;
@@ -58,6 +60,7 @@ final class InstanceApiController
         private readonly GameServerInstallPathManager $installPathManager,
         private readonly TranslatorInterface $translator,
         private readonly OpnsenseEndpoints $opnsenseEndpoints,
+        private readonly JobRepositoryInterface $jobs,
         private readonly ?\App\Module\Gameserver\Application\MinecraftCatalogService $minecraftCatalog = null,
         private readonly ?\App\Module\Gameserver\Application\MinecraftPortReservations $minecraftReservations = null,
     ) {
@@ -393,6 +396,9 @@ final class InstanceApiController
         if ($instance === null) {
             return new JsonResponse(['error' => $this->translator->trans('gs_api_instance_not_found')], JsonResponse::HTTP_NOT_FOUND);
         }
+        if ($this->jobs->findLatestActiveByTypesAndInstanceId([GameserverGameSwitcher::JOB_TYPE], $id) !== null) {
+            return new JsonResponse(['error' => $this->translator->trans('customer_game_switch_busy', [], 'portal')], JsonResponse::HTTP_CONFLICT);
+        }
 
         $portBlock = null;
         if ($instance->getPortBlockId() !== null) {
@@ -412,7 +418,7 @@ final class InstanceApiController
             'agent_id' => $instance->getNode()->getId(),
             'instance_id' => (string) $instance->getId(),
             'customer_id' => (string) $instance->getCustomer()->getId(),
-            'install_path' => $instance->getInstallPath(),
+            'install_path' => $instance->getGameSwitchRoot() ?? $instance->getInstallPath(),
             'base_dir' => $instance->getInstanceBaseDir(),
         ]);
         $this->entityManager->persist($deleteJob);

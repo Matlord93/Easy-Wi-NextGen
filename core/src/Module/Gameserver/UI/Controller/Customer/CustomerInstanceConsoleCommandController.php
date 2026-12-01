@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Module\Gameserver\UI\Controller\Customer;
 
+use App\Module\Gameserver\Application\GameserverGameSwitcher;
 use App\Infrastructure\Config\JsonMap;
 
 use App\Infrastructure\Http\RequestActor;
@@ -218,6 +219,7 @@ final class CustomerInstanceConsoleCommandController
             'instance.start',
             'instance.stop',
             'instance.restart',
+            GameserverGameSwitcher::JOB_TYPE,
             'instance.reinstall',
             'instance.backup.create',
             'instance.backup.restore',

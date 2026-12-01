@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Module\Gameserver\UI\Controller\Customer;
 
+use App\Module\Gameserver\Application\GameserverGameSwitcher;
 use App\Infrastructure\Config\JsonMap;
 
 use App\Infrastructure\Doctrine\EntityIdentifier;
@@ -207,6 +208,7 @@ final class CustomerInstanceAddonsApiController
         $lifecycleJob = $this->jobRepository->findLatestActiveByTypesAndInstanceId([
             'instance.backup.create',
             'instance.backup.restore',
+            GameserverGameSwitcher::JOB_TYPE,
             'instance.reinstall',
             'instance.start',
             'instance.stop',

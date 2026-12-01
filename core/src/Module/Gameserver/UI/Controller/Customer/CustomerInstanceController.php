@@ -51,6 +51,7 @@ use App\Repository\InstanceMetricSampleRepository;
 use App\Repository\InstanceRepositoryInterface;
 use App\Repository\InstanceScheduleRepository;
 use App\Repository\JobRepositoryInterface;
+use App\Module\Gameserver\Application\GameserverGameSwitcher;
 use App\Repository\TemplateRepository;
 use Cron\CronExpression;
 use Doctrine\ORM\EntityManagerInterface;
@@ -63,6 +64,7 @@ use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
+use Symfony\Contracts\Translation\TranslatorInterface;
 use Twig\Environment;
 use App\Module\Core\Attribute\RequiresModule;
 
@@ -105,6 +107,7 @@ final class CustomerInstanceController
         private readonly OpnsenseEndpoints $opnsenseEndpoints,
         private readonly UrlGeneratorInterface $urlGenerator,
         private readonly \Symfony\Component\Security\Csrf\CsrfTokenManagerInterface $csrf,
+        private readonly TranslatorInterface $translator,
     ) {
     }
 
@@ -205,6 +208,10 @@ final class CustomerInstanceController
     {
         $customer = $this->requireCustomer($request);
         $instance = $this->findCustomerInstance($customer, $id);
+        if ($this->gameSwitchInProgress($id)) {
+            return $this->redirectToTab($id, 'setup', null, 'customer_game_switch_busy');
+        }
+
         if (\App\Module\Gameserver\Application\Configuration\GameSetupProfiles::hasNativeStartup($instance->getTemplate()) && !$this->csrf->isTokenValid(new \Symfony\Component\Security\Csrf\CsrfToken('source-setup-'.$id, $request->request->getString('_token')))) {
             throw new AccessDeniedHttpException('Ungültiger Formular-Token. Bitte die Seite neu laden.');
         }
@@ -325,6 +332,10 @@ final class CustomerInstanceController
     {
         $customer = $this->requireCustomer($request);
         $instance = $this->findCustomerInstance($customer, $id);
+        if ($this->gameSwitchInProgress($id)) {
+            return $this->redirectToTab($id, 'setup', null, 'customer_game_switch_busy');
+        }
+
         if (\App\Module\Gameserver\Application\Configuration\GameSetupProfiles::hasNativeStartup($instance->getTemplate()) && !$this->csrf->isTokenValid(new \Symfony\Component\Security\Csrf\CsrfToken('source-setup-'.$id, $request->request->getString('_token')))) {
             throw new AccessDeniedHttpException('Ungültiger Formular-Token. Bitte die Seite neu laden.');
         }
@@ -445,6 +456,10 @@ final class CustomerInstanceController
     {
         $customer = $this->requireCustomer($request);
         $instance = $this->findCustomerInstance($customer, $id);
+        if ($this->gameSwitchInProgress($id)) {
+            return $this->redirectToTab($id, 'setup', null, 'customer_game_switch_busy');
+        }
+
 
         $blocked = $this->guardSetupRequirements($instance, SetupChecker::ACTION_INSTALL);
         if ($blocked !== null) {
@@ -521,8 +536,16 @@ final class CustomerInstanceController
         $customer = $this->requireCustomer($request);
         $instance = $this->findCustomerInstance($customer, $id);
 
+        if ($instance->getStatus() === InstanceStatus::Suspended) {
+            return $this->redirectToTab($id, 'reinstall', null, 'customer_instance_suspended');
+        }
+
         if (!$request->request->getBoolean('confirm')) {
             return $this->redirectToTab(EntityIdentifier::require($instance->getId()), 'reinstall', null, 'customer_instance_reinstall_error_confirm');
+        }
+
+        if ($this->gameSwitchInProgress($id)) {
+            return $this->redirectToTab($id, 'reinstall', null, 'customer_game_switch_busy');
         }
 
         $blocked = $this->guardSetupRequirements($instance, SetupChecker::ACTION_INSTALL);
@@ -567,6 +590,14 @@ final class CustomerInstanceController
     {
         $customer = $this->requireCustomer($request);
         $instance = $this->findCustomerInstance($customer, $id);
+        if ($instance->getStatus() === InstanceStatus::Suspended) {
+            return $this->renderInstanceCard($instance, null, $this->translator->trans('customer_instance_suspended', [], 'portal'));
+        }
+
+        if ($this->gameSwitchInProgress($id)) {
+            return $this->redirectToTab($id, 'overview', null, 'customer_game_switch_busy');
+        }
+
         $template = $instance->getTemplate();
 
         $blocked = $this->guardSetupRequirements($instance, SetupChecker::ACTION_UPDATE);
@@ -628,6 +659,10 @@ final class CustomerInstanceController
     {
         $customer = $this->requireCustomer($request);
         $instance = $this->findCustomerInstance($customer, $id);
+        if ($this->gameSwitchInProgress($id)) {
+            return $this->redirectToTab($id, 'settings', null, 'customer_game_switch_busy');
+        }
+
         $detailMode = $request->query->getBoolean('detail');
 
         $policyRaw = (string) $request->request->get('update_policy', InstanceUpdatePolicy::Manual->value);
@@ -738,6 +773,10 @@ final class CustomerInstanceController
         $customer = $this->requireCustomer($request);
         $instance = $this->findCustomerInstance($customer, $id);
 
+        if ($instance->getStatus() === InstanceStatus::Suspended) {
+            return $this->renderInstanceCard($instance, null, $this->translator->trans('customer_instance_suspended', [], 'portal'));
+        }
+
         if ($instance->getPreviousBuildId() === null && $instance->getPreviousVersion() === null) {
             return $this->renderInstanceCard($instance, null, 'No previous build available for rollback.');
         }
@@ -784,10 +823,11 @@ final class CustomerInstanceController
         }
 
         if ($instance->getStatus() === InstanceStatus::Suspended) {
+            $message = $this->translator->trans('customer_instance_suspended', [], 'portal');
             if ($this->prefersJsonResponse($request)) {
-                return new JsonResponse(['error' => 'This instance is suspended.'], JsonResponse::HTTP_CONFLICT);
+                return new JsonResponse(['error' => $message, 'error_code' => 'INSTANCE_SUSPENDED'], JsonResponse::HTTP_CONFLICT);
             }
-            return $this->renderPowerHtmlResponse($request, $instance, null, 'This instance is suspended.');
+            return $this->renderPowerHtmlResponse($request, $instance, null, $message);
         }
 
         if ($action === 'start') {
@@ -1387,6 +1427,11 @@ final class CustomerInstanceController
         return $reason;
     }
 
+    private function gameSwitchInProgress(int $instanceId): bool
+    {
+        return $this->jobRepository->findLatestActiveByTypesAndInstanceId([GameserverGameSwitcher::JOB_TYPE], $instanceId) !== null;
+    }
+
     private function findActivePowerJob(Instance $instance): ?Job
     {
         $instanceId = $instance->getId();
@@ -1395,6 +1440,7 @@ final class CustomerInstanceController
         }
 
         return $this->jobRepository->findLatestActiveByTypesAndInstanceId([
+            GameserverGameSwitcher::JOB_TYPE,
             'instance.start',
             'instance.stop',
             'instance.restart',
@@ -2045,6 +2091,8 @@ final class CustomerInstanceController
             'customer_instance_restart_planner_error_timezone',
             'customer_instance_reinstall_error_confirm',
             'customer_instance_reinstall_error_blocked',
+            'customer_instance_suspended',
+            'customer_game_switch_busy',
             'customer_instance_settings_error',
             'customer_instances_shared_storage_not_supported' => $error,
             default => null,
@@ -2291,6 +2339,7 @@ final class CustomerInstanceController
     private function resolveInstallErrorMessage(?string $errorCode): string
     {
         return match ($errorCode) {
+            'INSTANCE_SUSPENDED' => $this->translator->trans('customer_instance_suspended', [], 'portal'),
             'NO_PORTS_AVAILABLE' => 'No ports available for this instance.',
             'INSTALL_COMMAND_RESOLUTION_FAILED' => 'Install command could not be resolved for this template.',
             'INSTALL_COMMAND_MISSING' => 'No install command configured for this template.',

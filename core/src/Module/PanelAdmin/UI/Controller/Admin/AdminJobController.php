@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Module\PanelAdmin\UI\Controller\Admin;
 
+use App\Module\Gameserver\Application\GameserverGameSwitcher;
+
 use App\Infrastructure\Config\JsonArray;
 use App\Infrastructure\Config\ScalarValue;
 
@@ -139,7 +141,7 @@ final class AdminJobController
             'job' => $this->normalizeJob($job),
             'result' => $result ? $this->normalizeResult($result) : null,
             'logLines' => $this->extractLogLines($job),
-            'canRetry' => $this->canRetry($job->getStatus()),
+            'canRetry' => $this->canRetry($job),
         ]));
     }
 
@@ -173,7 +175,7 @@ final class AdminJobController
             return new Response('Job not found.', Response::HTTP_NOT_FOUND);
         }
 
-        if (!$this->canRetry($job->getStatus())) {
+        if (!$this->canRetry($job)) {
             return new Response('Job cannot be retried.', Response::HTTP_CONFLICT);
         }
 
@@ -341,6 +343,8 @@ final class AdminJobController
 
         if ($type === '') {
             $errors[] = 'Job type is required.';
+        } elseif ($type === GameserverGameSwitcher::JOB_TYPE) {
+            $errors[] = $this->translator->trans('customer_game_switch_dedicated_workflow', [], 'portal');
         }
 
         $payload = [];
@@ -360,8 +364,9 @@ final class AdminJobController
         ];
     }
 
-    private function canRetry(JobStatus $status): bool
+    private function canRetry(Job $job): bool
     {
-        return in_array($status, [JobStatus::Failed, JobStatus::Cancelled, JobStatus::Succeeded], true);
+        return $job->getType() !== GameserverGameSwitcher::JOB_TYPE
+            && in_array($job->getStatus(), [JobStatus::Failed, JobStatus::Cancelled, JobStatus::Succeeded], true);
     }
 }

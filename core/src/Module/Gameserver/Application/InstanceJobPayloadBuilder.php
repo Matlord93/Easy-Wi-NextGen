@@ -323,9 +323,10 @@ final class InstanceJobPayloadBuilder
             ];
         }
 
-        $ports = $portBlock->getPorts();
-        $reservations = [];
         $requiredPorts = MinecraftPortPlan::forInstance($instance);
+        // The block can reserve additional ports for other games on this server.
+        $ports = array_slice($portBlock->getPorts(), 0, count($requiredPorts));
+        $reservations = [];
         foreach ($requiredPorts as $index => $definition) {
             if (!isset($ports[$index])) {
                 continue;

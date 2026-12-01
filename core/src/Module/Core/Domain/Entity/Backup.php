@@ -63,6 +63,25 @@ class Backup implements ResourceEventSource
     #[ORM\Column(type: 'text', nullable: true)]
     private ?string $errorMessage = null;
 
+    #[ORM\Column(nullable: true)]
+    private ?int $gameTemplateId = null;
+
+    public function getGameTemplateId(): ?int
+    {
+        return $this->gameTemplateId;
+    }
+
+    public function setGameTemplateId(?int $templateId): void
+    {
+        $this->gameTemplateId = $templateId;
+    }
+
+    public function matchesGameTemplate(Instance $instance): bool
+    {
+        // Untagged backups predate switching and belong to the original game.
+        return ($this->gameTemplateId ?? $instance->getOriginalGameTemplateId()) === $instance->getTemplate()->getId();
+    }
+
     public function __construct(BackupDefinition $definition, BackupStatus $status)
     {
         $this->definition = $definition;

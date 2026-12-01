@@ -24,19 +24,29 @@ use App\Module\Gameserver\Application\Configuration\VRisingGameConfiguration;
 use App\Module\Gameserver\Application\Configuration\VRisingHostConfiguration;
 use App\Module\Gameserver\Application\Configuration\VRisingProgressionConfiguration;
 use App\Module\Gameserver\Application\MinecraftConfigurationPolicy;
+use App\Module\Gameserver\Application\GameserverGameSwitcher;
 use App\Repository\InstanceRepositoryInterface;
+use App\Repository\JobRepositoryInterface;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Security\Csrf\CsrfToken;
 use Symfony\Component\Security\Csrf\CsrfTokenManagerInterface;
+use Symfony\Contracts\Translation\TranslatorInterface;
 
 #[RequiresModule('game')]
 final readonly class CustomerGameConfigurationController
 {
-    public function __construct(private InstanceRepositoryInterface $instances, private StructuredGameConfiguration $configuration, private FileServiceClient $files, private CsrfTokenManagerInterface $csrf, private EntityManagerInterface $em)
-    {
+    public function __construct(
+        private InstanceRepositoryInterface $instances,
+        private StructuredGameConfiguration $configuration,
+        private FileServiceClient $files,
+        private CsrfTokenManagerInterface $csrf,
+        private EntityManagerInterface $em,
+        private JobRepositoryInterface $jobs,
+        private TranslatorInterface $translator,
+    ) {
     }
 
     #[Route('/api/v1/customer/instances/{id<\d+>}/configuration', name: 'customer_game_configuration', methods: ['GET', 'PUT', 'POST'])]
@@ -52,6 +62,9 @@ final readonly class CustomerGameConfigurationController
         }
         if (!$request->isMethod('GET') && !$this->csrf->isTokenValid(new CsrfToken('game-config-'.$id, $request->headers->get('X-CSRF-TOKEN', '')))) {
             return new JsonResponse(['message' => 'Ungültiger Formular-Token. Bitte die Seite neu laden.'], 403);
+        }
+        if (!$request->isMethod('GET') && $this->jobs->findLatestActiveByTypesAndInstanceId([GameserverGameSwitcher::JOB_TYPE], $id) !== null) {
+            return new JsonResponse(['message' => $this->translator->trans('customer_game_switch_busy', [], 'portal')], JsonResponse::HTTP_CONFLICT);
         }
         $path = '';
         $definitions = [];

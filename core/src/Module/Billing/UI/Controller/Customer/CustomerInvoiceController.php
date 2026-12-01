@@ -41,17 +41,22 @@ final readonly class CustomerInvoiceController
     #[Route('/invoices/{id<\d+>}', name: 'customer_billing_invoice', methods: ['GET'])]
     public function show(Request $request, int $id): Response
     {
+        $payment = $this->invoices->findForPayment($id);
+        $invoice = $this->ownedInvoice($request, $payment['invoice'] ?? null);
+        $paymentDeadlinePassed = ($payment['rental_prepayment'] ?? false) && $invoice->getDueDate() <= new \DateTimeImmutable();
+
         return new Response($this->twig->render('customer/billing/invoice.html.twig', [
-            'activeNav' => 'billing', 'invoice' => $this->presenter->present($this->invoice($request, $id)),
+            'activeNav' => 'billing', 'invoice' => $this->presenter->present($invoice),
             'payment_methods' => $this->payments->methods(),
-            'manual_payment' => 'manual' === $request->query->get('payment'),
+            'manual_payment' => !$paymentDeadlinePassed && 'manual' === $request->query->get('payment'),
+            'payment_deadline_passed' => $paymentDeadlinePassed,
         ]));
     }
 
     #[Route('/invoices/{id<\d+>}/pdf', name: 'customer_billing_invoice_pdf', methods: ['GET'])]
     public function pdf(Request $request, int $id): Response
     {
-        return $this->documents->download($this->invoice($request, $id), $request);
+        return $this->documents->download($this->ownedInvoice($request, $this->invoices->find($id)), $request);
     }
 
     private function customer(Request $request): User
@@ -64,10 +69,9 @@ final readonly class CustomerInvoiceController
         return $user;
     }
 
-    private function invoice(Request $request, int $id): Invoice
+    private function ownedInvoice(Request $request, ?Invoice $invoice): Invoice
     {
         $customer = $this->customer($request);
-        $invoice = $this->invoices->find($id);
         if (!$invoice instanceof Invoice || $invoice->getCustomer()->getId() !== $customer->getId()) {
             throw new NotFoundHttpException();
         }

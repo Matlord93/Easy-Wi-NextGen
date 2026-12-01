@@ -614,9 +614,13 @@ func resolveJobScheduling(job jobs.Job) (instanceLock string, lockMode jobLockMo
 	if jobType == "agent.update" || jobType == "agent.self_update" {
 		return "agent:self-update", jobLockWrite, false
 	}
+	switch jobType {
+	case "sniper.install", "sniper.update", "sniper.rollback":
+		return instanceLock, jobLockWrite, false
+	}
 	if strings.HasPrefix(jobType, "instance.") {
 		switch jobType {
-		case "instance.start", "instance.stop", "instance.restart", "instance.create", "instance.delete", "instance.config.apply", "instance.reinstall", "instance.backup.restore", "instance.backup.delete", "instance.files.write", "instance.files.delete", "instance.files.mkdir":
+		case "instance.start", "instance.stop", "instance.restart", "instance.create", "instance.delete", "instance.config.apply", "instance.reinstall", gameSwitchJobType, "instance.backup.restore", "instance.backup.delete", "instance.files.write", "instance.files.delete", "instance.files.mkdir":
 			return instanceLock, jobLockWrite, false
 		case "instance.logs.tail":
 			return instanceLock, jobLockRead, true
@@ -834,6 +838,8 @@ func handleJob(job jobs.Job, logSender JobLogSender) (jobs.Result, func() error)
 		return handleInstanceConsoleCommand(job, logSender)
 	case "instance.reinstall":
 		return handleInstanceReinstall(job, logSender)
+	case gameSwitchJobType:
+		return handleInstanceGameSwitch(job, logSender)
 	case "instance.backup.create":
 		return handleInstanceBackupCreate(job)
 	case "instance.backup.delete":

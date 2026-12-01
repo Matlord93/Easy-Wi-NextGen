@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Module\Core\Command;
 
+use App\Module\Gameserver\Application\GameserverGameSwitcher;
 use App\Module\Core\Application\AppSettingsService;
 use App\Module\Core\Application\AppSettingsServiceInterface;
 use App\Module\Core\Application\AuditLoggerInterface;
@@ -380,6 +381,7 @@ final class RunSchedulesCommand extends Command implements SignalableCommandInte
             if ($this->jobRepository->findLatestActiveByTypesAndInstanceId([
                 'instance.backup.create',
                 'instance.backup.restore',
+                GameserverGameSwitcher::JOB_TYPE,
                 'instance.reinstall',
                 'instance.start',
                 'instance.stop',
@@ -417,6 +419,7 @@ final class RunSchedulesCommand extends Command implements SignalableCommandInte
             }
 
             $backup = new Backup($definition, BackupStatus::Queued);
+            $backup->setGameTemplateId($instance->getTemplate()->getId());
             $this->entityManager->persist($backup);
             $this->entityManager->flush();
 
@@ -424,6 +427,7 @@ final class RunSchedulesCommand extends Command implements SignalableCommandInte
             $job = $this->queueInstanceJob('instance.backup.create', $instance, [
                 'definition_id' => $definition->getId(),
                 'backup_id' => $backup->getId(),
+                'template_id' => $instance->getTemplate()->getId(),
                 'retention_days' => (string) $schedule->getRetentionDays(),
                 'retention_count' => (string) $schedule->getRetentionCount(),
                 'compression' => $schedule->getCompression(),
@@ -575,6 +579,7 @@ final class RunSchedulesCommand extends Command implements SignalableCommandInte
         }
 
         $conflictTypes = [
+            GameserverGameSwitcher::JOB_TYPE,
             'instance.reinstall',
             'instance.backup.create',
             'instance.backup.restore',

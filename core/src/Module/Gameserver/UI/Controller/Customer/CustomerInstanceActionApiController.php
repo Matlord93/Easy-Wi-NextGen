@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Module\Gameserver\UI\Controller\Customer;
 
+use App\Module\Gameserver\Application\GameserverGameSwitcher;
 use App\Infrastructure\Doctrine\EntityIdentifier;
 use App\Infrastructure\Config\JsonArray;
 use App\Infrastructure\Config\JsonMap;
@@ -153,7 +154,7 @@ final class CustomerInstanceActionApiController
         }
 
         if ($instance->getStatus() === InstanceStatus::Suspended) {
-            return $this->apiError($request, 'INSTANCE_SUSPENDED', 'This instance is suspended.', JsonResponse::HTTP_CONFLICT);
+            return $this->apiError($request, 'INSTANCE_SUSPENDED', $this->translator->trans('customer_instance_suspended', [], 'portal'), JsonResponse::HTTP_CONFLICT);
         }
 
         if (in_array($action, ['start', 'restart'], true)) {
@@ -193,6 +194,7 @@ final class CustomerInstanceActionApiController
 
         $blockingLifecycleJob = $this->jobRepository->findLatestActiveByTypesAndInstanceId([
             'instance.create',
+            GameserverGameSwitcher::JOB_TYPE,
             'instance.reinstall',
             'instance.backup.create',
             'instance.backup.restore',
@@ -296,6 +298,7 @@ final class CustomerInstanceActionApiController
             'instance.start',
             'instance.stop',
             'instance.restart',
+            GameserverGameSwitcher::JOB_TYPE,
             'instance.reinstall',
         ], $instance->getId() ?? 0);
         if ($activePowerJob instanceof Job) {
@@ -461,6 +464,7 @@ final class CustomerInstanceActionApiController
         $activeJob = $this->jobRepository->findLatestActiveByTypesAndInstanceId([
             'instance.backup.create',
             'instance.backup.restore',
+            GameserverGameSwitcher::JOB_TYPE,
             'instance.reinstall',
             'instance.start',
             'instance.stop',
@@ -549,10 +553,15 @@ final class CustomerInstanceActionApiController
         if ($backup === null || $backup->getDefinition()->getTargetType() !== BackupTargetType::Game || $backup->getDefinition()->getTargetId() !== (string) $instance->getId()) {
             return $this->apiError($request, 'NOT_FOUND', 'Backup not found.', JsonResponse::HTTP_NOT_FOUND);
         }
+        if (!$backup->matchesGameTemplate($instance)) {
+            return $this->apiError($request, 'BACKUP_GAME_TEMPLATE_MISMATCH', $this->translator->trans('backup_game_template_mismatch'), JsonResponse::HTTP_CONFLICT);
+        }
+
 
         $activeJob = $this->jobRepository->findLatestActiveByTypesAndInstanceId([
             'instance.backup.create',
             'instance.backup.restore',
+            GameserverGameSwitcher::JOB_TYPE,
             'instance.reinstall',
             'instance.start',
             'instance.stop',
@@ -824,6 +833,7 @@ final class CustomerInstanceActionApiController
                 'type' => $job->getType(),
                 'status' => $job->getStatus()->value,
                 'created_at' => $job->getCreatedAt()->format(DATE_ATOM),
+                'can_cancel' => $job->getType() !== GameserverGameSwitcher::JOB_TYPE && !$job->getStatus()->isTerminal(),
             ];
         }
 
@@ -858,6 +868,9 @@ final class CustomerInstanceActionApiController
 
         if ($job->getStatus()->isTerminal()) {
             return $this->apiError($request, 'INVALID_INPUT', 'Task already finished.', JsonResponse::HTTP_CONFLICT);
+        }
+        if ($job->getType() === GameserverGameSwitcher::JOB_TYPE) {
+            return $this->apiError($request, 'GAME_SWITCH_CANNOT_CANCEL', $this->translator->trans('customer_game_switch_cannot_cancel', [], 'portal'), JsonResponse::HTTP_CONFLICT);
         }
 
         $job->transitionTo(\App\Module\Core\Domain\Enum\JobStatus::Cancelled);
@@ -1418,6 +1431,10 @@ final class CustomerInstanceActionApiController
     {
         $customer = $this->requireCustomer($request);
         $instance = $this->findCustomerInstance($customer, $id);
+        if ($this->jobRepository->findLatestActiveByTypesAndInstanceId([GameserverGameSwitcher::JOB_TYPE], $id) !== null) {
+            return $this->apiError($request, 'GAME_SWITCH_BUSY', $this->translator->trans('customer_game_switch_busy', [], 'portal'), JsonResponse::HTTP_CONFLICT);
+        }
+
         $payload = $this->parsePayload($request);
 
         $policyRaw = (string) ($payload['update_policy'] ?? InstanceUpdatePolicy::Manual->value);
@@ -1471,6 +1488,11 @@ final class CustomerInstanceActionApiController
     {
         $customer = $this->requireCustomer($request);
         $instance = $this->findCustomerInstance($customer, $id);
+
+        if ($instance->getStatus() === InstanceStatus::Suspended) {
+            return $this->apiError($request, 'INSTANCE_SUSPENDED', $this->translator->trans('customer_instance_suspended', [], 'portal'), JsonResponse::HTTP_CONFLICT);
+        }
+
         $payload = $this->parsePayload($request);
 
         if (!(bool) ($payload['confirm'] ?? false)) {
@@ -1485,6 +1507,7 @@ final class CustomerInstanceActionApiController
         }
 
         $activeJob = $this->jobRepository->findLatestActiveByTypesAndInstanceId([
+            GameserverGameSwitcher::JOB_TYPE,
             'instance.reinstall',
             'instance.backup.create',
             'instance.backup.restore',
@@ -1660,6 +1683,10 @@ final class CustomerInstanceActionApiController
 
         $activeAddonJob = $this->findActiveAddonJob($instance);
         if ($activeAddonJob !== null) {
+            if ($activeAddonJob->getType() === GameserverGameSwitcher::JOB_TYPE) {
+                return $this->apiError($request, 'GAME_SWITCH_BUSY', $this->translator->trans('customer_game_switch_busy', [], 'portal'), JsonResponse::HTTP_CONFLICT);
+            }
+
             $activePayload = $activeAddonJob->getPayload();
             $activePluginId = (int) ($activePayload['plugin_id'] ?? 0);
             $activeAction = $this->addonActionFromJobType($activeAddonJob->getType());
@@ -1791,6 +1818,7 @@ final class CustomerInstanceActionApiController
     private function findActiveAddonJob(Instance $instance): ?Job
     {
         $activeJob = $this->jobRepository->findLatestActiveByTypesAndInstanceId([
+            GameserverGameSwitcher::JOB_TYPE,
             'instance.addon.install',
             'instance.addon.update',
             'instance.addon.remove',

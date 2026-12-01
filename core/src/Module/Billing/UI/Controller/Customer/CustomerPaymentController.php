@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Module\Billing\UI\Controller\Customer;
 
 use App\Infrastructure\Http\RequestActor;
+use App\Module\Core\Application\Billing\PaymentInstruction;
 use App\Module\Core\Application\Billing\PaymentProviderRegistry;
 use App\Module\Core\Application\Billing\PaymentSettings;
 use App\Module\Core\Application\Billing\StripePaymentProvider;
@@ -15,6 +16,8 @@ use App\Module\Core\Domain\Enum\InvoiceStatus;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Repository\InvoicePreferencesRepository;
 use App\Repository\InvoiceRepository;
+use Doctrine\DBAL\LockMode;
+use Doctrine\ORM\EntityManagerInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -35,6 +38,7 @@ final class CustomerPaymentController
         private readonly LoggerInterface $logger,
         private readonly TranslatorInterface $translator,
         private readonly CsrfTokenManagerInterface $csrf,
+        private readonly EntityManagerInterface $em,
         private readonly ?PaymentSettings $paymentSettings = null,
     ) {
     }
@@ -56,12 +60,13 @@ final class CustomerPaymentController
             return new Response('Invalid CSRF token.', Response::HTTP_FORBIDDEN);
         }
 
-        $invoice = $this->invoiceRepository->find($id);
-        if (!$invoice instanceof Invoice || $invoice->getCustomer()->getId() !== $customer->getId()) {
+        $payment = $this->invoiceRepository->findForPayment($id);
+        if (null === $payment || $payment['invoice']->getCustomer()->getId() !== $customer->getId()) {
             return new Response('Invoice not found.', Response::HTTP_NOT_FOUND);
         }
+        $invoice = $payment['invoice'];
 
-        if (InvoiceStatus::Open !== $invoice->getStatus() && InvoiceStatus::PastDue !== $invoice->getStatus()) {
+        if (!self::isPayable($invoice)) {
             return new RedirectResponse('/customer/billing');
         }
 
@@ -81,9 +86,17 @@ final class CustomerPaymentController
         }
 
         try {
-            $instruction = $provider instanceof StripePaymentProvider
+            $create = static fn (): PaymentInstruction => $provider instanceof StripePaymentProvider
                 ? $provider->createPaymentIntent($invoice, $invoice->getOutstandingCents(), in_array($providerName, $provider->supportedMethods(), true) ? $providerName : null)
                 : $provider->createPaymentIntent($invoice, $invoice->getOutstandingCents());
+            $instruction = $payment['rental_prepayment']
+                ? $this->em->wrapInTransaction(function () use ($invoice, $create): ?PaymentInstruction {
+                    // Keep the invoice payable until the provider checkout is persisted or creation fails.
+                    $this->em->refresh($invoice, LockMode::PESSIMISTIC_WRITE);
+
+                    return self::isPayable($invoice) && $invoice->getDueDate() > new \DateTimeImmutable() ? $create() : null;
+                })
+                : $create();
         } catch (\Throwable $e) {
             $this->logger->error('customer.payment.intent_failed', [
                 'invoice_id' => $invoice->getId(),
@@ -93,6 +106,9 @@ final class CustomerPaymentController
             ]);
 
             return new RedirectResponse('/customer/billing');
+        }
+        if (null === $instruction) {
+            return new RedirectResponse('/customer/billing/invoices/'.$id, Response::HTTP_SEE_OTHER);
         }
 
         $this->logger->info('customer.payment.intent_created', [
@@ -107,6 +123,11 @@ final class CustomerPaymentController
         }
 
         return new RedirectResponse('/customer/billing/invoices/'.$id.('manual' === $provider->getName() ? '?payment=manual' : ''), Response::HTTP_SEE_OTHER);
+    }
+
+    private static function isPayable(Invoice $invoice): bool
+    {
+        return in_array($invoice->getStatus(), [InvoiceStatus::Open, InvoiceStatus::PastDue], true) && $invoice->getOutstandingCents() > 0;
     }
 
     private function requireCustomer(Request $request): ?User

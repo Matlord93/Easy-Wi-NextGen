@@ -23,7 +23,7 @@ final readonly class RentalScheduleHandler implements ScheduleHandlerInterface
     #[\Override]
     public function schedules(): array
     {
-        return [new InternalSchedule('system', 'rentals.usage', 'Minutengenaue Mietverträge', $this->type(), 'billing', '* * * * *', true)];
+        return [new InternalSchedule('system', 'rentals.usage', 'Mietverträge und Abrechnung', $this->type(), 'billing', '* * * * *', true)];
     }
 
     #[\Override]

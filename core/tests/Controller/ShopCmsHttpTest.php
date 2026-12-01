@@ -6,16 +6,30 @@ namespace App\Tests\Controller;
 
 use App\Message\SendTemplateMailMessage;
 use App\Module\Core\Application\AppSettingsService;
+use App\Module\Core\Application\Billing\DunningWorkflow;
+use App\Module\Core\Application\Billing\PaymentRecorder;
 use App\Module\Core\Domain\Entity\CustomerProfile;
-use App\Module\Core\Domain\Entity\InvoicePreferences;
 use App\Module\Core\Domain\Entity\Instance;
+use App\Module\Core\Domain\Entity\Invoice;
+use App\Module\Core\Domain\Entity\InvoicePreferences;
 use App\Module\Core\Domain\Entity\ModuleSetting;
+use App\Module\Core\Domain\Entity\RentalAccount;
 use App\Module\Core\Domain\Entity\ShopCategory;
+use App\Module\Core\Domain\Entity\ShopContract;
 use App\Module\Core\Domain\Entity\ShopOrder;
 use App\Module\Core\Domain\Entity\ShopProduct;
 use App\Module\Core\Domain\Entity\Site;
+use App\Module\Core\Domain\Entity\Template;
+use App\Module\Core\Domain\Entity\User;
+use App\Module\Core\Domain\Enum\PaymentStatus;
+use App\Module\Core\Domain\Enum\ShopOrderStatus;
+use App\Module\Core\Domain\Enum\ShopOrderType;
+use App\Module\Core\Domain\Enum\ShopProductKind;
+use App\Module\Core\Domain\Enum\UserType;
+use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\Messenger\Transport\InMemory\InMemoryTransport;
+use Symfony\Component\Security\Csrf\CsrfTokenManagerInterface;
 
 final class ShopCmsHttpTest extends AbstractWebTestCase
 {
@@ -79,6 +93,73 @@ final class ShopCmsHttpTest extends AbstractWebTestCase
             $client->request('POST', '/admin/shop/'.$kind.'/'.$id, ['_token' => 'invalid']);
             self::assertResponseStatusCodeSame(403);
         }
+    }
+
+    public function testAdminCanReleaseAndClearCompatibleGamesForFutureRentals(): void
+    {
+        $client = self::createClient();
+        $client->disableReboot();
+        $this->loginAsRole($client, 'admin');
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $instance = $this->seedInstance();
+        $node = $instance->getNode();
+        $node->recordHeartbeat(['os' => 'linux'], 'test', null);
+        $default = $instance->getTemplate();
+        $default->setSupportedOs(['linux']);
+        $default->setRequiredPorts([['name' => 'game', 'protocol' => 'udp']]);
+        $compatible = new Template('shop-alternative', 'Alternative', '', null, null, [
+            ['name' => 'game', 'protocol' => 'tcp'],
+            ['name' => 'query', 'protocol' => 'udp'],
+        ], './server', [], [], [], [], 'true', 'true', [], [], [], [], ['linux']);
+        $incompatible = new Template('shop-incompatible', 'Windows Only', '', null, null, [], './server', [], [], [], [], 'true', 'true', [], [], [], [], ['windows']);
+        $site = $em->getRepository(Site::class)->findOneBy(['host' => 'localhost']);
+        $category = new ShopCategory($site->getId(), 'Games', 'games');
+        $product = new ShopProduct($site->getId(), $category, 'Games to test', 'Editor fixture', 500, $default, $node, 1, 2, 20);
+        foreach ([$compatible, $incompatible, $category, $product] as $item) {
+            $em->persist($item);
+        }
+        $em->flush();
+
+        $productId = $product->getId();
+        $productOptions = static fn (): array => self::getContainer()->get(EntityManagerInterface::class)->find(ShopProduct::class, $productId)->getProvisioningOptions();
+        $path = '/admin/shop/rental-products/gameserver/'.$productId.'/edit';
+        $editor = $client->request('GET', $path);
+        self::assertResponseIsSuccessful();
+        self::assertCount(1, $editor->filterXPath('//select[@name="game_template_ids[]" and @multiple]'));
+        self::assertSame('usage', $editor->filterXPath('//select[@name="billing_policy"]/option[@selected]')->attr('value'));
+        $input = [
+            '_token' => $editor->filterXPath('//form[@data-shop-editor="gameserver"]//input[@name="_token"]')->attr('value'),
+            'kind' => 'gameserver', 'product_id' => $product->getId(), 'category_id' => $category->getId(),
+            'name' => $product->getName(), 'description' => $product->getDescription(), 'price' => '5,00',
+            'node_id' => $node->getId(), 'template_id' => $default->getId(), 'slots' => 32,
+            'edit_game_templates' => '1', 'active' => '1', 'public' => '1', 'customer' => '1',
+        ];
+        $client->request('POST', $path, $input + ['game_template_ids' => [$incompatible->getId()]]);
+        self::assertResponseStatusCodeSame(422);
+        self::assertArrayNotHasKey('game_template_ids', $productOptions());
+
+        $client->request('POST', $path, $input + ['billing_policy' => ['monthly_prepaid']]);
+        self::assertResponseStatusCodeSame(422);
+        self::assertArrayNotHasKey('billing_policy', $productOptions());
+
+        $client->request('POST', $path, $input + ['game_template_ids' => [$compatible->getId(), $compatible->getId()], 'billing_policy' => 'monthly_prepaid']);
+        self::assertResponseRedirects($path.'?saved=1', 303);
+        $allowed = [$default->getId(), $compatible->getId()];
+        sort($allowed, SORT_NUMERIC);
+        self::assertSame(implode(',', $allowed), $productOptions()['game_template_ids'] ?? null);
+        $saved = $client->followRedirect();
+        self::assertSame((string) $compatible->getId(), $saved->filterXPath('//select[@name="game_template_ids[]"]/option[@selected]')->attr('value'));
+        self::assertSame('monthly_prepaid', $saved->filterXPath('//select[@name="billing_policy"]/option[@selected]')->attr('value'));
+
+        $client->request('POST', $path, array_diff_key($input, ['edit_game_templates' => true]));
+        self::assertResponseRedirects($path.'?saved=1', 303);
+        self::assertSame(implode(',', $allowed), $productOptions()['game_template_ids'] ?? null);
+        self::assertSame('monthly_prepaid', $productOptions()['billing_policy'] ?? null);
+
+        $client->request('POST', $path, $input + ['billing_policy' => 'choice']);
+        self::assertResponseRedirects($path.'?saved=1', 303);
+        self::assertSame('', $productOptions()['game_template_ids'] ?? null);
+        self::assertSame('choice', $productOptions()['billing_policy'] ?? null);
     }
 
     public function testCmsBlockWorkspaceAndFragmentsKeepTargetsAndBlockData(): void
@@ -304,7 +385,10 @@ final class ShopCmsHttpTest extends AbstractWebTestCase
         $em->persist($product);
         $em->flush();
         $productId = $product->getId();
+        $alternativeId = (string) $this->enableAlternativeCheckoutGame($product)->getId();
         $crawler = $client->request('GET', '/shop/products/'.$productId.'?billing_mode=wallet');
+        self::assertResponseIsSuccessful();
+        $crawler = $client->submit($crawler->filterXPath('//form[input[@name="stage" and @value="preview"]]')->form(['game_template_id' => $alternativeId]));
         self::assertResponseIsSuccessful();
         $form = $crawler->filterXPath('//form[input[@name="stage" and @value="account"]]')->form();
         $client->submit($form);
@@ -317,7 +401,17 @@ final class ShopCmsHttpTest extends AbstractWebTestCase
         $this->loginAsRole($client, 'customer');
         $crawler = $client->request('GET', $target);
         self::assertResponseIsSuccessful();
-        self::assertSame('wallet', $crawler->filterXPath('//form[input[@name="stage" and @value="profile"]]//input[@name="billing_mode"]')->attr('value'));
+        $profile = $crawler->filterXPath('//form[input[@name="stage" and @value="profile"]]');
+        self::assertSame('wallet', $profile->filterXPath('.//input[@name="billing_mode"]')->attr('value'));
+        self::assertSame($alternativeId, $profile->filterXPath('.//input[@name="game_template_id"]')->attr('value'));
+        $client->submit($profile->form([
+            'firstname' => 'Ada', 'lastname' => 'Lovelace', 'address' => 'Musterstraße 1',
+            'postal' => '10115', 'city' => 'Berlin', 'country' => 'DE',
+        ]));
+        self::assertResponseStatusCodeSame(303);
+        $final = $client->followRedirect();
+        self::assertResponseIsSuccessful();
+        self::assertSame($alternativeId, $final->filterXPath('//form[input[@name="stage" and @value="order"]]//input[@name="game_template_id"]')->attr('value'));
         self::assertSame(0, self::getContainer()->get(EntityManagerInterface::class)->getRepository(ShopOrder::class)->count([]));
     }
 
@@ -327,6 +421,68 @@ final class ShopCmsHttpTest extends AbstractWebTestCase
         $target = '/marketplace/checkout?product_id=42&months=3';
         $client->request('GET', $target);
         self::assertResponseRedirects('/login?target='.rawurlencode($target));
+    }
+
+    public function testFirstTimeCustomerCanBrowseAndConfigurePanelProductsWithCmsDisabled(): void
+    {
+        $client = self::createClient();
+        $customer = $this->loginAsRole($client, 'customer');
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $customer->setCustomerAccessEnabled(true);
+        $em->persist(new ModuleSetting('cms', '1.0.0', false));
+        $instance = $this->seedInstance();
+        $site = $em->getRepository(Site::class)->findOneBy(['host' => 'localhost']);
+        $em->persist(new \App\Module\Core\Domain\Entity\RentalCapacityPool('agent:'.$instance->getNode()->getId(), ['cpu' => 1000, 'ram_mib' => 10000000, 'disk_mib' => 10000000, 'ports' => 10000, 'ipv4' => 1000, 'slots' => 10000, 'systems' => 1000]));
+        $category = new ShopCategory($site->getId(), 'Games', 'panel-games');
+        $inactive = new ShopCategory($site->getId(), 'Inactive', 'inactive-panel-games');
+        $inactive->configure('', false);
+        $em->persist($category);
+        $em->persist($inactive);
+        $panelProduct = new ShopProduct($site->getId(), $category, 'Panel only game', 'Customer panel offer', 500, $instance->getTemplate(), $instance->getNode(), 1, 2, 20, isPublicActive: false);
+        $publicProduct = new ShopProduct($site->getId(), $category, 'CMS only game', '', 500, $instance->getTemplate(), $instance->getNode(), 1, 2, 20, isCustomerActive: false);
+        $inactiveProduct = new ShopProduct($site->getId(), $inactive, 'Unavailable category game', '', 500, $instance->getTemplate(), $instance->getNode(), 1, 2, 20);
+        $em->persist($panelProduct);
+        $em->persist($publicProduct);
+        $em->persist($inactiveProduct);
+        $em->flush();
+        $alternative = $this->enableAlternativeCheckoutGame($panelProduct);
+        $alternativeId = (string) $alternative->getId();
+
+        $client->request('GET', '/shop');
+        self::assertResponseStatusCodeSame(404);
+        $dashboard = $client->request('GET', '/dashboard');
+        self::assertResponseIsSuccessful();
+        self::assertCount(1, $dashboard->filterXPath('//nav[contains(@class,"ng-sidebar__nav")]//a[@href="/marketplace"]'));
+        self::assertCount(0, $dashboard->filterXPath('//main//a[@href="/shop"]'));
+        $catalogLink = $dashboard->filterXPath('//main//a[@href="/marketplace"]');
+        self::assertCount(1, $catalogLink);
+        $catalog = $client->click($catalogLink->link());
+        self::assertResponseIsSuccessful();
+        self::assertStringContainsString('Panel only game', $catalog->text());
+        self::assertStringNotContainsString('CMS only game', $catalog->text());
+        self::assertStringNotContainsString('Unavailable category game', $catalog->text());
+        $productLink = $catalog->filterXPath('//main//a[@href="/marketplace/products/'.$panelProduct->getId().'"]');
+        $product = $client->click($productLink->link());
+        self::assertResponseIsSuccessful();
+        self::assertSame('Panel only game', $product->filterXPath('//main//h1')->text());
+        $checkout = $client->click($product->filterXPath('//main//a[@href="/marketplace/contracts/new/'.$panelProduct->getId().'"]')->link());
+        self::assertResponseIsSuccessful();
+        $preview = $checkout->filterXPath('//main//form[input[@name="stage" and @value="preview"]]')->form(['billing_mode' => 'wallet', 'game_template_id' => $alternativeId]);
+        $quote = $client->submit($preview);
+        self::assertResponseIsSuccessful();
+        self::assertCount(1, $quote->filterXPath('//main//form[input[@name="stage" and @value="profile"]]//input[@name="billing_mode" and @value="wallet"]'));
+        $confirmation = $quote->filterXPath('//main//form[input[@name="stage" and @value="profile"]]');
+        self::assertSame($alternativeId, $confirmation->filterXPath('.//input[@name="game_template_id"]')->attr('value'));
+        self::assertStringContainsString($alternative->getDisplayName(), $quote->filterXPath('//main//form[input[@name="stage" and @value="profile"]]/ancestor::section[1]')->text());
+        $legacyToken = self::getContainer()->get(CsrfTokenManagerInterface::class)->getToken('shop')->getValue();
+        $client->request('POST', '/marketplace/order', ['_token' => $legacyToken, 'product_id' => $panelProduct->getId(), 'terms' => '1']);
+        self::assertResponseRedirects('/marketplace/contracts/new/'.$panelProduct->getId(), 303);
+        self::assertSame(0, self::getContainer()->get(EntityManagerInterface::class)->getRepository(ShopOrder::class)->count([]));
+
+        $client->request('GET', '/marketplace/products/'.$publicProduct->getId());
+        self::assertResponseStatusCodeSame(404);
+        $client->request('GET', '/marketplace/contracts/new/'.$inactiveProduct->getId());
+        self::assertResponseStatusCodeSame(404);
     }
 
     public function testShopRegistrationStoresBillingDataAndReturnsToTheSelectedPlanAfterVerification(): void
@@ -350,8 +506,11 @@ final class ShopCmsHttpTest extends AbstractWebTestCase
         $em->persist($category);
         $em->persist($product);
         $em->flush();
+        $alternativeId = (string) $this->enableAlternativeCheckoutGame($product)->getId();
 
         $page = $client->request('GET', '/shop/products/'.$product->getId().'?billing_mode=wallet');
+        $page = $client->submit($page->filterXPath('//form[input[@name="stage" and @value="preview"]]')->form(['game_template_id' => $alternativeId]));
+        self::assertResponseIsSuccessful();
         $client->submit($page->filterXPath('//form[input[@name="stage" and @value="account"]]//button[@name="register"]')->form());
         self::assertResponseStatusCodeSame(303);
         $register = $client->followRedirect();
@@ -392,9 +551,141 @@ final class ShopCmsHttpTest extends AbstractWebTestCase
         $final = $client->followRedirect();
         self::assertResponseIsSuccessful();
         self::assertSame('wallet', $final->filterXPath('//form[input[@name="stage" and @value="order"]]//input[@name="billing_mode"]')->attr('value'));
+        self::assertSame($alternativeId, $final->filterXPath('//form[input[@name="stage" and @value="order"]]//input[@name="game_template_id"]')->attr('value'));
         $verifiedUser = $em->getRepository(\App\Module\Core\Domain\Entity\User::class)->findOneBy(['email' => 'shop-onboarding@example.test']);
         self::assertTrue($verifiedUser->isCustomerAccessEnabled());
         self::assertSame(0, $em->getRepository(ShopOrder::class)->count([]));
+    }
+
+    public function testMonthlyPrepaidGameserverShowsOnlyFlatRateAndRejectsOtherBillingModes(): void
+    {
+        $client = self::createClient();
+        $customer = $this->loginAsRole($client, 'customer');
+        $customer->setCustomerAccessEnabled(true);
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $instance = $this->seedInstance();
+        $site = $em->getRepository(Site::class)->findOneBy(['host' => 'localhost']);
+        $em->persist(new \App\Module\Core\Domain\Entity\RentalCapacityPool('agent:'.$instance->getNode()->getId(), ['cpu' => 1000, 'ram_mib' => 10000000, 'disk_mib' => 10000000, 'ports' => 10000, 'ipv4' => 1000, 'slots' => 10000, 'systems' => 1000]));
+        $category = new ShopCategory($site->getId(), 'Games', 'prepaid-games');
+        $product = new ShopProduct($site->getId(), $category, 'Gameserver monthly', '', 1299, $instance->getTemplate(), $instance->getNode(), 1, 2, 20);
+        $product->configureKind(ShopProductKind::Gameserver, ['billing_policy' => 'monthly_prepaid']);
+        $em->persist($category);
+        $em->persist($product);
+        $em->flush();
+
+        $url = '/marketplace/contracts/new/'.$product->getId();
+        $checkout = $client->request('GET', $url);
+        self::assertResponseIsSuccessful();
+        self::assertSame(['monthly_prepaid'], $checkout->filterXPath('//select[@name="billing_mode"]/option')->extract(['value']));
+        $summary = $checkout->filterXPath('//form[input[@name="stage" and @value="profile"]]/ancestor::section[1]')->text();
+        self::assertStringContainsString('12,99 EUR für die ersten 30 Tage', $summary);
+        self::assertStringNotContainsString('angefangene Minute', $summary);
+        self::assertStringNotContainsString('Rechnung nach Nutzung', $summary);
+        $previewToken = $checkout->filterXPath('//form[input[@name="stage" and @value="preview"]]//input[@name="_token"]')->attr('value');
+        $client->request('POST', $url, ['_token' => $previewToken, 'stage' => 'preview', 'billing_mode' => 'postpaid']);
+        self::assertResponseStatusCodeSame(422);
+        self::assertStringContainsString('Ungültige Zahlungsweise.', (string) $client->getResponse()->getContent());
+
+        $legacyToken = self::getContainer()->get(CsrfTokenManagerInterface::class)->getToken('shop')->getValue();
+        $client->request('POST', '/marketplace/order', ['_token' => $legacyToken, 'product_id' => $product->getId(), 'terms' => '1']);
+        self::assertResponseRedirects($url, 303);
+        self::assertSame(0, self::getContainer()->get(EntityManagerInterface::class)->getRepository(ShopOrder::class)->count([]));
+    }
+
+    public function testCustomerCanPayTheirAdvanceInvoiceFromTheContract(): void
+    {
+        $client = self::createClient();
+        $customerId = $this->loginAsRole($client, 'customer')->getId();
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $customer = $em->find(User::class, $customerId);
+        $customer->setCustomerAccessEnabled(true);
+        $site = $em->getRepository(Site::class)->findOneBy(['host' => 'localhost']);
+        $instance = $this->seedInstance();
+        $category = new ShopCategory($site->getId(), 'Games', 'prepaid-invoice');
+        $product = new ShopProduct($site->getId(), $category, 'Gameserver monthly', '', 1299, $instance->getTemplate(), $instance->getNode(), 1, 2, 20);
+        $account = new RentalAccount($customer, 'EUR');
+        $order = new ShopOrder($customer, $product, ShopOrderType::New, ShopOrderStatus::Pending, 1, 1299, 1299);
+        $contract = new ShopContract($order, $account, ShopProductKind::Gameserver, 'monthly_prepaid', ['name' => $product->getName()], 1299);
+        $invoice = new Invoice($customer, 'RENT-TEST-ADVANCE', 1299, 'EUR', new \DateTimeImmutable('+7 days'));
+        $contract->requestPrepayment($invoice);
+        $order->setContract($contract);
+        foreach ([$category, $product, $account, $order, $invoice, $contract] as $entity) {
+            $em->persist($entity);
+        }
+        $em->flush();
+
+        $contractId = $contract->getId();
+        $invoiceId = $invoice->getId();
+        $contractUrl = '/marketplace/contracts/'.$contractId;
+        $invoiceUrl = '/customer/billing/invoices/'.$invoiceId;
+        $invoiceLink = sprintf('//a[@href="%s"]', $invoiceUrl);
+        try {
+            $detail = $client->request('GET', $contractUrl);
+            self::assertResponseIsSuccessful();
+            self::assertSame('Rechnung RENT-TEST-ADVANCE bezahlen', $detail->filterXPath($invoiceLink)->text());
+            self::assertStringContainsString('Die Einrichtung beginnt, sobald die vollständige Zahlung bestätigt ist.', $detail->text());
+            self::assertStringNotContainsString('Erfasste Nutzung', $detail->text());
+
+            $billingPage = $client->click($detail->filterXPath($invoiceLink)->link());
+            self::assertResponseIsSuccessful();
+            $paymentForm = sprintf('//form[@action="%s/pay"]', $invoiceUrl);
+            $form = $billingPage->filterXPath($paymentForm)->form(['provider' => 'bank_transfer']);
+            $paymentValues = $form->getPhpValues();
+            $client->submit($form);
+            self::assertResponseRedirects($invoiceUrl.'?payment=manual', 303);
+
+            $em = self::getContainer()->get(EntityManagerInterface::class);
+            $em->getConnection()->update('invoices', ['due_date' => new \DateTimeImmutable('-1 day')], ['id' => $invoiceId], ['due_date' => Types::DATETIME_IMMUTABLE]);
+            $billingPage = $client->request('GET', $invoiceUrl.'?payment=manual');
+            self::assertResponseIsSuccessful();
+            self::assertCount(0, $billingPage->filterXPath($paymentForm));
+            self::assertStringContainsString('Die Zahlungsfrist ist abgelaufen.', $billingPage->text());
+            $client->request('POST', $invoiceUrl.'/pay', $paymentValues);
+            self::assertResponseRedirects($invoiceUrl, 303);
+
+            $em = self::getContainer()->get(EntityManagerInterface::class);
+            $invoice = $em->find(Invoice::class, $invoiceId);
+            self::assertNull(self::getContainer()->get(DunningWorkflow::class)->apply($invoice));
+            self::assertSame(1299, $invoice->getAmountDueCents());
+            self::getContainer()->get(PaymentRecorder::class)->record($invoice, 'manual', 'ADVANCE-HTTP-TEST', 1299, 'EUR', PaymentStatus::Succeeded);
+            $detail = $client->request('GET', $contractUrl);
+            self::assertResponseIsSuccessful();
+            self::assertSame('Rechnung RENT-TEST-ADVANCE ansehen', $detail->filterXPath($invoiceLink)->text());
+            self::assertStringContainsString('Zahlung bestätigt.', $detail->text());
+            $billingPage = $client->click($detail->filterXPath($invoiceLink)->link());
+            self::assertResponseIsSuccessful();
+            self::assertCount(0, $billingPage->filterXPath($paymentForm));
+
+            $other = $this->createUser('advance-other@example.test', UserType::Customer);
+            $client->getCookieJar()->clear();
+            $client->request('GET', '/');
+            $client->request('POST', '/login', ['email' => $other->getEmail(), 'password' => 'P@ssw0rd!']);
+            $client->request('GET', $contractUrl);
+            self::assertResponseStatusCodeSame(404);
+            $client->request('GET', $invoiceUrl);
+            self::assertResponseStatusCodeSame(404);
+        } finally {
+            $em = self::getContainer()->get(EntityManagerInterface::class);
+            $em->remove($em->getReference(ShopContract::class, $contractId));
+            $em->remove($em->getReference(Invoice::class, $invoiceId));
+            $em->flush();
+        }
+    }
+
+    private function enableAlternativeCheckoutGame(ShopProduct $product): Template
+    {
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $default = $product->getTemplate();
+        $default->setSupportedOs(['linux']);
+        $alternative = new Template('checkout-alternative', 'Selected game', '', null, null, [], './server', [], [], [], [], 'true', 'true', [], [], [], [], ['linux']);
+        $em->persist($alternative);
+        $em->flush();
+        $product->configureKind(ShopProductKind::Gameserver, array_replace($product->getProvisioningOptions(), [
+            'game_template_ids' => $default->getId().','.$alternative->getId(),
+        ]));
+        $em->flush();
+
+        return $alternative;
     }
 
     public function testWalletFundingIsOwnerScopedAndBankCreditRequiresAnAdminConfirmedAmount(): void

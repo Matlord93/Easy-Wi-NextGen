@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace App\Module\Core\Application\Contracts;
 
 use App\Module\Core\Domain\Entity\Agent;
+use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Core\Domain\Entity\RentalCapacityLease;
 use App\Module\Core\Domain\Entity\RentalCapacityPool;
 use App\Module\Core\Domain\Entity\ShopContract;
 use App\Module\Core\Domain\Entity\ShopProduct;
 use App\Module\Core\Domain\Enum\ShopProductKind;
+use App\Module\Gameserver\Application\GameserverMemoryBudget;
 use App\Module\Nodes\Application\Kvm\KvmPanelService;
 use App\Module\Nodes\Application\Proxmox\ProxmoxIpPools;
 use App\Module\Nodes\Domain\Entity\ProxmoxCluster;
@@ -23,8 +25,13 @@ final class RentalCapacity implements \Symfony\Contracts\Service\ResetInterface
 {
     private const KVM_POOL_UNAVAILABLE = 'Der ausgewählte KVM-Agent hat für dieses Netz keinen IP-Pool gemeldet oder ist nicht erreichbar. Prüfe den Agent-Stand und rufe den KVM-Bestand erneut ab.';
 
-    public function __construct(private readonly EntityManagerInterface $em, private readonly \App\Module\Core\Application\ModuleRegistry $modules, private readonly KvmPanelService $kvm, private readonly ProxmoxIpPools $proxmoxPools)
-    {
+    public function __construct(
+        private readonly EntityManagerInterface $em,
+        private readonly \App\Module\Core\Application\ModuleRegistry $modules,
+        private readonly KvmPanelService $kvm,
+        private readonly ProxmoxIpPools $proxmoxPools,
+        private readonly ContractQuote $quotes,
+    ) {
     }
 
     /** @var array<string,array<string,int>> */
@@ -78,18 +85,63 @@ final class RentalCapacity implements \Symfony\Contracts\Service\ResetInterface
         $used = $this->em->getConnection()->fetchAssociative('SELECT COALESCE(SUM(cpu),0) AS cpu, COALESCE(SUM(ram_mib),0) AS ram_mib, COALESCE(SUM(disk_mib),0) AS disk_mib, COALESCE(SUM(ports),0) AS ports, COALESCE(SUM(ipv4),0) AS ipv4, COALESCE(SUM(slots),0) AS slots, COALESCE(SUM(systems),0) AS systems FROM rental_capacity_leases WHERE pool_id = ? AND released_at IS NULL', [$pool->getId()]);
         if (false === $used) { $used = []; }
         $extraRam = 0;
-        foreach ($this->em->getConnection()->iterateAssociative('SELECT l.ram_mib AS reserved_ram, i.ram_limit AS booked_ram, t.install_resolver FROM rental_capacity_leases l JOIN shop_contracts c ON c.id=l.contract_id JOIN shop_orders o ON o.id=c.order_id JOIN instances i ON i.id=o.instance_id JOIN game_templates t ON t.id=i.template_id WHERE l.pool_id=? AND l.released_at IS NULL', [$pool->getId()]) as $row) {
+        $extraPorts = 0;
+        $provisioned = $this->em->getConnection()->iterateAssociative(<<<'SQL'
+            SELECT l.ram_mib AS reserved_ram, i.ram_limit AS booked_ram, t.install_resolver,
+                l.ports AS reserved_ports, COALESCE(b.end_port-b.start_port+1, 0) AS current_ports
+            FROM rental_capacity_leases l
+            JOIN shop_contracts c ON c.id=l.contract_id
+            JOIN shop_orders o ON o.id=c.order_id
+            JOIN instances i ON i.id=o.instance_id
+            JOIN game_templates t ON t.id=i.template_id
+            LEFT JOIN port_blocks b ON b.instance_id=i.id
+            WHERE l.pool_id=? AND l.released_at IS NULL
+            SQL, [$pool->getId()]);
+        foreach ($provisioned as $row) {
             $resolver = is_string($row['install_resolver']) ? \App\Infrastructure\Config\JsonMap::decode($row['install_resolver']) : \App\Infrastructure\Config\JsonMap::fromValue($row['install_resolver']);
             $type = \App\Infrastructure\Config\JsonMap::strings($resolver)['type'] ?? '';
-            $required = \App\Module\Gameserver\Application\GameserverMemoryBudget::runtimeMiB((int) $row['booked_ram'], $type);
+            $required = GameserverMemoryBudget::runtimeMiB((int) $row['booked_ram'], $type);
             $extraRam += max(0, $required - (int) $row['reserved_ram']);
+            $extraPorts += max(0, (int) $row['current_ports'] - (int) $row['reserved_ports']);
         }
         $used['ram_mib'] = (int) ($used['ram_mib'] ?? 0) + $extraRam;
+        $used['ports'] = (int) ($used['ports'] ?? 0) + $extraPorts;
         foreach ($available as $key => $limit) {
             $available[$key] = max(0, $limit - (int) ($used[$key] ?? 0));
         }
 
         return $available;
+    }
+
+    /** Called before changing the physical port block within the same transaction. */
+    public function assertAdditionalGameserverPorts(Instance $instance, int $requestedCount): void
+    {
+        $instanceId = $instance->getId();
+        if ($instanceId === null || $requestedCount <= 0) {
+            return;
+        }
+
+        $pool = $this->em->find(RentalCapacityPool::class, 'agent:'.$instance->getNode()->getId(), LockMode::PESSIMISTIC_WRITE);
+        if ($pool === null) {
+            return;
+        }
+
+        $held = $this->em->getConnection()->fetchAssociative(<<<'SQL'
+            SELECT l.ports AS reserved_ports, COALESCE(b.end_port-b.start_port+1, 0) AS current_ports
+            FROM rental_capacity_leases l
+            JOIN shop_contracts c ON c.id=l.contract_id
+            JOIN shop_orders o ON o.id=c.order_id
+            LEFT JOIN port_blocks b ON b.instance_id=o.instance_id
+            WHERE l.pool_id=? AND l.released_at IS NULL AND o.instance_id=?
+            SQL, [$pool->getId(), $instanceId]);
+        if ($held === false) {
+            return;
+        }
+
+        $additional = $requestedCount - max((int) $held['reserved_ports'], (int) $held['current_ports']);
+        if ($additional > 0 && $additional > ($this->available($pool)['ports'] ?? 0)) {
+            throw new \DomainException('Die freigegebene Verkaufskapazität reicht für den größeren Portblock nicht aus.');
+        }
     }
 
     /** @param array<string,int|string|bool> $quote */
@@ -174,7 +226,17 @@ final class RentalCapacity implements \Symfony\Contracts\Service\ResetInterface
     {
         $kind = $product->getKind();
         $options = $product->getProvisioningOptions();
-        $quote ??= array_replace($options, ['kind' => $kind->value, 'node_id' => $product->getProvisioningNode()?->getId() ?? '', 'cpu' => $product->getCpuLimit(), 'ram_mib' => $product->getRamLimit() * 1024, 'runtime_ram_mib' => \App\Module\Gameserver\Application\GameserverMemoryBudget::runtimeMiB($product->getRamLimit() * 1024, ShopProductKind::Gameserver === $product->getKind() ? (string) ($product->getGameTemplate()?->getInstallResolver()['type'] ?? '') : ''), 'disk_mib' => $product->getDiskLimit() * 1024, 'port_count' => count($product->getGameTemplate()?->getRequiredPorts() ?? []), 'slots' => (int) ($options['slots'] ?? 32)]);
+        if ($quote === null) {
+            $bookedRamMiB = $product->getRamLimit() * 1024;
+            $quote = array_replace($options, $this->quotes->gameResources($product, $bookedRamMiB), [
+                'kind' => $kind->value,
+                'node_id' => $product->getProvisioningNode()?->getId() ?? '',
+                'cpu' => $product->getCpuLimit(),
+                'ram_mib' => $bookedRamMiB,
+                'disk_mib' => $product->getDiskLimit() * 1024,
+                'slots' => (int) ($options['slots'] ?? 32),
+            ]);
+        }
         $target = self::target($quote);
         $required = ShopProductKind::Domain === $kind ? [] : $this->requirements($quote);
         $result = ['state' => 'available', 'orderable' => true, 'label' => 'Kapazität verfügbar', 'detail' => 'Das freigegebene Restbudget deckt diesen Tarif. Die endgültige Reservierung erfolgt bei der Bestellung.', 'target' => $target, 'required' => $required, 'available' => [], 'missing' => []];

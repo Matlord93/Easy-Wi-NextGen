@@ -17,5 +17,7 @@ interface PortLeaseManagerInterface
 
     public function allocateBlock(PortPool $pool, User $customer, int $size): PortBlock;
 
+    public function extendBlock(PortBlock $block, int $size): void;
+
     public function assertAssignable(PortBlock $block, \App\Module\Core\Domain\Entity\Template $template): void;
 }

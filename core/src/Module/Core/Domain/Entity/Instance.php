@@ -123,6 +123,10 @@ class Instance implements ResourceEventSource
     #[ORM\Column(length: 1024, nullable: true)]
     private ?string $installPath = null;
 
+    /** @var null|array{allowed?: list<int>, root?: string, original?: int} */
+    #[ORM\Column(type: 'json', nullable: true)]
+    private ?array $gameSwitchSettings = null;
+
     #[ORM\Column(type: 'json')]
     private array $setupVars = [];
 
@@ -517,6 +521,65 @@ class Instance implements ResourceEventSource
 
         $this->installPath = $normalized !== '' ? $normalized : null;
         $this->touch();
+    }
+
+    /** @return list<int> */
+    public function getAllowedGameTemplateIds(): array
+    {
+        return $this->gameSwitchSettings['allowed'] ?? [];
+    }
+
+    /** @param list<int> $templateIds */
+    public function setAllowedGameTemplateIds(array $templateIds): void
+    {
+        $this->gameSwitchSettings['allowed'] = array_values(array_unique($templateIds));
+        $this->touch();
+    }
+
+    public function getGameSwitchRoot(): ?string
+    {
+        return $this->gameSwitchSettings['root'] ?? null;
+    }
+
+    public function getOriginalGameTemplateId(): ?int
+    {
+        return $this->gameSwitchSettings['original'] ?? $this->template->getId();
+    }
+
+    public function rememberGameSwitchRoot(string $root, int $originalTemplateId): void
+    {
+        $this->gameSwitchSettings['root'] ??= $root;
+        $this->gameSwitchSettings['original'] ??= $originalTemplateId;
+    }
+
+    /** Build a fresh game installation without modifying the active instance. */
+    public function draftForGame(Template $template, string $path): self
+    {
+        $draft = clone $this;
+        $draft->activateGame($template, $path);
+
+        return $draft;
+    }
+
+    public function activateGame(Template $template, string $path): void
+    {
+        $this->template = $template;
+        $this->setInstallPath($path);
+        $this->setupVars = [];
+        $this->setupSecrets = [];
+        $this->configOverrides = [];
+        $this->addonInstallations = null;
+        $this->addonAutoUpdate = false;
+        $this->steamAccount = null;
+        $this->gslKey = null;
+        $this->currentSlots = $this->maxSlots;
+        $this->lockedVersion = null;
+        $this->lockedBuildId = null;
+        $this->startScriptPath = null;
+        $this->currentBuildId = $this->currentVersion = null;
+        $this->previousBuildId = $this->previousVersion = null;
+        $this->installedBuildId = $this->installedVersion = $this->installedChannel = $this->installedJavaVersion = null;
+        $this->installedAt = $this->lastUpdateQueuedAt = null;
     }
 
     private function isAbsoluteInstallPath(string $path): bool

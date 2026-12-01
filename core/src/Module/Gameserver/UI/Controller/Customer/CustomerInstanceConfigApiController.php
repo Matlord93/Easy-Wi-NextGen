@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Module\Gameserver\UI\Controller\Customer;
 
+use App\Module\Gameserver\Application\GameserverGameSwitcher;
 use App\Infrastructure\Config\JsonArray;
 use App\Infrastructure\Config\JsonMap;
 use App\Infrastructure\Config\ScalarValue;
@@ -181,6 +182,10 @@ final class CustomerInstanceConfigApiController
         try {
             $customer = $this->requireCustomer($request);
             $instance = $this->findCustomerInstance($customer, $id);
+            if ($this->isGameSwitchActive($id)) {
+                return $this->envelopeError($request, 'GAME_SWITCH_BUSY', 'Configuration is locked while the game changes.', JsonResponse::HTTP_CONFLICT);
+            }
+
             $target = $this->findConfigTarget($instance, $targetId);
 
             if (($target['unsupported_reason'] ?? null) !== null) {
@@ -439,6 +444,10 @@ final class CustomerInstanceConfigApiController
     {
         $customer = $this->requireCustomer($request);
         $instance = $this->findCustomerInstance($customer, $id);
+        if ($this->isGameSwitchActive($id)) {
+            return $this->envelopeError($request, 'GAME_SWITCH_BUSY', 'Configuration is locked while the game changes.', JsonResponse::HTTP_CONFLICT);
+        }
+
         $configSchema = $this->resolveConfigSchema($instance, $configId);
         $this->assertConfigEditable($instance, $configSchema);
         $payload = $this->parsePayload($request);
@@ -488,6 +497,10 @@ final class CustomerInstanceConfigApiController
     {
         $customer = $this->requireCustomer($request);
         $instance = $this->findCustomerInstance($customer, $id);
+        if ($this->isGameSwitchActive($id)) {
+            return $this->envelopeError($request, 'GAME_SWITCH_BUSY', 'Configuration is locked while the game changes.', JsonResponse::HTTP_CONFLICT);
+        }
+
         $configSchema = $this->resolveConfigSchema($instance, $configId);
         $this->assertConfigEditable($instance, $configSchema);
         $payload = $this->parsePayload($request);
@@ -544,6 +557,7 @@ final class CustomerInstanceConfigApiController
         $active = $this->jobRepository->findLatestActiveByTypesAndInstanceId([
             'instance.config.apply',
             'instance.restart',
+            GameserverGameSwitcher::JOB_TYPE,
             'instance.reinstall',
             'instance.backup.create',
             'instance.backup.restore',
@@ -616,6 +630,11 @@ final class CustomerInstanceConfigApiController
         }
 
         return $configSchema;
+    }
+
+    private function isGameSwitchActive(int $id): bool
+    {
+        return $this->jobRepository->findLatestActiveByTypesAndInstanceId([GameserverGameSwitcher::JOB_TYPE], $id) !== null;
     }
 
     private function assertConfigEditable(Instance $instance, ConfigSchema $configSchema): void

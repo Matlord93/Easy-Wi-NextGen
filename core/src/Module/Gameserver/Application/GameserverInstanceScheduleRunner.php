@@ -31,6 +31,7 @@ final class GameserverInstanceScheduleRunner
      */
     private const BLOCKING_JOB_TYPES = [
         'instance.restart',
+        GameserverGameSwitcher::JOB_TYPE,
         'instance.reinstall',
         'instance.backup.create',
         'instance.backup.restore',

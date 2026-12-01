@@ -34,11 +34,14 @@ use App\Module\Core\Domain\Entity\JobResult;
 use App\Module\Core\Domain\Entity\MailLog;
 use App\Module\Core\Domain\Entity\MetricSample;
 use App\Module\Core\Domain\Entity\SecurityEvent;
+use App\Module\Core\Domain\Entity\Template;
 use App\Module\Core\Domain\Enum\BackupStatus;
 use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Core\Domain\Enum\JobResultStatus;
 use App\Module\Core\Domain\Enum\JobStatus;
 use App\Module\Gameserver\Application\GameServerPathResolver;
+use App\Module\Gameserver\Application\GameserverGameSwitcher;
+use App\Module\Gameserver\Application\GameserverRuntimeJobs;
 use App\Module\Gameserver\Application\Query\QueryResultNormalizer;
 use App\Repository\AgentRepositoryInterface;
 use App\Repository\BackupDefinitionRepository;
@@ -81,6 +84,7 @@ final class AgentApiController
     private const DEFAULT_JOB_LOCK_TTL = '+10 minutes';
     private const KVM_SETUP_JOB_LOCK_TTL = '+15 minutes';
     private const BACKUP_JOB_LOCK_TTL = '+12 hours';
+    private const GAME_SWITCH_JOB_LOCK_TTL = '+30 minutes';
     private const INSTANCE_METRIC_SAMPLES_PER_DAY = 288;
 
     /**
@@ -448,6 +452,12 @@ final class AgentApiController
                 continue;
             }
 
+            if ($this->isSuspendedGameserverJob($job, $payload)) {
+                $job->transitionTo(JobStatus::Cancelled);
+                $this->jobLogger->log($job, 'The gameserver is suspended.', 100);
+                continue;
+            }
+
             if (in_array($job->getType(), $updateJobTypes, true) && $runningUpdateJobs >= $maxUpdateJobsPerAgent) {
                 $rejections['update_limit']++;
                 continue;
@@ -622,6 +632,14 @@ final class AgentApiController
         }
 
         if ($job->getStatus() === JobStatus::Claimed) {
+            if ($this->isSuspendedGameserverJob($job, $job->getPayload())) {
+                $job->transitionTo(JobStatus::Cancelled);
+                $job->clearLock();
+                $this->jobLogger->log($job, 'The gameserver is suspended.', 100);
+                $this->entityManager->flush();
+
+                return new JsonResponse(['error' => 'instance_suspended'], JsonResponse::HTTP_CONFLICT);
+            }
             $job->transitionTo(JobStatus::Running);
             $this->jobLogger->log($job, 'Job started.', 10);
             $this->entityManager->flush();
@@ -687,6 +705,17 @@ final class AgentApiController
             $databaseCredential = null;
         }
         unset($output['one_time_credential']);
+
+        if ($job->getType() === GameserverGameSwitcher::JOB_TYPE && $resultStatus === JobResultStatus::Succeeded) {
+            if (!$this->activateSwitchedGame($job, $agent->getId(), $output, $completedAt)) {
+                $resultStatus = JobResultStatus::Failed;
+                $output['message'] = 'The completed game switch did not match the assigned server and target.';
+            } elseif (($output['cleanup_state'] ?? null) !== 'complete') {
+                $resultStatus = JobResultStatus::Failed;
+                $output['error_code'] = 'GAME_SWITCH_CLEANUP_FAILED';
+                $output['message'] = $this->translator->trans('customer_game_switch_cleanup_failed', domain: 'portal');
+            }
+        }
 
         $this->applyInstanceSftpCredentialUpdatesFromJob($job, $resultStatus, $agent->getId(), $output, $completedAt);
         $jobResult = new JobResult($job, $resultStatus, $output, $completedAt);
@@ -1017,6 +1046,11 @@ final class AgentApiController
         if ($this->isKvmRoleSetup($job)) {
             return $now->modify(self::KVM_SETUP_JOB_LOCK_TTL);
         }
+        if ($job->getType() === GameserverGameSwitcher::JOB_TYPE) {
+            // The agent can replay a completed switch from its durable receipt.
+            return $now->modify(self::GAME_SWITCH_JOB_LOCK_TTL);
+        }
+
         return $now->modify($this->isNonRetryableAfterStartJobType($job->getType())
             ? self::BACKUP_JOB_LOCK_TTL
             : self::DEFAULT_JOB_LOCK_TTL);
@@ -1085,6 +1119,18 @@ final class AgentApiController
             return false;
         }
         return $this->isWindowsStats($stats);
+    }
+
+    /** @param array<array-key, mixed> $payload */
+    private function isSuspendedGameserverJob(Job $job, array $payload): bool
+    {
+        if (!in_array($job->getType(), GameserverRuntimeJobs::REQUIRING_ACTIVE_SERVICE, true)) {
+            return false;
+        }
+
+        $instanceId = (int) ScalarValue::text($payload['instance_id'] ?? null);
+
+        return $instanceId > 0 && $this->instanceRepository->find($instanceId)?->getStatus() === InstanceStatus::Suspended;
     }
 
     private function canDispatchJobToAgent(string $jobType, \App\Module\Core\Domain\Entity\Agent $agent): bool
@@ -1958,6 +2004,53 @@ final class AgentApiController
         return $stats;
     }
 
+    /** @param array<array-key, mixed> $output */
+    private function activateSwitchedGame(Job $job, string $agentId, array $output, DateTimeImmutable $completedAt): bool
+    {
+        $payload = JsonMap::strings($job->getPayload());
+        $result = JsonMap::strings($output);
+        $instance = $this->instanceRepository->find((int) ($payload['instance_id'] ?? 0));
+        $targetId = (int) ($payload['template_id'] ?? 0);
+        if ($instance === null || $targetId < 1 || $instance->getNode()->getId() !== $agentId
+            || $instance->getTemplate()->getId() !== (int) ($payload['source_template_id'] ?? 0)
+            || $instance->getGameSwitchRoot() !== ($payload['game_switch_root'] ?? null)
+            || $instance->getInstallPath() !== ($payload['source_install_path'] ?? null)
+            || (int) ($result['template_id'] ?? 0) !== $targetId
+            || !isset($result['install_path']) || $result['install_path'] !== ($payload['install_path'] ?? null)) {
+            return false;
+        }
+
+        $template = $this->entityManager->find(Template::class, $targetId);
+        if ($template === null) {
+            return false;
+        }
+
+        $instance->activateGame($template, $result['install_path']);
+        $instance->setStartScriptPath($result['start_script_path'] ?? null);
+        $instance->setCurrentBuildId($result['build_id'] ?? null);
+        $instance->setCurrentVersion($result['version'] ?? null);
+        $instance->setInstalledBuildId($result['build_id'] ?? null);
+        $instance->setInstalledVersion($result['version'] ?? null);
+        $instance->setInstalledChannel($this->resolveMinecraftInstalledChannel($instance));
+        $instance->setInstalledJavaVersion($result['java_version'] ?? null);
+        $instance->setInstalledAt($completedAt);
+        if ($instance->getStatus() !== InstanceStatus::Suspended) {
+            $instance->setStatus(InstanceStatus::Stopped);
+        }
+        $instance->setQueryStatusCache([
+            'status' => 'offline',
+            'runtime_status' => 'offline',
+            'invalidated_at' => (new DateTimeImmutable())->format(DATE_RFC3339_EXTENDED),
+        ]);
+        $instance->setQueryCheckedAt($completedAt);
+        $instance->setDiskLastScannedAt(null);
+        if ($instance->getStatus() !== InstanceStatus::Suspended) {
+            $this->queueSwitchedGameSftpRebind($instance, $result['install_path']);
+        }
+
+        return true;
+    }
+
     /**
      * @return string[]
      */
@@ -2536,6 +2629,13 @@ final class AgentApiController
         $credential->setRootPath($rootPath);
         $credential->setLastError(null, null);
 
+        if (($payload['rotate'] ?? null) === false) {
+            $credential->markProvisioned($credential->getRotatedAt() ?? $completedAt);
+            $this->entityManager->persist($credential);
+
+            return;
+        }
+
         $expiresAt = $this->resolveSftpPasswordRevealExpiresAt($payload, $completedAt);
 
         $credential->markProvisioned($completedAt);
@@ -2602,6 +2702,30 @@ final class AgentApiController
         $metaOs = is_array($metadata) && is_string($metadata['os_type'] ?? null) ? strtolower((string) $metadata['os_type']) : '';
 
         return $metaOs !== '' ? $metaOs : 'linux';
+    }
+
+    private function queueSwitchedGameSftpRebind(Instance $instance, string $root): void
+    {
+        $credential = $this->instanceSftpCredentialRepository->findOneByInstance($instance);
+        if ($credential === null || !$credential->isProvisioned() || $credential->getRootPath() === $root) {
+            return;
+        }
+
+        $credential->markProvisioningPending();
+        $this->entityManager->persist(new Job('instance.sftp.credentials.reset', [
+            'instance_id' => (string) $instance->getId(),
+            'customer_id' => (string) $instance->getCustomer()->getId(),
+            'agent_id' => $instance->getNode()->getId(),
+            'credential_id' => $credential->getId(),
+            'username' => $credential->getUsername(),
+            'one_time_password_secret' => $credential->getEncryptedPassword(),
+            'install_path' => $root,
+            'base_dir' => $this->resolveInstanceBaseDir($instance),
+            'root_path' => $root,
+            'preferred_backend' => 'PROFTPD_SFTP',
+            'os_type' => 'linux',
+            'rotate' => false,
+        ]));
     }
 
     private function queueAutoAccessProvisionIfNeeded(Instance $instance, Job $sourceJob): void
@@ -2683,7 +2807,7 @@ final class AgentApiController
             }
             $requestedPath = JsonMap::strings($payload)['instance_dir'] ?? '';
             try {
-                $currentPath = $this->resolveInstanceDir($instance);
+                $currentPath = $instance->getGameSwitchRoot() ?? $this->resolveInstanceDir($instance);
             } catch (\RuntimeException) {
                 return;
             }

@@ -42,7 +42,9 @@ final readonly class ContractCheckoutFlow
         }
         $product = $this->products->find($id);
         $site = $this->sites->resolve($request);
-        if (null === $site || null === $product || $product->getSiteId() !== $site->getId() || !$product->isActive() || !($public ? $product->isPublicActive() : $product->isCustomerActive()) || ($public && (!$product->getCategory()->isActive() || $product->getCategory()->getSiteId() !== $site->getId()))) {
+        if (null === $site || null === $product || $product->getSiteId() !== $site->getId()
+            || !$product->isActive() || !($public ? $product->isPublicActive() : $product->isCustomerActive())
+            || !$product->getCategory()->isActive() || $product->getCategory()->getSiteId() !== $site->getId()) {
             throw new NotFoundHttpException();
         }
         if ($public && $this->maintenance->resolve($request, $site)['active']) {
@@ -50,7 +52,8 @@ final readonly class ContractCheckoutFlow
         }
         $actor = RequestActor::user($request);
         $isPost = $request->isMethod('POST');
-        $input = JsonMap::strings($isPost ? $request->request->all() : $request->query->all());
+        $fields = $isPost ? $request->request->all() : $request->query->all();
+        $input = JsonMap::strings($fields);
         $intent = $request->query->getString('intent');
         $savedSelection = '' === $intent ? null : $this->selection->options($request, $product, $public, $intent);
         if (!$isPost && null !== $savedSelection) {
@@ -68,6 +71,11 @@ final readonly class ContractCheckoutFlow
         }
         $stage = $isPost ? ($input['stage'] ?? '') : '';
         try {
+            foreach (['game_template_id', 'billing_mode'] as $field) {
+                if (array_key_exists($field, $fields) && !is_string($fields[$field]) && !is_int($fields[$field])) {
+                    throw new \InvalidArgumentException('Bitte ein freigegebenes Spiel und eine verfügbare Abrechnung auswählen.');
+                }
+            }
             $provisioningNode = $product->getProvisioningNode();
             if ('gameserver' === $product->getKind()->value && null !== $provisioningNode) {
                 $this->directories->resolve($provisioningNode, (string) ($product->getProvisioningOptions()['instance_base_dir'] ?? ''));
@@ -113,7 +121,7 @@ final readonly class ContractCheckoutFlow
                     if (!$request->request->getBoolean('rental_terms')) {
                         throw new \InvalidArgumentException('Bitte die Vertrags- und Abrechnungsbedingungen bestätigen.');
                     }
-                    $contract = $this->contracts->order($actor, $product, $input, $request->request->getString('nonce'), $request->request->getString('digest'));
+                    $contract = $this->contracts->order($actor, $product, $input, $request->request->getString('nonce'), $request->request->getString('digest'), $request);
                     $this->selection->forget($request, $request->getPathInfo().('?intent='.$intent));
 
                     return new RedirectResponse(($public ? '/shop/contracts/' : '/marketplace/contracts/').($contract->getId() ?? 0), 303);
@@ -126,7 +134,42 @@ final readonly class ContractCheckoutFlow
         $availability = $this->capacity->inspect($product, $quote);
         $ready = $availability['orderable'] && false !== $domainAvailable && null !== $quote && (!in_array($product->getKind()->value, ['kvm', 'proxmox', 'webspace', 'domain'], true) || '' !== (string) $quote['hostname']) && (!$product->getKind()->isVirtualMachine() || '' !== (string) $quote['ssh_keys']);
 
-        return new Response($this->twig->render('shop/contracts/checkout.html.twig', $this->context($request, $public) + ['product' => $product, 'availability' => $availability, 'quote' => $quote, 'input' => $input, 'ready' => $ready, 'error' => $error, 'digest' => null !== $quote ? ContractQuote::digest($quote) : '', 'nonce' => bin2hex(random_bytes(16)), 'variants' => $this->variants->findBy(['product' => $product, 'active' => true], ['priceMonthlyCents' => 'ASC']), 'public_shop' => $public, 'domain_available' => $domainAvailable, 'selection_expired' => $selectionExpired, 'requires_account' => null === $actor, 'is_customer' => $actor?->isCustomer() ?? false, 'can_register' => $public && $this->settings->isRegistrationEnabled(), 'profile_required' => $profileRequired, 'billing' => $billing, 'billing_errors' => $billingErrors, 'billing_countries' => CustomerBillingDetails::COUNTRIES, 'billing_lengths' => CustomerBillingDetails::LENGTHS]), null !== $error || [] !== $billingErrors || ('order' === $stage && $profileRequired) ? 422 : 200, ['Cache-Control' => 'private, no-store']);
+        $games = $this->quotes->gameTemplates($product);
+        $selectedGame = null;
+        if ($quote !== null) {
+            foreach ($games as $game) {
+                if ($game->getId() === $quote['template_id']) {
+                    $selectedGame = $game;
+                    break;
+                }
+            }
+        }
+
+        return new Response($this->twig->render('shop/contracts/checkout.html.twig', $this->context($request, $public) + [
+            'product' => $product,
+            'availability' => $availability,
+            'quote' => $quote,
+            'input' => $input,
+            'games' => $games,
+            'selected_game' => $selectedGame,
+            'billing_modes' => $this->quotes->billingModes($product),
+            'ready' => $ready,
+            'error' => $error,
+            'digest' => $quote !== null ? ContractQuote::digest($quote) : '',
+            'nonce' => bin2hex(random_bytes(16)),
+            'variants' => $this->variants->findBy(['product' => $product, 'active' => true], ['priceMonthlyCents' => 'ASC']),
+            'public_shop' => $public,
+            'domain_available' => $domainAvailable,
+            'selection_expired' => $selectionExpired,
+            'requires_account' => $actor === null,
+            'is_customer' => $actor?->isCustomer() ?? false,
+            'can_register' => $public && $this->settings->isRegistrationEnabled(),
+            'profile_required' => $profileRequired,
+            'billing' => $billing,
+            'billing_errors' => $billingErrors,
+            'billing_countries' => CustomerBillingDetails::COUNTRIES,
+            'billing_lengths' => CustomerBillingDetails::LENGTHS,
+        ]), $error !== null || $billingErrors !== [] || ('order' === $stage && $profileRequired) ? 422 : 200, ['Cache-Control' => 'private, no-store']);
     }
 
     public function contract(Request $request, int $id, bool $public): Response
@@ -139,16 +182,25 @@ final readonly class ContractCheckoutFlow
         if (null === $contract || $contract->getCustomer()->getId() !== $actor->getId()) {
             throw new NotFoundHttpException();
         }
+        $cancellationError = null;
         if ($request->isMethod('POST')) {
             if (!$this->csrf->isTokenValid(new CsrfToken('rental-cancel-'.$id, $request->request->getString('_token')))) {
                 throw new AccessDeniedHttpException('Invalid CSRF token.');
             }
-            $this->contracts->cancel($contract, $actor, $request);
+            try {
+                $this->contracts->cancel($contract, $actor, $request);
 
-            return new RedirectResponse(($public ? '/shop/contracts/' : '/marketplace/contracts/').$id, 303);
+                return new RedirectResponse(($public ? '/shop/contracts/' : '/marketplace/contracts/').$id, 303);
+            } catch (\DomainException $exception) {
+                $cancellationError = $exception->getMessage();
+            }
         }
 
-        return new Response($this->twig->render('shop/contracts/detail.html.twig', $this->context($request, $public, 'contracts') + ['contract' => $contract, 'public_shop' => $public]));
+        return new Response($this->twig->render('shop/contracts/detail.html.twig', $this->context($request, $public, 'contracts') + [
+            'contract' => $contract,
+            'public_shop' => $public,
+            'cancellation_error' => $cancellationError,
+        ]), $cancellationError === null ? 200 : 409);
     }
 
     /** @return array<string,mixed> */

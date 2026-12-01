@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"easywi/agent/internal/jobs"
+	"easywi/agent/internal/system"
 )
 
 var (
@@ -535,6 +536,7 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 	startParams := payloadValue(job.Payload, "start_params")
 	requiredPortsRaw := payloadValue(job.Payload, "required_ports")
 	templateKey := payloadValue(job.Payload, "template_key", "game_key")
+	switchingGame := job.Type == gameSwitchJobType
 	cpuLimitValue := payloadValue(job.Payload, "cpu_limit")
 	ramLimitValue := payloadValue(job.Payload, "ram_limit")
 	autostart := parsePayloadBool(payloadValue(job.Payload, "autostart", "auto_start"), true)
@@ -613,6 +615,13 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 	if err := os.Chown(instanceDir, uid, gid); err != nil {
 		return failureResult(job.ID, fmt.Errorf("chown %s: %w", instanceDir, err))
 	}
+	if switchingGame && isGameserverProfilePath(instanceDir) {
+		// A newly created profile parent must be traversable by runuser.
+		profileParent := filepath.Dir(instanceDir)
+		if err := os.Chown(profileParent, uid, gid); err != nil {
+			return failureResult(job.ID, fmt.Errorf("chown gameserver profiles directory: %w", err))
+		}
+	}
 	if err := os.Chmod(userHomeDir, instanceDirMode); err != nil {
 		return failureResult(job.ID, fmt.Errorf("chmod %s: %w", userHomeDir, err))
 	}
@@ -620,6 +629,7 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 		return failureResult(job.ID, fmt.Errorf("chmod %s: %w", instanceDir, err))
 	}
 
+	installStarted := time.Now()
 	if prepareMinecraft {
 		if err := prepareManagedMinecraftInstall(instanceDir, osUsername, job.Payload, minecraftInstallProgress(job.ID, logSender)); err != nil {
 			return failureResult(job.ID, err)
@@ -1077,7 +1087,7 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 			return failureResult(job.ID, err)
 		}
 	}
-	startScriptPath, err := writeStartScriptInGameDir(userHomeDir, instanceDir, renderedStartParams)
+	startScriptPath, err := writeStartScriptInGameDir(gameserverScriptHome(userHomeDir, instanceDir), instanceDir, renderedStartParams)
 	if err != nil {
 		markSharedFailure(err)
 		return failureResult(job.ID, err)
@@ -1089,13 +1099,20 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 	if err != nil {
 		return failureResult(job.ID, err)
 	}
-	if err := os.WriteFile(unitPath, []byte(unitContent), instanceFileMode); err != nil {
-		markSharedFailure(err)
-		return failureResult(job.ID, fmt.Errorf("write systemd unit: %w", err))
-	}
-	if err := runCommand("systemctl", "daemon-reload"); err != nil {
-		markSharedFailure(err)
-		return failureResult(job.ID, err)
+	if switchingGame {
+		// Finish target preparation before stopping the current game or publishing its replacement.
+		if err := chownInstanceTreeNoFollow(instanceDir, osUsername, filepath.Join(instanceDir, gameserverProfilesDirectory)); err != nil {
+			return failureResult(job.ID, err)
+		}
+	} else {
+		if err := os.WriteFile(unitPath, []byte(unitContent), instanceFileMode); err != nil {
+			markSharedFailure(err)
+			return failureResult(job.ID, fmt.Errorf("write systemd unit: %w", err))
+		}
+		if err := runCommand("systemctl", "daemon-reload"); err != nil {
+			markSharedFailure(err)
+			return failureResult(job.ID, err)
+		}
 	}
 	if autostart {
 		_ = runCommand("systemctl", "enable", serviceName)
@@ -1118,13 +1135,15 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 		log.Printf("service_health_status=healthy service_name=%s", serviceName)
 	}
 
-	if err := chownInstanceTreeNoFollow(instanceDir, osUsername); err != nil {
-		markSharedFailure(err)
-		return failureResult(job.ID, err)
-	}
-	if err := chownInstanceTreeNoFollow(userHomeDir, osUsername); err != nil {
-		markSharedFailure(err)
-		return failureResult(job.ID, err)
+	if !switchingGame {
+		if err := chownInstanceTreeNoFollow(instanceDir, osUsername); err != nil {
+			markSharedFailure(err)
+			return failureResult(job.ID, err)
+		}
+		if err := chownInstanceTreeNoFollow(userHomeDir, osUsername); err != nil {
+			markSharedFailure(err)
+			return failureResult(job.ID, err)
+		}
 	}
 
 	maskedCommand := maskSensitiveValues(renderedStartParams, templateValues)
@@ -1156,6 +1175,17 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 	if sharedResult != "" {
 		resultOutput["shared_result"] = sharedResult
 		resultOutput["shared_key"] = sharedKey
+	}
+	if switchingGame {
+		resultOutput["install_path"] = instanceDir
+		resultOutput["template_id"] = payloadValue(job.Payload, "template_id")
+		resultOutput["status"] = "stopped"
+		if err := activateGameSwitchUnit(unitPath, serviceName, payloadValue(job.Payload, "source_install_path"), instanceDir, []byte(unitContent), resultOutput); err != nil {
+			return failureResult(job.ID, err)
+		}
+	}
+	if action == "install" {
+		system.ReleaseInstalledFilesFromPageCache(filepath.Dir(userHomeDir), instanceDir, installStarted)
 	}
 
 	return jobs.Result{

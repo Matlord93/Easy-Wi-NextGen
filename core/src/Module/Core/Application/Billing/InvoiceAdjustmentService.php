@@ -21,12 +21,12 @@ final readonly class InvoiceAdjustmentService
         $this->adjust($invoice, $amount, $reason, $actor, false);
     }
 
-    public function cancel(Invoice $invoice, string $reason, User $actor): void
+    public function cancel(Invoice $invoice, string $reason, ?User $actor): void
     {
         $this->adjust($invoice, null, $reason, $actor, true);
     }
 
-    private function adjust(Invoice $invoice, ?int $amount, string $reason, User $actor, bool $cancel): void
+    private function adjust(Invoice $invoice, ?int $amount, string $reason, ?User $actor, bool $cancel): void
     {
         if (trim($reason) === '' || mb_strlen($reason) > 255) {
             throw new \InvalidArgumentException('billing.invalid_cancellation');
