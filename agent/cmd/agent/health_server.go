@@ -74,7 +74,9 @@ func startServiceServer(ctx context.Context, cfg config.Config) {
 	})
 
 	mux := http.NewServeMux()
-	mux.Handle("/v1/console/live/", &liveconsole.Server{Agent: cfg.AgentID, Secret: cfg.Secret, SocketPath: systemdConsoleSocketPath})
+	mux.Handle("/v1/console/live/", &liveconsole.Server{
+		Agent: cfg.AgentID, Secret: cfg.Secret, SocketPath: systemdConsoleSocketPath, OpenJournal: openLiveConsoleJournal,
+	})
 	mux.HandleFunc("/v1/kvm/console/", withBearerAuth(cfg.Secret, handleKVMConsoleHTTP))
 	mux.Handle("/v1/servers/", fileServer.Handler())
 	mux.HandleFunc("/v1/webspaces/", makeWebspaceCompatHandler(fileServer.Handler(), cfg.FileBaseDir))

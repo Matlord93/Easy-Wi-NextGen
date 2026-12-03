@@ -160,7 +160,7 @@ final class CustomerDashboardController
                 'booked_cpu_cores' => (float) $instance->getCpuLimit(),
                 'booked_ram_bytes' => $instance->getRamLimit() * 1024 * 1024,
                 ...$disk,
-                'disk_usage_percent' => $disk['disk_limit_bytes'] > 0 && $disk['disk_measurement_state'] !== 'unknown' ? round($disk['disk_percent'], 1) : null,
+                'disk_usage_percent' => !$disk['disk_is_exclusive'] && $disk['disk_limit_bytes'] > 0 && $disk['disk_measurement_state'] !== 'unknown' ? round($disk['disk_percent'], 1) : null,
                 'cpu_percent' => $metrics['cpu_percent'] ?? null,
                 'mem_used_bytes' => $metrics['mem_used_bytes'] ?? null,
                 'metrics_reason' => $metrics['error_code'] ?? null,
@@ -223,7 +223,7 @@ final class CustomerDashboardController
      * @param Instance[] $instances
      * @param Webspace[] $webspaces
      * @param array<int, array{cpu_percent: ?float, mem_used_bytes: ?int, tasks_current: ?int, collected_at: \DateTimeImmutable, error_code: ?string}> $latestInstanceMetrics
-     * @return array{cpu: int|null, ram: int|null, disk: ?float, disk_used_bytes:int, disk_limit_bytes:int,disk_measurement_state:string,
+     * @return array{cpu: int|null, ram: int|null, disk: ?float, disk_used_bytes:int, disk_limit_bytes:int,disk_is_exclusive:bool,disk_measurement_state:string,
      * total_booked_cpu_cores:?float, total_used_cpu_cores:?float, total_cpu_percent:?float,
      * total_booked_ram_bytes:?int, total_used_ram_bytes:?int, total_ram_percent:?float}
      */
@@ -231,13 +231,15 @@ final class CustomerDashboardController
     {
         $diskLimitBytes = 0.0;
         $diskUsedBytes = 0.0;
+        $diskIsExclusive = false;
         $diskState = 'current';
         $rows = [];
 
         foreach ($instances as $instance) {
             $diskLimitBytes += (float) $instance->getDiskLimitBytes();
             $disk = $this->diskUsageFormatter->describeInstance($instance);
-            $diskUsedBytes += (float) $disk['disk_used_bytes'];
+            $diskUsedBytes += (float) ($disk['disk_used_bytes'] ?? 0);
+            $diskIsExclusive = $diskIsExclusive || $disk['disk_is_exclusive'];
             if ($disk['disk_measurement_state'] === 'unknown' || $diskState === 'current') {
                 $diskState = $disk['disk_measurement_state'];
             }
@@ -264,7 +266,8 @@ final class CustomerDashboardController
         return [
             'cpu' => isset($totals['total_cpu_percent']) ? (int) round($totals['total_cpu_percent']) : null,
             'ram' => isset($totals['total_ram_percent']) ? (int) round($totals['total_ram_percent']) : null,
-            'disk' => $diskState === 'unknown' ? null : $this->formatUsagePercent($diskUsedBytes, $diskLimitBytes),
+            'disk' => $diskIsExclusive || $diskState === 'unknown' ? null : $this->formatUsagePercent($diskUsedBytes, $diskLimitBytes),
+            'disk_is_exclusive' => $diskIsExclusive,
             'disk_measurement_state' => $diskState,
             'disk_used_bytes' => (int) $diskUsedBytes,
             'disk_limit_bytes' => (int) $diskLimitBytes,

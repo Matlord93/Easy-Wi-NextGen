@@ -9,6 +9,7 @@ use App\Module\Core\Domain\Entity\Agent;
 use App\Module\Core\Domain\Entity\Job;
 use App\Module\Gameserver\Application\GameServerPathResolver;
 use App\Module\Gameserver\Application\GameserverGameSwitcher;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Repository\AgentRepositoryInterface;
 use App\Repository\InstanceRepositoryInterface;
 use App\Repository\JobRepositoryInterface;
@@ -73,6 +74,11 @@ final readonly class DiskScanScheduler
                 'agent_id' => $instance->getNode()->getId(),
                 'instance_dir' => $path,
                 'base_dir' => $instance->getInstanceBaseDir() ?? dirname($path),
+                'disk_usage_mode' => match (true) {
+                    $instance->isSharedStorageEnabled(), $instance->getStorageMode() === GameserverStorageMode::Dedicated => 'dedicated',
+                    $instance->getStorageMode() === GameserverStorageMode::Shared => 'reflink',
+                    default => 'auto',
+                },
             ];
             $this->entityManager->persist(new Job('instance.disk.scan', $payload));
             $queuedScans++;

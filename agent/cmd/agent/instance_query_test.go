@@ -227,7 +227,7 @@ func (c *a2sMockConn) SetWriteDeadline(_ time.Time) error { c.writeDeadlineSet =
 func TestQueryA2SInfoRetryAfterTimeoutDoesNotExpireWrites(t *testing.T) {
 	conn := &a2sMockConn{}
 
-	_, err := queryA2SInfo(conn)
+	_, err := queryA2SInfo(context.Background(), conn)
 	if err == nil {
 		t.Fatalf("expected query error")
 	}
@@ -366,11 +366,12 @@ func TestPerformProtocolQueryValveSuccess(t *testing.T) {
 				_, _ = conn.WriteTo(payload, addr)
 				continue
 			}
-			if n >= 5 && buf[4] == 0x55 {
-				if n == 9 {
+			if n == 9 && buf[4] == 0x55 {
+				if bytes.Equal(buf[5:9], []byte{0xFF, 0xFF, 0xFF, 0xFF}) {
 					_, _ = conn.WriteTo([]byte{0xFF, 0xFF, 0xFF, 0xFF, 0x41, 0x01, 0x02, 0x03, 0x04}, addr)
 				} else {
-					_, _ = conn.WriteTo([]byte{0xFF, 0xFF, 0xFF, 0xFF, 0x44, 5}, addr)
+					_, _ = conn.WriteTo([]byte{0xFE, 0xFF, 0xFF, 0xFF, 0x01, 0, 0, 0, 2, 0, 0xE0, 0x04, 0x44}, addr)
+					_, _ = conn.WriteTo([]byte{0xFE, 0xFF, 0xFF, 0xFF, 0x01, 0, 0, 0, 2, 1, 0xE0, 0x04, 6}, addr)
 				}
 			}
 		}
@@ -383,6 +384,9 @@ func TestPerformProtocolQueryValveSuccess(t *testing.T) {
 	}
 	if resp.Data.Map != "de_dust2" {
 		t.Fatalf("map=%q", resp.Data.Map)
+	}
+	if resp.Data.PlayersOnline == nil || *resp.Data.PlayersOnline != 6 {
+		t.Fatalf("expected player count from the split reply, got %+v", resp.Data)
 	}
 }
 
@@ -486,6 +490,24 @@ func TestQueryA2SInfoHandlesChallenge(t *testing.T) {
 }
 
 func TestQueryA2SInfoHandlesSplitPackets(t *testing.T) {
+	for _, variant := range []struct {
+		name        string
+		sizeFirst   bool
+		sizeSecond  bool
+		innerHeader bool
+	}{
+		{name: "first fragment size", sizeFirst: true},
+		{name: "size in both fragments and nested header", sizeFirst: true, sizeSecond: true, innerHeader: true},
+		{name: "no size"},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			testQueryA2SSplitPackets(t, variant.sizeFirst, variant.sizeSecond, variant.innerHeader)
+		})
+	}
+}
+
+func testQueryA2SSplitPackets(t *testing.T, sizeFirst, sizeSecond, innerHeader bool) {
+	t.Helper()
 	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen udp: %v", err)
@@ -509,10 +531,20 @@ func TestQueryA2SInfoHandlesSplitPackets(t *testing.T) {
 			full := []byte{0x49, 0x11}
 			full = append(full, []byte("srv\x00l4d_hospital\x00folder\x00game\x00")...)
 			full = append(full, []byte{0xDA, 0x02, 8, 16, 0, 'd', 'l', 0, 1}...)
-			part1 := append([]byte{0xFE, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x10, 0x00}, full[:12]...)
-			part2 := append([]byte{0xFE, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00, 0x02, 0x01}, full[12:]...)
-			_, _ = conn.WriteTo(part1, addr)
-			_, _ = conn.WriteTo(part2, addr)
+			if innerHeader {
+				full = append([]byte{0xFF, 0xFF, 0xFF, 0xFF}, full...)
+			}
+			first := []byte{0xFE, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00}
+			second := []byte{0xFE, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00, 0x02, 0x01}
+			if sizeFirst {
+				first = append(first, 0xE0, 0x04)
+			}
+			if sizeSecond {
+				second = append(second, 0xE0, 0x04)
+			}
+			// The second data fragment may arrive before the first over UDP.
+			_, _ = conn.WriteTo(append(second, full[12:]...), addr)
+			_, _ = conn.WriteTo(append(first, full[:12]...), addr)
 		}
 	}()
 
@@ -521,8 +553,67 @@ func TestQueryA2SInfoHandlesSplitPackets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("queryA2S: %v", err)
 	}
-	if payload["map"] != "l4d_hospital" {
-		t.Fatalf("map=%q", payload["map"])
+	if payload["map"] != "l4d_hospital" || payload["players"] != "8" || payload["max_players"] != "16" {
+		t.Fatalf("unexpected A2S data: %v", payload)
+	}
+}
+
+func TestPerformProtocolQueryValveUsesInfoWhenPlayerListIsUnavailable(t *testing.T) {
+	for _, timeout := range []time.Duration{time.Second, 250 * time.Millisecond} {
+		t.Run(timeout.String(), func(t *testing.T) {
+			testQueryA2SWithUnavailablePlayerList(t, timeout, false)
+		})
+	}
+	t.Run("partial split reply", func(t *testing.T) {
+		testQueryA2SWithUnavailablePlayerList(t, time.Second, true)
+	})
+}
+
+func testQueryA2SWithUnavailablePlayerList(t *testing.T, timeout time.Duration, partialReply bool) {
+	t.Helper()
+	listener, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	sentPartial := make(chan struct{})
+	go func() {
+		request := make([]byte, 64)
+		length, address, err := listener.ReadFrom(request)
+		if err != nil || length < 5 || request[4] != 0x54 {
+			return
+		}
+		info := append([]byte{0xFF, 0xFF, 0xFF, 0xFF, 0x49, 0x11}, []byte("srv\x00map\x00folder\x00game\x00")...)
+		info = append(info, 0xDA, 0x02, 5, 20)
+		_, _ = listener.WriteTo(info, address)
+		if !partialReply {
+			return
+		}
+		length, address, err = listener.ReadFrom(request)
+		if err != nil || length != 9 || request[4] != 0x55 {
+			return
+		}
+		_, _ = listener.WriteTo([]byte{0xFF, 0xFF, 0xFF, 0xFF, 0x41, 1, 2, 3, 4}, address)
+		length, address, err = listener.ReadFrom(request)
+		if err != nil || length != 9 || request[4] != 0x55 {
+			return
+		}
+		_, _ = listener.WriteTo([]byte{0xFE, 0xFF, 0xFF, 0xFF, 1, 0, 0, 0, 2, 0, 0xE0, 0x04, 0x44, 6}, address)
+		close(sentPartial)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	port := listener.LocalAddr().(*net.UDPAddr).Port
+	response := performProtocolQuery(ctx, "steam_a2s", "127.0.0.1", port, "test", &queryHTTPDebug{})
+	if !response.OK || response.Data == nil || response.Data.PlayersOnline == nil || *response.Data.PlayersOnline != 5 {
+		t.Fatalf("expected successful INFO with five players, got %+v", response)
+	}
+	if partialReply {
+		select {
+		case <-sentPartial:
+		default:
+			t.Fatal("expected test server to send a partial player list")
+		}
 	}
 }
 

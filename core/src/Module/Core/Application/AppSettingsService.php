@@ -7,6 +7,7 @@ namespace App\Module\Core\Application;
 use App\Infrastructure\Config\JsonMap;
 
 use App\Module\Core\Domain\Entity\AppSetting;
+use App\Module\Core\Domain\Enum\ActivityLogMode;
 use App\Module\Core\Domain\Enum\MailBackend;
 use App\Module\Gameserver\Application\ConsoleCommandSettings;
 use App\Repository\AppSettingRepository;
@@ -36,6 +37,11 @@ final class AppSettingsService implements ConsoleCommandSettings, AppSettingsSer
     public const string KEY_GAMESERVER_MAX_SLOTS = 'gameserver_max_slots';
     public const string KEY_GAMESERVER_SHOW_PORT_RANGE = 'gameserver_show_port_range';
     public const string KEY_GAMESERVER_ALLOW_START_STOP = 'gameserver_allow_start_stop';
+    public const string KEY_GAMESERVER_DEPOT_CHECK_ENABLED = 'gameserver_depot_check_enabled';
+    public const string KEY_GAMESERVER_DEPOT_CHECK_TIME = 'gameserver_depot_check_time';
+    public const string KEY_GAMESERVER_DEPOT_AUTO_APPLY = 'gameserver_depot_auto_apply';
+    public const string DEFAULT_GAMESERVER_DEPOT_CHECK_TIME = '04:00';
+    public const string GAMESERVER_DEPOT_CHECK_TIME_PATTERN = '/\A(?:[01][0-9]|2[0-3]):[0-5][0-9]\z/';
     public const string KEY_CUSTOMER_DATA_MANAGER_ENABLED = 'customer_data_manager_enabled';
     public const string KEY_CUSTOMER_FILE_PUSH_ENABLED = 'customer_file_push_enabled';
     public const string KEY_CUSTOMER_CONSOLE_LABEL = 'customer_console_label';
@@ -97,6 +103,7 @@ final class AppSettingsService implements ConsoleCommandSettings, AppSettingsSer
     public const string KEY_PRIVACY_GDPR_LAST_STATUS = 'privacy_gdpr_last_status';
     public const string KEY_PRIVACY_GDPR_LAST_ERROR = 'privacy_gdpr_last_error';
     public const string KEY_DATABASE_LOGGING_STORE_ROUTINE = 'database_logging_store_routine';
+    public const string KEY_ACTIVITY_LOG_MODE = 'activity_log_mode';
     public const string KEY_JOB_HISTORY_MODE = 'job_history_mode';
     public const string KEY_DATABASE_LOGGING_ROUTINE_RETENTION_DAYS = 'database_logging_routine_retention_days';
     public const string KEY_DATABASE_LOGGING_ERROR_RETENTION_DAYS = 'database_logging_error_retention_days';
@@ -151,6 +158,9 @@ TWIG;
         self::KEY_GAMESERVER_MAX_SLOTS => 128,
         self::KEY_GAMESERVER_SHOW_PORT_RANGE => true,
         self::KEY_GAMESERVER_ALLOW_START_STOP => true,
+        self::KEY_GAMESERVER_DEPOT_CHECK_ENABLED => true,
+        self::KEY_GAMESERVER_DEPOT_CHECK_TIME => self::DEFAULT_GAMESERVER_DEPOT_CHECK_TIME,
+        self::KEY_GAMESERVER_DEPOT_AUTO_APPLY => false,
         self::KEY_CUSTOMER_DATA_MANAGER_ENABLED => true,
         self::KEY_CUSTOMER_FILE_PUSH_ENABLED => true,
         self::KEY_CUSTOMER_CONSOLE_LABEL => null,
@@ -212,6 +222,7 @@ TWIG;
         self::KEY_PRIVACY_GDPR_LAST_STATUS => null,
         self::KEY_PRIVACY_GDPR_LAST_ERROR => null,
         self::KEY_DATABASE_LOGGING_STORE_ROUTINE => false,
+        self::KEY_ACTIVITY_LOG_MODE => ActivityLogMode::All->value,
         self::KEY_JOB_HISTORY_MODE => 'all',
         self::KEY_DATABASE_LOGGING_ROUTINE_RETENTION_DAYS => 30,
         self::KEY_DATABASE_LOGGING_ERROR_RETENTION_DAYS => 180,
@@ -241,6 +252,7 @@ TWIG;
 
     /** @var Settings|null */
     private ?array $cachedSettings = null;
+    private ?ActivityLogMode $cachedActivityLogMode = null;
 
     public function __construct(
         private readonly AppSettingRepository $repository,
@@ -283,9 +295,29 @@ TWIG;
     }
 
     #[\Override]
+    public function getActivityLogMode(): ActivityLogMode
+    {
+        if ($this->cachedSettings !== null) {
+            return ActivityLogMode::fromSetting($this->cachedSettings[self::KEY_ACTIVITY_LOG_MODE] ?? null);
+        }
+
+        if ($this->cachedActivityLogMode === null) {
+            try {
+                $setting = $this->repository->find(self::KEY_ACTIVITY_LOG_MODE);
+                $this->cachedActivityLogMode = ActivityLogMode::fromSetting($setting?->getValue());
+            } catch (\Exception) {
+                $this->cachedActivityLogMode = ActivityLogMode::All;
+            }
+        }
+
+        return $this->cachedActivityLogMode;
+    }
+
+    #[\Override]
     public function reset(): void
     {
         $this->cachedSettings = null;
+        $this->cachedActivityLogMode = null;
         // Re-read settings changed by another request without detaching jobs or
         // domain entities that the next scheduler pass still needs to process.
         foreach ($this->entityManager->getUnitOfWork()->getIdentityMap()[AppSetting::class] ?? [] as $setting) {
@@ -791,8 +823,20 @@ TWIG;
                 $value = (bool) $value;
             }
 
+            if ($key === self::KEY_GAMESERVER_DEPOT_CHECK_ENABLED || $key === self::KEY_GAMESERVER_DEPOT_AUTO_APPLY) {
+                $value = filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? $default;
+            }
+
+            if ($key === self::KEY_GAMESERVER_DEPOT_CHECK_TIME) {
+                $value = is_string($value) && preg_match(self::GAMESERVER_DEPOT_CHECK_TIME_PATTERN, $value) === 1 ? $value : $default;
+            }
+
             if ($key === self::KEY_MAIL_BACKEND) {
                 $value = MailBackend::normalize($value)->value;
+            }
+
+            if ($key === self::KEY_ACTIVITY_LOG_MODE) {
+                $value = ActivityLogMode::fromSetting($value)->value;
             }
 
             if ($key === self::KEY_JOB_HISTORY_MODE) {

@@ -139,6 +139,13 @@ final class QueryResultNormalizer
                 'version' => false,
                 'motd' => false,
             ],
+            'satisfactory' => [
+                'players' => false,
+                'slots' => false,
+                'map' => false,
+                'version' => true,
+                'motd' => false,
+            ],
             'minecraft_java' => [
                 'players' => true,
                 'slots' => true,

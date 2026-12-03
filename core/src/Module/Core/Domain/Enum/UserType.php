@@ -8,7 +8,9 @@ enum UserType: string
 {
     case Admin = 'admin';
     case Superadmin = 'superadmin';
+    case AdminStaff = 'admin_staff';
     case Reseller = 'reseller';
+    case ShopStaff = 'shop_staff';
     case Customer = 'customer';
 
     public function isAdmin(): bool

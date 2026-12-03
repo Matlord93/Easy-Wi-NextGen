@@ -11,6 +11,8 @@ use App\Module\Core\Domain\Entity\Template;
 /** Official Valheim CLI settings; custom scripts retain their own arguments. */
 final class ValheimServerSetup
 {
+    public const string STOCK_LINUX_START = '{{INSTANCE_DIR}}/valheim_server.x86_64 -name "{{SERVER_NAME}}" -port {{PORT_GAME}} -world "{{WORLD_NAME}}" -password "{{SERVER_PASSWORD}}" -public 1';
+
     private const ARGUMENTS = [
         'VALHEIM_PUBLIC' => '-public',
         'VALHEIM_CROSSPLAY' => '-crossplay',
@@ -38,6 +40,21 @@ final class ValheimServerSetup
         $binary = strtolower(basename(str_replace('\\', '/', '' !== ($match[1] ?? '') ? $match[1] : ($match[2] ?? ''))));
 
         return in_array($binary, ['valheim_server.x86_64', 'valheim_server.exe'], true);
+    }
+
+    public static function usesCrossplay(Instance $instance): bool
+    {
+        $template = $instance->getTemplate();
+        if (!self::supports($template)) {
+            return false;
+        }
+
+        $configured = JsonMap::strings($instance->getSetupVars())['VALHEIM_CROSSPLAY'] ?? null;
+        if ($configured !== null) {
+            return $configured === '1';
+        }
+
+        return 1 === preg_match(self::pattern('-crossplay', false), $template->getStartParams());
     }
 
     /** @return array<string,array{label:string,type:string,required:bool,scope:string,validation:array<string,mixed>,helptext:string}> */

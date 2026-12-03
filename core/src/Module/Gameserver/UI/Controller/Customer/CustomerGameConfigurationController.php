@@ -10,6 +10,7 @@ use App\Module\Core\Application\Exception\RemoteFileException;
 use App\Module\Core\Application\FileServiceClient;
 use App\Module\Core\Attribute\RequiresModule;
 use App\Module\Core\Domain\Entity\Instance;
+use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Gameserver\Application\Configuration\EnshroudedBanList;
 use App\Module\Gameserver\Application\Configuration\EnshroudedConfiguration;
 use App\Module\Gameserver\Application\Configuration\EnshroudedRoleConfiguration;
@@ -23,8 +24,10 @@ use App\Module\Gameserver\Application\Configuration\StructuredGameConfiguration;
 use App\Module\Gameserver\Application\Configuration\VRisingGameConfiguration;
 use App\Module\Gameserver\Application\Configuration\VRisingHostConfiguration;
 use App\Module\Gameserver\Application\Configuration\VRisingProgressionConfiguration;
+use App\Module\Gameserver\Application\GameserverRuntimeJobs;
 use App\Module\Gameserver\Application\MinecraftConfigurationPolicy;
 use App\Module\Gameserver\Application\GameserverGameSwitcher;
+use App\Module\Gameserver\Application\WindroseSharedConfiguration;
 use App\Repository\InstanceRepositoryInterface;
 use App\Repository\JobRepositoryInterface;
 use Doctrine\ORM\EntityManagerInterface;
@@ -82,6 +85,13 @@ final readonly class CustomerGameConfigurationController
             $definition = $definitions[$path] ?? null;
             if (null === $definition) {
                 return new JsonResponse(['message' => 'Diese Konfigurationsdatei gehört nicht zum gewählten Spiel.'], 404);
+            }
+            if (!$request->isMethod('GET') && WindroseSharedConfiguration::managesConfig($instance, $path)
+                && ($instance->getStatus() === InstanceStatus::Running
+                    || $this->jobs->findLatestActiveByTypesAndInstanceId([
+                        'instance.stop', ...GameserverRuntimeJobs::REQUIRING_ACTIVE_SERVICE,
+                    ], $id) !== null)) {
+                return new JsonResponse(['message' => $this->translator->trans('windrose_config_stop_first', [], 'gameserver_depot')], JsonResponse::HTTP_CONFLICT);
             }
             if ($request->isMethod('POST')) {
                 if (VRisingHostConfiguration::canInitialize($instance, $path) || VRisingGameConfiguration::canInitialize($instance, $path)) {

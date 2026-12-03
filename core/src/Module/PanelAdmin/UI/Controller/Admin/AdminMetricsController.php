@@ -6,10 +6,10 @@ namespace App\Module\PanelAdmin\UI\Controller\Admin;
 
 use App\Infrastructure\Config\JsonArray;
 use App\Infrastructure\Http\RequestActor;
+use App\Module\Core\Application\ApiErrorResponseFactory;
 use App\Module\Core\Application\MetricsLiveBuffer;
 use App\Module\Core\Domain\Entity\Agent;
 use App\Module\Core\Domain\Entity\Instance;
-use App\Module\Core\Domain\Entity\User;
 use App\Repository\AgentRepositoryInterface;
 use App\Repository\InstanceMetricSampleRepository;
 use App\Repository\InstanceRepositoryInterface;
@@ -18,6 +18,9 @@ use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
+use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\Routing\Attribute\Route;
 use Twig\Environment;
 use Symfony\Contracts\Translation\TranslatorInterface;
@@ -36,34 +39,42 @@ final class AdminMetricsController
         #[\Symfony\Component\DependencyInjection\Attribute\Autowire('%app.status_stale_grace_seconds%')]
         private readonly int $heartbeatGraceSeconds,
         private readonly TranslatorInterface $translator,
+        private readonly ApiErrorResponseFactory $apiErrors,
     ) {
     }
 
     /**
-     * Live metrics endpoint — reads from Redis buffer, never from DB.
-     * Poll this from the dashboard frontend to get real-time data without
-     * adding read pressure to the metrics_samples table.
+     * Read samples from the live cache without querying the metrics history table.
      */
     #[Route(path: '/live', name: 'admin_metrics_live', methods: ['GET'])]
     public function live(Request $request): JsonResponse
     {
-        if (!$this->isAdmin($request)) {
-            return new JsonResponse(['error' => 'Forbidden.'], Response::HTTP_FORBIDDEN);
+        $admin = RequestActor::panelAdmin($request);
+        if ($admin === null) {
+            return $this->apiErrors->create($request, new AccessDeniedHttpException());
         }
 
-        $agentId = trim($request->query->getString('agent', ''));
-        if ($agentId === '') {
-            return new JsonResponse(['error' => 'agent parameter required.'], Response::HTTP_BAD_REQUEST);
+        $agentId = $request->query->all()['agent'] ?? null;
+        if (!is_string($agentId) || '' === trim($agentId)) {
+            $message = $this->translator->trans('api_problem_agent_parameter_required', [], 'portal');
+
+            return $this->apiErrors->create($request, new BadRequestHttpException($message));
         }
 
-        $agent = $this->agentRepository->find($agentId);
+        $agent = $this->agentRepository->find(trim($agentId));
 
         if ($agent === null) {
-            return new JsonResponse(['error' => 'Agent not found.'], Response::HTTP_NOT_FOUND);
+            $message = $this->translator->trans('form_error_agent_not_found', [], 'portal');
+
+            return $this->apiErrors->create($request, new NotFoundHttpException($message));
         }
 
         $samples = $this->liveBuffer->fetchSamples($agent);
-        $heartbeat = $agent->getLastHeartbeatStats() ?? [];
+        $current = JsonArray::fromValue(($agent->getLastHeartbeatStats() ?? [])['metrics'] ?? null);
+        if (!$admin->isAdmin()) {
+            $current = $this->projectCurrentMetrics($current);
+            $samples = array_map($this->projectLiveSample(...), $samples);
+        }
         $lastSeenAt = $agent->getLastHeartbeatAt();
 
         return new JsonResponse([
@@ -71,16 +82,22 @@ final class AdminMetricsController
             'agent_name' => $agent->getName(),
             'last_seen_at' => $lastSeenAt?->format(\DateTimeInterface::ATOM),
             'online' => $lastSeenAt !== null && (time() - $lastSeenAt->getTimestamp()) <= $this->heartbeatGraceSeconds,
-            'current' => is_array($heartbeat['metrics'] ?? null) ? $heartbeat['metrics'] : null,
+            'current' => $current,
             'samples' => $samples,
-        ]);
+        ], headers: ['Cache-Control' => 'private, no-store']);
     }
 
     #[Route(path: '', name: 'admin_metrics', methods: ['GET'])]
     public function index(Request $request): Response
     {
-        if (!$this->isAdmin($request)) {
+        $admin = RequestActor::panelAdmin($request);
+        if ($admin === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
+        }
+        $showCustomerContext = $admin->isAdmin();
+        if (!$showCustomerContext) {
+            // The common language switcher also rebuilds links from these parameters.
+            $request->query->remove('customer');
         }
 
         $tab = $request->query->getString('tab', 'host');
@@ -100,7 +117,7 @@ final class AdminMetricsController
             'id' => $selectedInstance->getId(),
             'booked_cpu_cores' => (float) $selectedInstance->getCpuLimit(),
             'booked_ram_mb' => $selectedInstance->getRamLimit(),
-            'customer_email' => $selectedInstance->getCustomer()->getEmail(),
+            'customer_email' => $showCustomerContext ? $selectedInstance->getCustomer()->getEmail() : null,
             'node_id' => $selectedInstance->getNode()->getId(),
             'node_name' => $selectedInstance->getNode()->getName(),
         ];
@@ -144,7 +161,7 @@ final class AdminMetricsController
         $instanceBrowsePages = 1;
 
         try {
-            if ($selectedAgent !== null) {
+            if ($tab === 'host' && $selectedAgent !== null) {
                 $aggregate = $this->metricSampleRepository->fetchAggregateSnapshotForAgentSince($selectedAgent, $since);
                 $totalSamples = $aggregate['count'];
                 $recentSamples = $this->metricSampleRepository->findRecentSamplesForAgentSince($selectedAgent, $since, $page, $perPage);
@@ -152,24 +169,26 @@ final class AdminMetricsController
                 $hostTotalPages = max(1, (int) ceil(max(1, $totalSamples) / $perPage));
             }
 
-            $instanceFilterValue = ctype_digit($selectedInstanceId) ? (int) $selectedInstanceId : null;
-            $instanceBrowseRows = $this->instanceMetricSampleRepository->findAdminBrowseRows(
-                $since,
-                $page,
-                $perPage,
-                $nodeFilter !== '' ? $nodeFilter : null,
-                $customerFilter !== '' ? $customerFilter : null,
-                $instanceFilterValue,
-            );
-            $instanceBrowseTotal = $this->instanceMetricSampleRepository->countAdminBrowseRows(
-                $since,
-                $nodeFilter !== '' ? $nodeFilter : null,
-                $customerFilter !== '' ? $customerFilter : null,
-                $instanceFilterValue,
-            );
-            $instanceBrowsePages = max(1, (int) ceil(max(1, $instanceBrowseTotal) / $perPage));
+            if ($tab === 'instances') {
+                $instanceFilterValue = ctype_digit($selectedInstanceId) ? (int) $selectedInstanceId : null;
+                $instanceBrowseRows = $this->instanceMetricSampleRepository->findAdminBrowseRows(
+                    $since,
+                    $page,
+                    $perPage,
+                    $nodeFilter !== '' ? $nodeFilter : null,
+                    $customerFilter !== '' ? $customerFilter : null,
+                    $instanceFilterValue,
+                );
+                $instanceBrowseTotal = $this->instanceMetricSampleRepository->countAdminBrowseRows(
+                    $since,
+                    $nodeFilter !== '' ? $nodeFilter : null,
+                    $customerFilter !== '' ? $customerFilter : null,
+                    $instanceFilterValue,
+                );
+                $instanceBrowsePages = max(1, (int) ceil(max(1, $instanceBrowseTotal) / $perPage));
+            }
 
-            if ($selectedInstance !== null) {
+            if ($tab === 'instances' && $selectedInstance !== null) {
                 $instanceMetricAggregate = $this->instanceMetricSampleRepository->fetchAggregateForInstanceSince($selectedInstance, $since);
                 $instanceMetricTotal = $instanceMetricAggregate['count'];
                 $instanceMetricRecent = $this->instanceMetricSampleRepository->findRecentForInstanceSince($selectedInstance, $since, $page, $perPage);
@@ -195,14 +214,17 @@ final class AdminMetricsController
         $latest = $recentSamples !== [] ? $recentSamples[0] : null;
         $latestTemperature = $this->extractTemperatureCelsius($latest);
 
-        try {
-            $instances = $this->instanceRepository->findBy([], ['createdAt' => 'DESC'], 200);
-        } catch (\Throwable $exception) {
-            $this->logger->error('admin.metrics.instances_failed', [
-                'message' => $exception->getMessage(),
-            ]);
-            $instances = [];
-            $loadError = $loadError ?? 'instances';
+        $instances = [];
+        if ($tab === 'instances') {
+            try {
+                $instances = $this->instanceRepository->findBy([], ['createdAt' => 'DESC'], 200);
+            } catch (\Throwable $exception) {
+                $this->logger->error('admin.metrics.instances_failed', [
+                    'message' => $exception->getMessage(),
+                ]);
+                $instances = [];
+                $loadError = $loadError ?? 'instances';
+            }
         }
 
 
@@ -248,6 +270,7 @@ final class AdminMetricsController
             'selectedInstance' => $selectedInstanceView,
             'nodeFilter' => $nodeFilter,
             'customerFilter' => $customerFilter,
+            'showCustomerContext' => $showCustomerContext,
             'window' => $window,
             'page' => $page,
             'perPage' => $perPage,
@@ -293,10 +316,49 @@ final class AdminMetricsController
         ]));
     }
 
-    private function isAdmin(Request $request): bool
+    /**
+     * @param array<array-key, mixed>|null $metrics
+     * @return array<string, array<string, ?float>>|null
+     */
+    private function projectCurrentMetrics(?array $metrics): ?array
     {
-        $actor = RequestActor::user($request);
-        return $actor instanceof User && $actor->isAdmin();
+        if ($metrics === null) {
+            return null;
+        }
+
+        $projection = [];
+        foreach (['cpu', 'memory', 'disk'] as $name) {
+            $resource = JsonArray::orEmpty($metrics[$name] ?? null);
+            $projection[$name] = ['percent' => $this->numericValue($resource['percent'] ?? null)];
+        }
+        $network = JsonArray::orEmpty($metrics['net'] ?? null);
+        $projection['net'] = [
+            'bytes_sent' => $this->numericValue($network['bytes_sent'] ?? null),
+            'bytes_recv' => $this->numericValue($network['bytes_recv'] ?? null),
+        ];
+
+        return $projection;
+    }
+
+    /**
+     * @param array<string, mixed> $sample
+     * @return array{ts: ?string, cpu: ?float, mem: ?float, disk: ?float, net_sent: ?float, net_recv: ?float}
+     */
+    private function projectLiveSample(array $sample): array
+    {
+        $timestamp = isset($sample['ts']) && is_string($sample['ts']) ? $sample['ts'] : null;
+        $recorded = $timestamp !== null && !str_contains($timestamp, "\0")
+            ? \DateTimeImmutable::createFromFormat(\DateTimeInterface::ATOM, $timestamp)
+            : false;
+
+        return [
+            'ts' => $recorded === false ? null : $recorded->format(\DateTimeInterface::ATOM),
+            'cpu' => $this->numericValue($sample['cpu'] ?? null),
+            'mem' => $this->numericValue($sample['mem'] ?? null),
+            'disk' => $this->numericValue($sample['disk'] ?? null),
+            'net_sent' => $this->numericValue($sample['net_sent'] ?? null),
+            'net_recv' => $this->numericValue($sample['net_recv'] ?? null),
+        ];
     }
 
     /**
@@ -504,7 +566,9 @@ final class AdminMetricsController
 
     private function numericValue(mixed $value): ?float
     {
-        return is_numeric($value) ? (float) $value : null;
+        $numeric = is_numeric($value) ? (float) $value : null;
+
+        return $numeric !== null && is_finite($numeric) ? $numeric : null;
     }
 
     /**

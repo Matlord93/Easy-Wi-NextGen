@@ -8,6 +8,7 @@ use App\Infrastructure\Doctrine\EntityIdentifier;
 use App\Infrastructure\Config\JsonArray;
 use App\Infrastructure\Config\JsonMap;
 use App\Infrastructure\Config\ScalarValue;
+use App\Infrastructure\Http\ApiReadPage;
 use App\Infrastructure\Http\RequestActor;
 
 use App\Message\InstanceActionMessage;
@@ -23,8 +24,10 @@ use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Enum\BackupDestinationType;
 use App\Module\Core\Domain\Enum\BackupTargetType;
+use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Core\UI\Api\ResponseEnvelopeFactory;
 use App\Module\Core\UI\Api\ResponseEnvelopeFactoryInterface;
+use App\Module\PanelAdmin\UI\StaffInventoryView;
 use App\Repository\BackupDefinitionRepository;
 use App\Repository\BackupRepository;
 use App\Repository\BackupTargetRepository;
@@ -66,8 +69,12 @@ final class AdminBackupController
     }
 
     #[Route(path: '', name: 'admin_backups_overview', methods: ['GET'])]
-    public function overview(Request $request): Response
+    public function overview(Request $request, StaffInventoryView $inventoryView): Response
     {
+        $actor = RequestActor::panelAdmin($request);
+        if ($actor !== null && $actor->getType() === UserType::AdminStaff) {
+            return $this->staffInventory($request, $inventoryView);
+        }
         $this->requireAdmin($request);
 
         $backups = $this->backupRepository->findBy([], ['createdAt' => 'DESC'], 100);
@@ -93,6 +100,36 @@ final class AdminBackupController
             ], $backups),
             'targets' => array_map(fn (BackupTarget $target): array => $this->normalizeTarget($target), $targets),
         ]));
+    }
+
+    private function staffInventory(Request $request, StaffInventoryView $inventoryView): Response
+    {
+        $page = ApiReadPage::fromRequest($request);
+        /** @var list<array<string, mixed>> $rows */
+        $rows = $this->backupRepository->createQueryBuilder('backup')
+            ->select(
+                'backup.id AS id',
+                'definition.targetType AS resource_type',
+                'backup.status AS backup_status',
+                'backup.sizeBytes AS size_bytes',
+                'backup.createdAt AS created_at',
+                'backup.completedAt AS completed_at',
+            )
+            ->join('backup.definition', 'definition')
+            ->orderBy('backup.id', 'DESC')
+            ->setFirstResult($page->offset)
+            ->setMaxResults($page->limit + 1)
+            ->getQuery()
+            ->getScalarResult();
+
+        return $inventoryView->render('admin_backups_overview', 'backup-system', 'inventory.title.backups', [
+            'id' => 'inventory.column.id',
+            'resource_type' => 'inventory.column.resource_type',
+            'backup_status' => 'inventory.column.status',
+            'size_bytes' => 'inventory.column.size_bytes',
+            'created_at' => 'inventory.column.created_at',
+            'completed_at' => 'inventory.column.completed_at',
+        ], $rows, $page);
     }
 
     #[Route(path: '/targets', name: 'admin_backups_targets', methods: ['GET'])]

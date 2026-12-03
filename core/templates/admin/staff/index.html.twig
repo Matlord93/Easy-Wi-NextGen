@@ -1,0 +1,21 @@
+{% extends 'admin/base.html.twig' %}
+
+{% set pageTitle = 'staff_home.title'|trans({}, 'permission_groups') %}
+
+{% block content %}
+    {% set links = staffItems|filter((item, route) => route != 'admin_staff_home') %}
+
+    <section class="ng-card ng-card--padded">
+        <h1>{{ pageTitle }}</h1>
+        {% if links is empty %}
+            <p>{{ 'staff_home.empty'|trans({}, 'permission_groups') }}</p>
+        {% else %}
+            <p>{{ 'staff_home.intro'|trans({}, 'permission_groups') }}</p>
+            <ul class="pm-module-tabs">
+                {% for item in links %}
+                    <li><a class="ui-button ui-button--ghost" href="{{ item.href }}">{{ item.label }}</a></li>
+                {% endfor %}
+            </ul>
+        {% endif %}
+    </section>
+{% endblock %}

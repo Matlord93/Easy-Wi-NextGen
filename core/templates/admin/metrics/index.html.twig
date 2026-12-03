@@ -6,6 +6,8 @@
 
 {% block content %}
 {% set locale = page_locale() %}
+{% set instanceParams = {tab: 'instances', node: nodeFilter, instance: selectedInstanceId, window: window, per_page: perPage} %}
+{% if showCustomerContext %}{% set instanceParams = instanceParams|merge({customer: customerFilter}) %}{% endif %}
 
 {# ── Hero ── #}
 <div class="ng-card" style="overflow:hidden;">
@@ -58,7 +60,7 @@
                     class="ui-button {{ tab == 'host' ? 'ui-button--primary' : 'ui-button--ghost' }} ui-button--sm"
                 >{{ t('admin_metrics_tab_host', locale) }}</a>
                 <a
-                    href="{{ path('admin_metrics', {tab: 'instances', node: nodeFilter, customer: customerFilter, instance: selectedInstanceId, window: window, per_page: perPage, page: 1}) }}"
+                    href="{{ path('admin_metrics', instanceParams|merge({page: 1})) }}"
                     class="ui-button {{ tab == 'instances' ? 'ui-button--primary' : 'ui-button--ghost' }} ui-button--sm"
                 >{{ t('admin_metrics_tab_instances', locale) }}</a>
             </div>
@@ -252,10 +254,10 @@
                                 {% endfor %}
                             </select>
                         </label>
-                        <label class="form-field">
+                        {% if showCustomerContext %}<label class="form-field">
                             <span class="form-label">{{ t('admin_metrics_filter_customer', locale) }}</span>
                             <input name="customer" type="text" value="{{ customerFilter }}" class="form-input mt-2" placeholder="{{ t('admin_metrics_customer_placeholder', locale) }}">
-                        </label>
+                        </label>{% endif %}
                         <label class="form-field">
                             <span class="form-label">{{ t('admin_metrics_filter_instance', locale) }}</span>
                             <select name="instance" class="form-input mt-2">
@@ -303,38 +305,38 @@
                         <thead>
                             <tr>
                                 <th>{{ t('admin_metrics_filter_instance', locale) }}</th>
-                                <th>{{ t('admin_metrics_filter_customer', locale) }}</th>
+                                {% if showCustomerContext %}<th>{{ t('admin_metrics_filter_customer', locale) }}</th>{% endif %}
                                 <th>{{ t('admin_nodes_table_node', locale) }}</th>
                                 <th>CPU %</th>
                                 <th>{{ t('admin_metrics_ram_used', locale) }}</th>
                                 <th>{{ t('admin_metrics_booked_cpu_ram', locale) }}</th>
                                 <th>{{ t('admin_metrics_recorded_at', locale) }}</th>
-                                <th>{{ t('admin_metrics_reason', locale) }}</th>
+                                {% if showCustomerContext %}<th>{{ t('admin_metrics_reason', locale) }}</th>{% endif %}
                             </tr>
                         </thead>
                         <tbody>
                             {% for row in instanceBrowseRows %}
                                 <tr>
-                                    <td><a class="text-indigo-700 underline" href="{{ path('admin_metrics', {tab: 'instances', node: nodeFilter, customer: customerFilter, instance: row.instance_id, window: window, per_page: perPage, page: 1}) }}">#{{ row.instance_id }}</a></td>
-                                    <td>{{ row.customer_email }}</td>
+                                    <td><a class="text-indigo-700 underline" href="{{ path('admin_metrics', instanceParams|merge({instance: row.instance_id, page: 1})) }}">#{{ row.instance_id }}</a></td>
+                                    {% if showCustomerContext %}<td>{{ row.customer_email }}</td>{% endif %}
                                     <td>{{ row.node_name ?? row.node_id }}</td>
                                     <td>{{ row.cpu_percent is not null ? row.cpu_percent|number_format(2, '.', '') ~ '%' : '—' }}</td>
                                     <td>{{ row.mem_used_bytes is not null ? (row.mem_used_bytes / 1024 / 1024)|number_format(0, '.', '') ~ ' MiB' : '—' }}</td>
                                     <td>{{ row.booked_cpu_cores|number_format(2, '.', '') }} cores / {{ row.booked_ram_mb }} MiB</td>
                                     <td>{{ row.collected_at ? row.collected_at|date('Y-m-d H:i:s') : '—' }}</td>
-                                    <td>{{ row.error_code ?: '—' }}</td>
+                                    {% if showCustomerContext %}<td>{{ row.error_code ?: '—' }}</td>{% endif %}
                                 </tr>
                             {% else %}
                                 <tr>
-                                    <td colspan="8" class="cust-table__empty">{{ t('admin_metrics_no_data', locale) }}</td>
+                                    <td colspan="{{ showCustomerContext ? 8 : 6 }}" class="cust-table__empty">{{ t('admin_metrics_no_data', locale) }}</td>
                                 </tr>
                             {% endfor %}
                         </tbody>
                     </table>
                 </div>
                 <div class="flex items-center justify-between px-4 py-3 text-sm">
-                    <a class="ui-button ui-button--ghost ui-button--sm {{ page <= 1 ? 'pointer-events-none opacity-50' : '' }}" href="{{ path('admin_metrics', {tab: 'instances', node: nodeFilter, customer: customerFilter, instance: selectedInstanceId, window: window, per_page: perPage, page: page - 1}) }}">{{ t('admin_metrics_previous', locale) }}</a>
-                    <a class="ui-button ui-button--ghost ui-button--sm {{ page >= instanceBrowsePages ? 'pointer-events-none opacity-50' : '' }}" href="{{ path('admin_metrics', {tab: 'instances', node: nodeFilter, customer: customerFilter, instance: selectedInstanceId, window: window, per_page: perPage, page: page + 1}) }}">{{ t('admin_metrics_next', locale) }}</a>
+                    <a class="ui-button ui-button--ghost ui-button--sm {{ page <= 1 ? 'pointer-events-none opacity-50' : '' }}" href="{{ path('admin_metrics', instanceParams|merge({page: page - 1})) }}">{{ t('admin_metrics_previous', locale) }}</a>
+                    <a class="ui-button ui-button--ghost ui-button--sm {{ page >= instanceBrowsePages ? 'pointer-events-none opacity-50' : '' }}" href="{{ path('admin_metrics', instanceParams|merge({page: page + 1})) }}">{{ t('admin_metrics_next', locale) }}</a>
                 </div>
             </div>
         </div>
@@ -346,7 +348,7 @@
                     <div>
                         <h2 class="ng-data-card__title">{{ t('admin_metrics_instance_detail', locale) }} · #{{ selectedInstance.id }}</h2>
                         <p class="ng-data-card__sub">
-                            {{ selectedInstance.customer_email }} · {{ selectedInstance.node_name ?? selectedInstance.node_id }}
+                            {% if showCustomerContext %}{{ selectedInstance.customer_email }} · {% endif %}{{ selectedInstance.node_name ?? selectedInstance.node_id }}
                             · {{ t('customer_resource_booked_cpu', locale) }} {{ selectedInstance.booked_cpu_cores|number_format(2, '.', '') }} cores
                             · {{ t('customer_resource_booked_ram', locale) }} {{ selectedInstance.booked_ram_mb }} MiB
                         </p>
@@ -392,7 +394,7 @@
                                     <th>{{ t('admin_metrics_ram_used', locale) }}</th>
                                     <th>{{ t('admin_metrics_booked_cpu_ram', locale) }}</th>
                                     <th>{{ t('admin_metrics_tasks', locale) }}</th>
-                                    <th>{{ t('admin_metrics_reason', locale) }}</th>
+                                    {% if showCustomerContext %}<th>{{ t('admin_metrics_reason', locale) }}</th>{% endif %}
                                 </tr>
                             </thead>
                             <tbody>
@@ -403,11 +405,11 @@
                                         <td>{{ sample.memUsedBytes is not null ? (sample.memUsedBytes / 1024 / 1024)|number_format(0, '.', '') ~ ' MiB' : '—' }}</td>
                                         <td>{{ selectedInstance.booked_cpu_cores|number_format(2, '.', '') }} cores / {{ selectedInstance.booked_ram_mb }} MiB</td>
                                         <td>{{ sample.tasksCurrent is not null ? sample.tasksCurrent : '—' }}</td>
-                                        <td>{{ sample.errorCode ?: '—' }}</td>
+                                        {% if showCustomerContext %}<td>{{ sample.errorCode ?: '—' }}</td>{% endif %}
                                     </tr>
                                 {% else %}
                                     <tr>
-                                        <td colspan="6" class="cust-table__empty">{{ t('admin_metrics_no_data', locale) }}</td>
+                                        <td colspan="{{ showCustomerContext ? 6 : 5 }}" class="cust-table__empty">{{ t('admin_metrics_no_data', locale) }}</td>
                                     </tr>
                                 {% endfor %}
                             </tbody>

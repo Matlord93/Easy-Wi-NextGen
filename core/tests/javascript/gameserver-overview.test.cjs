@@ -10,7 +10,7 @@ async function overview(initialQuery = {online: false}) {
     const state = {textContent: 'stopped'};
     const liveState = {textContent: 'Unbekannt'};
     const queryCard = {
-        dataset: {queryStatusLabels: JSON.stringify({online: 'Online', offline: 'Offline', lan: 'LAN-Modus', crashed: 'Abgestürzt', unknown: 'Unbekannt'})},
+        dataset: {queryStatusLabels: JSON.stringify({online: 'Online', offline: 'Offline', unreachable: 'Abfrage ohne Antwort', lan: 'LAN-Modus', crashed: 'Abgestürzt', unknown: 'Unbekannt'})},
         querySelectorAll: selector => selector === '[data-query-status]' ? [liveState] : [],
     };
     const buttons = ['start', 'stop', 'restart'].map(action => ({
@@ -90,6 +90,8 @@ test('live status keeps the last measurement during queued checks and updates on
     assert.equal(app.liveState.textContent, 'Online');
     await app.poll({supported: true, status: 'starting', display_status: null, online: false});
     assert.equal(app.liveState.textContent, 'Online');
+    await app.poll({supported: true, status: 'offline', display_status: 'unreachable', runtime_status: 'running', online: false});
+    assert.equal(app.liveState.textContent, 'Abfrage ohne Antwort');
     await app.poll({supported: true, status: 'offline', display_status: 'lan', online: false});
     assert.equal(app.liveState.textContent, 'LAN-Modus');
     await app.poll({supported: false, display_status: 'crashed'});

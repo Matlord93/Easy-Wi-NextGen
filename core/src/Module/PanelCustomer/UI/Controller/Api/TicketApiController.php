@@ -6,6 +6,7 @@ namespace App\Module\PanelCustomer\UI\Controller\Api;
 
 use App\Infrastructure\Doctrine\EntityIdentifier;
 use App\Infrastructure\Config\ScalarValue;
+use App\Infrastructure\Http\ApiReadPage;
 use App\Infrastructure\Http\RequestActor;
 
 use App\Module\Core\Application\AuditLoggerInterface;
@@ -23,6 +24,7 @@ use App\Repository\UserRepositoryInterface;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
@@ -44,6 +46,15 @@ final class TicketApiController
     public function list(Request $request): JsonResponse
     {
         $actor = $this->requireUser($request);
+        $page = ApiReadPage::forToken($request);
+        if ($page !== null) {
+            $tickets = $this->ticketRepository->findByCustomer($actor, $page->limit + 1, $page->offset);
+
+            return new JsonResponse([
+                'tickets' => array_map(fn (Ticket $ticket) => $this->normalizeTicket($ticket, includeCustomer: false), array_slice($tickets, 0, $page->limit)),
+                'next_offset' => $page->nextOffset(count($tickets)),
+            ]);
+        }
 
         $tickets = $actor->isAdmin()
             ? $this->ticketRepository->findVisibleForAdminQueue($actor)
@@ -212,17 +223,34 @@ final class TicketApiController
     }
 
     #[Route(path: '/api/tickets/{id}/messages', name: 'tickets_messages_list', methods: ['GET'])]
-    #[Route(path: '/api/v1/customer/tickets/{id}/messages', name: 'tickets_messages_list_v1', methods: ['GET'])]
+    #[Route(path: '/api/v1/customer/tickets/{id}/messages', name: 'tickets_messages_list_v1', requirements: ['id' => '[1-9][0-9]{0,9}'], methods: ['GET'])]
     public function listMessages(Request $request, int $id): JsonResponse
     {
         $actor = $this->requireUser($request);
-        $ticket = $this->ticketRepository->find($id);
+        $page = ApiReadPage::forToken($request);
+        $ticket = $page !== null
+            ? $this->ticketRepository->findOneBy(['id' => $id, 'customer' => $actor])
+            : $this->ticketRepository->find($id);
         if ($ticket === null) {
+            if ($page !== null) {
+                throw new NotFoundHttpException($this->translator->trans('error_ticket_not_found'));
+            }
+
             return new JsonResponse(['error' => $this->translator->trans('error_ticket_not_found')], JsonResponse::HTTP_NOT_FOUND);
         }
 
         if (!$this->canAccessTicket($actor, $ticket)) {
             return new JsonResponse(['error' => $this->translator->trans('error_forbidden')], JsonResponse::HTTP_FORBIDDEN);
+        }
+
+        if ($page !== null) {
+            $messages = $this->ticketMessageRepository->findPublicByTicket($ticket, $page->limit + 1, $page->offset);
+
+            return new JsonResponse([
+                'ticket' => $this->normalizeTicket($ticket, includeCustomer: false),
+                'messages' => array_map(fn (TicketMessage $message) => $this->normalizeMessage($message, includeAuthorIdentity: false), array_slice($messages, 0, $page->limit)),
+                'next_offset' => $page->nextOffset(count($messages)),
+            ]);
         }
 
         $messages = $this->ticketMessageRepository->findPublicByTicket($ticket);
@@ -309,41 +337,47 @@ final class TicketApiController
 
     /**
      * @return array{id: int|null, subject: string, category: string, priority: string, status: string,
-     * customer: array{id: int|null, email: string}, created_at: string, updated_at: string,
+     * customer?: array{id: int|null, email: string}, created_at: string, updated_at: string,
      * last_message_at: string}
      */
-    private function normalizeTicket(Ticket $ticket): array
+    private function normalizeTicket(Ticket $ticket, bool $includeCustomer = true): array
     {
-        return [
+        $data = [
             'id' => $ticket->getId(),
             'subject' => $ticket->getSubject(),
             'category' => $ticket->getCategory()->value,
             'priority' => $ticket->getPriority()->value,
             'status' => $ticket->getStatus()->value,
-            'customer' => [
-                'id' => $ticket->getCustomer()->getId(),
-                'email' => $ticket->getCustomer()->getEmail(),
-            ],
             'created_at' => $ticket->getCreatedAt()->format(DATE_ATOM),
             'updated_at' => $ticket->getUpdatedAt()->format(DATE_ATOM),
             'last_message_at' => $ticket->getLastMessageAt()->format(DATE_ATOM),
         ];
+        if ($includeCustomer) {
+            $data['customer'] = [
+                'id' => $ticket->getCustomer()->getId(),
+                'email' => $ticket->getCustomer()->getEmail(),
+            ];
+        }
+
+        return $data;
     }
 
     /**
-     * @return array{id: int|null, ticket_id: int|null, author: array{id: int|null, email: string, type:
+     * @return array{id: int|null, ticket_id: int|null, author: array{id?: int|null, email?: string, type:
      * string}, body: string, created_at: string}
      */
-    private function normalizeMessage(TicketMessage $message): array
+    private function normalizeMessage(TicketMessage $message, bool $includeAuthorIdentity = true): array
     {
+        $author = ['type' => $message->getAuthor()->getType()->value];
+        if ($includeAuthorIdentity) {
+            $author['id'] = $message->getAuthor()->getId();
+            $author['email'] = $message->getAuthor()->getEmail();
+        }
+
         return [
             'id' => $message->getId(),
             'ticket_id' => $message->getTicket()->getId(),
-            'author' => [
-                'id' => $message->getAuthor()->getId(),
-                'email' => $message->getAuthor()->getEmail(),
-                'type' => $message->getAuthor()->getType()->value,
-            ],
+            'author' => $author,
             'body' => $message->getBody(),
             'created_at' => $message->getCreatedAt()->format(DATE_ATOM),
         ];

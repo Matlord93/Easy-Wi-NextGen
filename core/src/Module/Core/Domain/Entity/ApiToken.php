@@ -35,9 +35,9 @@ class ApiToken
     #[ORM\Column(name: 'token_hash', length: 64)]
     private string $tokenHash;
 
-    /** @var array{key_id: string, nonce: string, ciphertext: string} */
-    #[ORM\Column(type: 'json')]
-    private array $encryptedToken;
+    /** @var array{key_id: string, nonce: string, ciphertext: string}|null */
+    #[ORM\Column(type: 'json', nullable: true)]
+    private ?array $encryptedToken;
 
     /** @var string[] */
     #[ORM\Column(type: 'json')]
@@ -61,9 +61,12 @@ class ApiToken
     #[ORM\Column(nullable: true)]
     private ?\DateTimeImmutable $rotatedAt = null;
 
+    #[ORM\Column(nullable: true)]
+    private ?int $credentialsVersion = null;
+
     /**
      * @param string[] $scopes
-     * @param array{key_id: string, nonce: string, ciphertext: string} $encryptedToken
+     * @param array{key_id: string, nonce: string, ciphertext: string}|null $encryptedToken
      */
     public function __construct(
         User $customer,
@@ -71,10 +74,11 @@ class ApiToken
         array $scopes,
         string $tokenPrefix,
         string $tokenHash,
-        array $encryptedToken,
+        ?array $encryptedToken = null,
         ?\DateTimeImmutable $expiresAt = null,
     ) {
         $this->customer = $customer;
+        $this->credentialsVersion = $customer->getCredentialsVersion();
         $this->name = $name;
         $this->tokenPrefix = $tokenPrefix;
         $this->tokenHash = $tokenHash;
@@ -83,6 +87,11 @@ class ApiToken
         $this->expiresAt = $expiresAt;
         $this->createdAt = new \DateTimeImmutable();
         $this->updatedAt = $this->createdAt;
+    }
+
+    public function hasCurrentCredentials(): bool
+    {
+        return $this->credentialsVersion === $this->customer->getCredentialsVersion();
     }
 
     public function getId(): ?int
@@ -118,9 +127,9 @@ class ApiToken
     }
 
     /**
-     * @return array{key_id: string, nonce: string, ciphertext: string}
+     * @return array{key_id: string, nonce: string, ciphertext: string}|null
      */
-    public function getEncryptedToken(): array
+    public function getEncryptedToken(): ?array
     {
         return $this->encryptedToken;
     }

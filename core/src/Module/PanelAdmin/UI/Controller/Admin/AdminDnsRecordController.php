@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Module\PanelAdmin\UI\Controller\Admin;
 
 use App\Infrastructure\Doctrine\EntityIdentifier;
+use App\Infrastructure\Http\ApiReadPage;
 use App\Infrastructure\Http\RequestActor;
 
 use App\Module\Core\Application\AuditLoggerInterface;
@@ -12,6 +13,8 @@ use App\Module\Core\Application\DnsRecordHelper;
 use App\Module\Core\Domain\Entity\DnsRecord;
 use App\Module\Core\Domain\Entity\Job;
 use App\Module\Core\Domain\Entity\User;
+use App\Module\Core\Domain\Enum\UserType;
+use App\Module\PanelAdmin\UI\StaffInventoryView;
 use App\Repository\DnsRecordRepository;
 use App\Repository\DomainRepositoryInterface;
 use Doctrine\ORM\EntityManagerInterface;
@@ -32,14 +35,19 @@ final class AdminDnsRecordController
         private readonly DnsRecordHelper $recordHelper,
         private readonly Environment $twig,
         private readonly TranslatorInterface $translator,
+        private readonly StaffInventoryView $staffInventoryView,
     ) {
     }
 
     #[Route(path: '', name: 'admin_dns_records', methods: ['GET'])]
     public function index(Request $request): Response
     {
-        if (!$this->isAdmin($request)) {
+        $actor = RequestActor::panelAdmin($request);
+        if ($actor === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
+        }
+        if ($actor->getType() === UserType::AdminStaff) {
+            return $this->staffInventory($request);
         }
 
         $records = $this->dnsRecordRepository->findBy([], ['updatedAt' => 'DESC']);
@@ -54,6 +62,34 @@ final class AdminDnsRecordController
             'form' => $this->buildFormContext(),
             'activeNav' => 'dns-records',
         ]));
+    }
+
+    private function staffInventory(Request $request): Response
+    {
+        $page = ApiReadPage::fromRequest($request);
+        /** @var list<array<string, scalar|null>> $rows */
+        $rows = $this->dnsRecordRepository->createQueryBuilder('dnsRecord')
+            ->select(
+                'dnsRecord.id AS id',
+                'dnsZone.name AS zone',
+                'dnsRecord.name AS host',
+                'dnsRecord.type AS record_type',
+                'dnsRecord.ttl AS ttl',
+            )
+            ->join('dnsRecord.domain', 'dnsZone')
+            ->orderBy('dnsRecord.id', 'DESC')
+            ->setFirstResult($page->offset)
+            ->setMaxResults($page->limit + 1)
+            ->getQuery()
+            ->getScalarResult();
+
+        return $this->staffInventoryView->render('admin_dns_records', 'dns-records', 'inventory.title.dns_records', [
+            'id' => 'inventory.column.id',
+            'zone' => 'inventory.column.domain',
+            'host' => 'inventory.column.host',
+            'record_type' => 'inventory.column.record_type',
+            'ttl' => 'inventory.column.ttl_seconds',
+        ], $rows, $page);
     }
 
     #[Route(path: '/table', name: 'admin_dns_records_table', methods: ['GET'])]

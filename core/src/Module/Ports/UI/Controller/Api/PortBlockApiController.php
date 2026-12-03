@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Module\Ports\UI\Controller\Api;
 
+use App\Infrastructure\Http\ApiReadPage;
 use App\Infrastructure\Http\RequestActor;
 
 use App\Module\Core\Application\AuditLoggerInterface;
@@ -17,6 +18,7 @@ use App\Repository\UserRepositoryInterface;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\Routing\Attribute\Route;
 
 final class PortBlockApiController
@@ -37,6 +39,21 @@ final class PortBlockApiController
     public function list(Request $request): JsonResponse
     {
         $actor = $this->requireUser($request);
+        $page = ApiReadPage::forToken($request);
+        if ($page !== null) {
+            $route = $actor->isAdmin() ? 'admin_port_blocks_list_v1' : 'customer_port_blocks_list_v1';
+            if ($request->attributes->getString('_route') !== $route
+                || (!$actor->isAdmin() && (!$actor->isCustomer() || !$actor->isCustomerAccessEnabled()))) {
+                throw new AccessDeniedHttpException();
+            }
+            $criteria = $actor->isAdmin() ? [] : ['customer' => $actor];
+            $blocks = $this->portBlockRepository->findBy($criteria, ['id' => 'DESC'], $page->limit + 1, $page->offset);
+
+            return new JsonResponse([
+                'port_blocks' => array_map(fn (PortBlock $block) => $this->normalizeBlock($block), array_slice($blocks, 0, $page->limit)),
+                'next_offset' => $page->nextOffset(count($blocks)),
+            ]);
+        }
 
         $blocks = $actor->isAdmin()
             ? $this->portBlockRepository->findBy([], ['createdAt' => 'DESC'])

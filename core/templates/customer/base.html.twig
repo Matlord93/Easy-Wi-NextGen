@@ -148,7 +148,8 @@
         label: t('customer_nav_group_account', page_locale()),
         open: false,
         items: [
-            { key: 'profile', label: t('prof_hero_title', page_locale()), href: path('customer_profile'), iconSvg: icon.user }
+            { key: 'profile', label: t('prof_hero_title', page_locale()), href: path('customer_profile'), iconSvg: icon.user },
+            { key: 'api-access', label: t('api_access_title', page_locale()), href: path('customer_api_access'), iconSvg: icon.lock }
         ]
     },
     gdprItems is not empty ? {
@@ -235,35 +236,8 @@
             });
         }
 
-        /* ── Copy to clipboard ── */
-        var copyText = function (value) {
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-                return navigator.clipboard.writeText(value).then(function () { return true; });
-            }
-            var ta = document.createElement('textarea');
-            ta.value = value;
-            ta.style.cssText = 'position:fixed;opacity:0';
-            document.body.appendChild(ta);
-            ta.focus(); ta.select();
-            var ok = document.execCommand('copy');
-            ta.remove();
-            return Promise.resolve(ok);
-        };
-
-        document.addEventListener('click', function (e) {
-            var btn = e.target.closest('[data-copy-value]');
-            if (!btn) return;
-            var val = btn.dataset.copyValue;
-            if (!val) return;
-            var orig = btn.dataset.copyOriginal || btn.textContent.trim();
-            btn.dataset.copyOriginal = orig;
-            copyText(val).then(function (ok) {
-                if (!ok) return;
-                btn.textContent = '{{ t('customer_copy_success', page_locale()) }}';
-                setTimeout(function () { btn.textContent = orig; }, 1200);
-            });
-        });
     })();
 </script>
+{% include 'components/_copy_value_script.html.twig' %}
 </body>
 </html>

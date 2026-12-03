@@ -2,7 +2,7 @@
 {% set internalCount = messages|filter(message => message.is_internal)|length %}
 <div id="ticket-messages" class="tkt-thread">
     {% for message in messages %}
-        {% set isAdmin = message.author.type in ['admin', 'superadmin', 'reseller'] %}
+        {% set isAdmin = message.author.type in ['admin', 'superadmin', 'admin_staff', 'reseller'] %}
         {% if message.is_internal %}
             <div class="tkt-note">
                 <div class="tkt-note__label">

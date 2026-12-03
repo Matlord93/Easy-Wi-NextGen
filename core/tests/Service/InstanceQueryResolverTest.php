@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Tests\Service;
 
+use App\Module\Core\Application\GameTemplateSeedCatalog;
 use App\Module\Core\Domain\Entity\Agent;
 use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Core\Domain\Entity\Template;
@@ -11,10 +12,14 @@ use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Core\Domain\Enum\InstanceUpdatePolicy;
 use App\Module\Core\Domain\Enum\UserType;
+use App\Module\Gameserver\Application\ArkSharedConfiguration;
 use App\Module\Gameserver\Application\Query\InstanceQueryResolver;
 use App\Module\Gameserver\Application\Query\InvalidInstanceQueryConfiguration;
+use App\Module\Gameserver\Application\SatisfactoryPorts;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Module\Ports\Domain\Entity\PortBlock;
 use App\Module\Ports\Domain\Entity\PortPool;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 final class InstanceQueryResolverTest extends TestCase
@@ -48,6 +53,167 @@ final class InstanceQueryResolverTest extends TestCase
         self::assertTrue($spec->isSupported());
         self::assertSame('minecraft_java', $spec->getType());
         self::assertSame(25565, $spec->getPort());
+    }
+
+    public function testStockLinuxArkUsesTheQueryPortPassedToEachLaunchMode(): void
+    {
+        $seed = array_find((new GameTemplateSeedCatalog())->listTemplates(), static fn (array $candidate): bool => $candidate['game_key'] === 'ark');
+        self::assertNotNull($seed);
+        $instance = $this->createInstance($seed['game_key'], $seed['steam_app_id'], $seed['required_ports']);
+        $instance->getTemplate()->setSupportedOs(['linux']);
+        $instance->setSetupVars(['GAME_PORT' => '7779', 'SV_QUERYPORT' => '27015']);
+        $block = $this->createPortBlock($instance, 7777, 7779);
+        $resolver = new InstanceQueryResolver();
+
+        foreach ([$seed['start_params'], ArkSharedConfiguration::LEGACY_START] as $startParams) {
+            $instance->getTemplate()->setStartParams($startParams);
+            foreach ([[GameserverStorageMode::Auto, 7778], [GameserverStorageMode::Dedicated, 7778], [GameserverStorageMode::Shared, 7779]] as [$mode, $queryPort]) {
+                $instance->setStorageMode($mode);
+                $spec = $resolver->resolve($instance, $block);
+                self::assertSame('steam_a2s', $spec->getType());
+                self::assertSame($queryPort, $spec->getPort());
+                self::assertSame('required_query_port', $spec->getExtra()['resolved_port_source']);
+            }
+        }
+
+        $instance->getTemplate()->setStartParams($seed['start_params'].' -NoBattleye');
+        self::assertSame(27015, $resolver->resolve($instance, $block)->getPort());
+
+        $instance->getTemplate()->setGameKey('ark_windows');
+        $instance->getTemplate()->setSupportedOs(['windows']);
+        self::assertSame(27015, $resolver->resolve($instance, $block)->getPort());
+    }
+
+    #[TestWith(['valheim', 27660])]
+    #[TestWith(['palworld', 27680])]
+    public function testStockLinuxValheimAndPalworldUseTheirReservedSteamQueryPort(string $gameKey, int $gamePort): void
+    {
+        $seed = array_find((new GameTemplateSeedCatalog())->listTemplates(), static fn (array $candidate): bool => $candidate['game_key'] === $gameKey);
+        self::assertNotNull($seed);
+        $instance = $this->createInstance($seed['game_key'], $seed['steam_app_id'], $seed['required_ports']);
+        $template = $instance->getTemplate();
+        $template->setSupportedOs(['linux']);
+        $template->setStartParams($seed['start_params']);
+        $template->setRequirements(['query' => ['type' => 'steam_a2s', 'query_port_behavior' => 'same_as_game_port']]);
+        $instance->setSetupVars(['GAME_PORT' => '2456', 'QUERY_PORT' => '2457']);
+        $queryPort = $gamePort + 1;
+        $block = $this->createPortBlock($instance, $gamePort, $queryPort);
+        $resolver = new InstanceQueryResolver();
+
+        foreach (GameserverStorageMode::cases() as $mode) {
+            $instance->setStorageMode($mode);
+            $spec = $resolver->resolve($instance, $block);
+            self::assertSame('steam_a2s', $spec->getType());
+            self::assertSame($queryPort, $spec->getPort());
+            self::assertSame('required_query_port', $spec->getExtra()['resolved_port_source']);
+        }
+
+        self::assertSame(2456, $resolver->resolve($instance, $this->createPortBlock($instance, $gamePort, $gamePort))->getPort());
+        self::assertSame($queryPort, $resolver->resolve($instance, $this->createPortBlock($instance, $gamePort, $gamePort + 4))->getPort());
+        if ($gameKey === 'valheim') {
+            $instance->setSetupVars(['GAME_PORT' => '2456', 'VALHEIM_CROSSPLAY' => '1']);
+            self::assertFalse($resolver->resolve($instance, $block)->isSupported());
+            $template->setRequirements([]);
+            self::assertFalse($resolver->resolve($instance, $block)->isSupported());
+            $template->setRequirements(['query' => ['type' => 'steam_a2s', 'port' => 28900]]);
+            self::assertSame(28900, $resolver->resolve($instance, $block)->getPort());
+        }
+        $instance->setSetupVars(['GAME_PORT' => '2456', 'QUERY_PORT' => '2458', 'VALHEIM_CROSSPLAY' => '0']);
+        $template->setRequirements(['query' => ['type' => 'steam_a2s', 'port' => 28900]]);
+        self::assertSame(28900, $resolver->resolve($instance, $block)->getPort());
+        $template->setRequirements(['query' => ['type' => 'steam_a2s', 'port_behavior' => 'explicit']]);
+        self::assertSame(2458, $resolver->resolve($instance, $block)->getPort());
+        $template->setRequirements(['query' => ['type' => 'steam_a2s', 'port_behavior' => 'plus_one']]);
+        self::assertSame($queryPort, $resolver->resolve($instance, $block)->getPort());
+        $template->setRequirements([]);
+        $instance->setSetupVars(['GAME_PORT' => '2456', 'SV_QUERYPORT' => '27015']);
+        self::assertSame(27015, $resolver->resolve($instance, $block)->getPort());
+
+        $instance->setSetupVars(['GAME_PORT' => '2456']);
+        $template->setStartParams($seed['start_params'].' -custom');
+        self::assertSame(2456, $resolver->resolve($instance, $block)->getPort());
+        $template->setGameKey($gameKey.'_windows');
+        $template->setSupportedOs(['windows']);
+        $template->setStartParams($seed['start_params']);
+        self::assertSame(2456, $resolver->resolve($instance, $block)->getPort());
+    }
+
+    public function testValheimNativeCrossplayFlagCanBeOverriddenBySavedSettings(): void
+    {
+        $instance = $this->createInstance('valheim_windows', 896660, [['name' => 'game', 'protocol' => 'udp']]);
+        $template = $instance->getTemplate();
+        $template->setStartParams('valheim_server.exe -crossplay -name "Valheim"');
+        $block = $this->createPortBlock($instance, 2456, 2457);
+        $resolver = new InstanceQueryResolver();
+
+        self::assertFalse($resolver->resolve($instance, $block)->isSupported());
+        $instance->setSetupVars(['VALHEIM_CROSSPLAY' => '0']);
+        self::assertSame('steam_a2s', $resolver->resolve($instance, $block)->getType());
+
+        $instance->setSetupVars([]);
+        $template->setStartParams('valheim_server.exe -name "Valheim -crossplay server"');
+        self::assertSame('steam_a2s', $resolver->resolve($instance, $block)->getType());
+    }
+
+    public function testStockLinuxSatisfactoryRequiresAgentSupportAndQueriesTheReservedGamePort(): void
+    {
+        $instance = $this->createInstance('satisfactory', 1690800, [
+            ['name' => 'game', 'protocol' => 'udp'],
+            ['name' => 'query', 'protocol' => 'udp'],
+        ]);
+        $template = $instance->getTemplate();
+        $template->setStartParams('{{INSTANCE_DIR}}/FactoryServer.sh -log -unattended');
+        $instance->setSetupVars(['GAME_PORT' => '7777', 'QUERY_PORT' => '15777']);
+        $block = $this->createPortBlock($instance, 27620, 27621);
+        $resolver = new InstanceQueryResolver();
+        self::assertFalse($resolver->resolve($instance, $block)->isSupported());
+
+        $instance->getNode()->setMetadata([SatisfactoryPorts::QUERY_CAPABILITY => true]);
+        foreach (GameserverStorageMode::cases() as $mode) {
+            $instance->setStorageMode($mode);
+            $spec = $resolver->resolve($instance, $block);
+            self::assertSame(SatisfactoryPorts::QUERY_TYPE, $spec->getType());
+            self::assertSame(27620, $spec->getPort());
+            self::assertSame('required_game_port', $spec->getExtra()['resolved_port_source']);
+        }
+
+        $template->setRequirements(['query' => false]);
+        self::assertFalse($resolver->resolve($instance, $block)->isSupported());
+        $template->setStartParams('/opt/custom/start');
+        $template->setRequirements(['query' => ['type' => SatisfactoryPorts::QUERY_TYPE, 'port' => 7777]]);
+        self::assertSame(7777, $resolver->resolve($instance, $block)->getPort());
+    }
+
+    #[TestWith(['factorio'])]
+    #[TestWith(['terraria'])]
+    public function testOfficialSharedArchivesDoNotUseTheSeededSteamQuery(string $gameKey): void
+    {
+        $seed = array_find((new GameTemplateSeedCatalog())->listTemplates(), static fn (array $candidate): bool => $candidate['game_key'] === $gameKey);
+        self::assertNotNull($seed);
+        $instance = $this->createInstance($seed['game_key'], $seed['steam_app_id'], $seed['required_ports']);
+        $instance->setStorageMode(GameserverStorageMode::Shared);
+        $template = $instance->getTemplate();
+        $template->setSupportedOs(['linux']);
+        $template->setStartParams($seed['start_params']);
+        $stockRequirements = ['query' => ['type' => 'steam_a2s', 'query_port_behavior' => 'same_as_game_port']];
+        $template->setRequirements($stockRequirements);
+        $block = $this->createPortBlock($instance, 30100, 30100);
+        $resolver = new InstanceQueryResolver();
+
+        self::assertFalse($resolver->resolve($instance, $block)->isSupported());
+        $template->setRequirements([]);
+        self::assertFalse($resolver->resolve($instance, $block)->isSupported());
+
+        $template->setRequirements(['query' => ['type' => 'steam_a2s', 'port' => 30110]]);
+        self::assertSame(30110, $resolver->resolve($instance, $block)->getPort());
+
+        $template->setRequirements($stockRequirements);
+        $instance->setStorageMode(GameserverStorageMode::Dedicated);
+        self::assertSame('steam_a2s', $resolver->resolve($instance, $block)->getType());
+
+        $instance->setStorageMode(GameserverStorageMode::Shared);
+        $template->setStartParams('/opt/custom/start');
+        self::assertSame('steam_a2s', $resolver->resolve($instance, $block)->getType());
     }
 
     public function testPrefersMetadataPublicIpWhenHeartbeatIpIsLoopback(): void

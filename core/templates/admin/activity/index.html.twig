@@ -6,26 +6,17 @@
 
 {% block content %}
 {% set locale = page_locale() %}
-<div class="pm-workspace" data-panel-list>
+<div class="pm-workspace">
 
 {# ─── Hero ─── #}
 <header class="pm-page-head"><div><h1>{{ t('activity_title',locale) }}</h1><p>{{ t('admin_activity_intro',locale) }}</p></div><div class="pm-page-head__actions"><span class="ui-badge ui-badge--neutral">{{ entries|length }} {{ 'workspace_loaded_entries'|trans({},'panel_modules') }}</span></div></header>
 
 
-{# ─── Activity Timeline ─── #}
-<div class="pm-filters ng-data-card"><input class="form-input" data-panel-filter aria-label="{{ 'workspace_activity_search'|trans({},'panel_modules') }}" placeholder="{{ 'workspace_activity_search'|trans({},'panel_modules') }}"></div>
-<section class="ng-card" style="margin-top:20px;">
-    <div class="tkt-filter-bar">
-        <div class="tkt-filter-bar__top">
-            <div>
-                <div class="tkt-filter-bar__title">{{ t('activity_title', locale) }}</div>
-                <div class="tkt-filter-bar__sub">{{ t('admin_activity_intro', locale) }}</div>
-            </div>
-        </div>
-    </div>
+{% include 'components/panel/_activity_filters.html.twig' with {route: 'admin_activity', filters: filters, show_actor: true} only %}
+<section class="ng-card" aria-label="{{ t('activity_title', locale) }}">
     <div style="padding:0;">
         {% for entry in entries %}
-            <div data-panel-row style="display:flex;flex-direction:column;gap:10px;padding:14px 16px;border-bottom:1px solid var(--ng-border);">
+            <div data-activity-entry style="display:flex;flex-direction:column;gap:10px;padding:14px 16px;border-bottom:1px solid var(--ng-border);">
                 <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
                     <div style="display:flex;align-items:center;gap:12px;">
                         <div style="display:flex;align-items:center;justify-content:center;height:2.5rem;width:2.5rem;border-radius:9999px;background:var(--ng-primary);color:#fff;flex-shrink:0;">
@@ -33,15 +24,17 @@
                         </div>
                         <div>
                             <div style="font-size:0.875rem;font-weight:600;color:var(--ng-text);">{% set eventKey = 'audit_event_' ~ entry.action|replace({'.':'_'}) %}{% set eventLabel = t(eventKey,locale) %}{{ eventLabel == eventKey ? entry.action : eventLabel }}</div>
-                            <div style="font-size:0.75rem;color:var(--ng-text-muted);">{{ entry.actor }}</div>
+                            <div data-activity-source style="font-size:0.75rem;color:var(--ng-text-muted);">{% include 'components/panel/_activity_source.html.twig' with {entry: entry} only %}</div>
                         </div>
                     </div>
-                    <span class="ui-badge ui-badge--neutral">{{ entry.created_at|date('Y-m-d H:i') }}</span>
+                    <span class="ui-badge ui-badge--neutral">{{ entry.createdAt|date('Y-m-d H:i') }}</span>
                 </div>
-                <details style="padding:10px 14px;border-radius:6px;border:1px solid var(--ng-border);background:var(--ng-surface-soft);font-size:0.75rem;">
-                    <summary style="cursor:pointer;font-size:0.75rem;font-weight:600;color:var(--ng-text-muted);">{{ t('admin_activity_payload', locale) }}</summary>
-                    <pre style="margin-top:10px;white-space:pre-wrap;color:var(--ng-text);">{{ entry.payload }}</pre>
-                </details>
+                {% if entry.payload %}
+                    <details style="padding:10px 14px;border-radius:6px;border:1px solid var(--ng-border);background:var(--ng-surface-soft);font-size:0.75rem;">
+                        <summary style="cursor:pointer;font-size:0.75rem;font-weight:600;color:var(--ng-text-muted);">{{ t('admin_activity_payload', locale) }}</summary>
+                        <pre style="margin-top:10px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ng-text);">{{ entry.payload }}</pre>
+                    </details>
+                {% endif %}
             </div>
         {% else %}
             <div class="tkt-all-clear">
@@ -52,8 +45,8 @@
             </div>
         {% endfor %}
     </div>
+    {% include 'components/panel/_activity_pagination.html.twig' with {route: 'admin_activity'} %}
 </section>
 
-<p class="pm-empty" data-panel-empty hidden>{{ t('no_results',locale) }}</p>
 </div>
 {% endblock %}

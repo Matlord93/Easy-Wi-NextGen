@@ -1,0 +1,17 @@
+const supportsSharedStoragePath = (path, directories) => {
+    if (!path.startsWith('/') || /[\x00-\x1f\x7f]/.test(path)
+        || path.split(/[/\\]/).some(part => part === '.' || part === '..')
+        || !Array.isArray(directories?.verified) || !Array.isArray(directories.rejected)) {
+        return false;
+    }
+
+    const normalize = value => value.replace(/\/+/g, '/').replace(/\/$/, '');
+    const normalizedPath = normalize(path);
+    const matchLength = (roots, exact = false) => roots.reduce((best, directory) => {
+        const root = normalize(directory);
+        const matches = normalizedPath === root || (!exact && normalizedPath.startsWith(root + '/'));
+        return matches ? Math.max(best, root.length) : best;
+    }, -1);
+
+    return matchLength(directories.verified, directories.exact) > matchLength(directories.rejected);
+};

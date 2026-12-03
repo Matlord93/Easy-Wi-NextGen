@@ -39,7 +39,9 @@ type Hub struct {
 	start, size, bytes int
 	next               int
 	subscribers        map[int]chan Frame
+	active             int
 	closed             bool
+	drained            chan struct{}
 }
 
 func NewHub() *Hub {
@@ -47,8 +49,15 @@ func NewHub() *Hub {
 	if _, err := rand.Read(raw); err != nil {
 		panic(err)
 	}
-	return &Hub{session: hex.EncodeToString(raw), subscribers: make(map[int]chan Frame)}
+	return &Hub{session: hex.EncodeToString(raw), subscribers: make(map[int]chan Frame), drained: make(chan struct{})}
 }
+
+func NewInstanceHub(instance string) *Hub {
+	hub := NewHub()
+	hub.instance = instance
+	return hub
+}
+
 func (h *Hub) Publish(data []byte) {
 	for len(data) > 0 {
 		n := len(data)
@@ -94,7 +103,7 @@ func (h *Hub) Subscribe(r Resume) ([]Frame, <-chan Frame, func(), error) {
 	if h.closed {
 		return nil, nil, nil, errors.New("console closed")
 	}
-	if len(h.subscribers) >= MaxViewers {
+	if h.active >= MaxViewers {
 		return nil, nil, nil, errors.New("console viewer capacity reached")
 	}
 	history := []Frame{{Instance: h.instance, Type: "status", Session: h.session, Status: "connected"}}
@@ -115,13 +124,21 @@ func (h *Hub) Subscribe(r Resume) ([]Frame, <-chan Frame, func(), error) {
 	id := h.next
 	ch := make(chan Frame, subscriberFrames)
 	h.subscribers[id] = ch
+	h.active++
+	var released sync.Once
 	return history, ch, func() {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if c, ok := h.subscribers[id]; ok {
-			delete(h.subscribers, id)
-			close(c)
-		}
+		released.Do(func() {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if c, ok := h.subscribers[id]; ok {
+				delete(h.subscribers, id)
+				close(c)
+			}
+			h.active--
+			if h.active == 0 && h.closed {
+				close(h.drained)
+			}
+		})
 	}, nil
 }
 func (h *Hub) Close() {
@@ -138,6 +155,9 @@ func (h *Hub) Close() {
 	clear(h.ring[:])
 	h.bytes = 0
 	h.size = 0
+	if h.active == 0 {
+		close(h.drained)
+	}
 }
 
 var pingInterval = 15 * time.Second

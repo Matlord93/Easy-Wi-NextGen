@@ -110,6 +110,7 @@ workspace_cpu_cores: gebuchte CPU-Kerne
 workspace_storage: Speicher
 workspace_disk_unknown: Noch kein Messwert
 workspace_disk_stale: Letzter bekannter Wert
+workspace_disk_booked: "%amount% gebucht"
 workspace_disk_checked: Gemessen um %time%
 workspace_usage: Auslastung (CPU / RAM)
 workspace_metrics_empty: Es liegen noch nicht genügend Messwerte vor.
@@ -180,6 +181,18 @@ workspace_shop_billing_policy_monthly_prepaid: Monatliche Vorkasse per Rechnung
 workspace_shop_billing_policy_choice: Auswahl zwischen minutengenauer Abrechnung und Vorkasse
 workspace_shop_billing_policy_help: "Bei Vorkasse erhält der Kunde bei der Bestellung die Rechnung für 30 Tage. Sobald sie bezahlt ist, beginnt die Bereitstellung."
 workspace_shop_billing_policy_invalid: Die gewählte Abrechnung ist ungültig.
+workspace_shop_gameserver_storage: Installationsart
+workspace_shop_gameserver_storage_auto: Automatisch
+workspace_shop_gameserver_storage_choose: Installationsart auswählen
+workspace_shop_gameserver_storage_shared: Shared Storage
+workspace_shop_gameserver_storage_dedicated: Separate Vollinstallation
+workspace_shop_gameserver_storage_shared_details: Die Installation basiert auf einer gemeinsam genutzten Spielversion. Konfiguration, Plugins und Spielstände bleiben bei deinem Server.
+workspace_shop_gameserver_storage_dedicated_details: Alle Dateien werden vollständig im eigenen Installationsverzeichnis deines Servers installiert.
+workspace_shop_gameserver_storage_help: "Shared Storage benötigt Copy-on-Write-Unterstützung am gewählten Installationspfad und kompatible Vorlagen für alle freigegebenen Spiele. Für unterschiedliche Preise kannst du je Installationsart ein eigenes Produkt anlegen."
+workspace_shop_gameserver_storage_invalid: Die gewählte Installationsart ist ungültig.
+workspace_shop_gameserver_storage_edit_current: Bitte dieses Shared-Storage-Produkt unter „Produkte & Tarife“ bearbeiten.
+workspace_shop_gameserver_storage_unavailable: "Shared Storage ist für „%game%“ am gewählten Installationspfad des Agenten nicht verfügbar. Prüfe den Agenten und die Vorlage oder wähle eine andere Installationsart."
+workspace_shop_gameserver_storage_size_unavailable: "Shared Storage ist bei neuen Bestellungen nur für Spiele mit nachgewiesener Grundinstallation über 5 GB verfügbar. Wähle für „%game%“ eine separate Installation."
 workspace_shop_no_products: Keine passenden Produkte.
 workspace_shop_previous_products: Vorherige Produkte
 workspace_shop_next_products: Weitere Produkte
@@ -238,8 +251,10 @@ workspace_user_create: Benutzer anlegen
 workspace_ssh_approvals: SSH-Freigaben
 workspace_job_data: Auftragsdaten und Ergebnis
 workspace_logs: Protokolle
-workspace_audit_showing: Treffer in dieser Auswahl
-workspace_audit_limit: Bis zu 50 aktuelle Treffer. Filter gelten auch beim Nachladen und für den CSV-Export.
+workspace_audit_showing: Treffer auf dieser Seite
+workspace_audit_limit: Bis zu 50 Treffer pro Seite. Der CSV-Export enthält bis zu 10.000 Einträge mit denselben Filtern.
+workspace_audit_entries: Audit-Einträge
+workspace_audit_latest_on_page: Neuester Treffer auf dieser Seite
 workspace_since: Seit
 workspace_filter: Filtern
 workspace_backup_scope: Die letzten 100 Sicherungen mit Status, Ziel und Speicherangaben.
@@ -296,6 +311,14 @@ workspace_account_deletion: "Kontolöschung"
 workspace_loaded_entries: "Geladene Einträge"
 workspace_activity_search: "Ereignis, Akteur oder Datum suchen …"
 workspace_activity_details: "Ereignisdetails"
+workspace_activity_event_prefix: "Beginn des Ereigniscodes"
+workspace_activity_actor_email: "E-Mail des Akteurs"
+workspace_activity_until: "Bis"
+workspace_activity_pagination: "Navigation im Protokoll"
+workspace_activity_newer: "Neuere Einträge"
+workspace_activity_older: "Ältere Einträge"
+workspace_activity_latest: "Neueste Einträge"
+workspace_activity_details_unavailable: "Für diesen Eintrag ist keine vollständige Vorschau verfügbar."
 workspace_ddos: "DDoS-Schutz"
 workspace_firewall: "Firewall"
 workspace_fail2ban: "Fail2ban"

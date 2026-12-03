@@ -50,7 +50,6 @@
         if (stick) log.scrollTop = log.scrollHeight;
     }
     function append(value) {
-        if (paused) return;
         const lineStart = hideUnityMemory ? text.lastIndexOf('\n') + 1 : 0;
         const cleaned = plain(value);
         if (!carriage && !cleaned.includes('\r')) text += cleaned;
@@ -65,10 +64,10 @@
         if (text.length > MAX_TEXT) text = messages.truncated + text.slice(-MAX_TEXT + messages.truncated.length);
         dirty = true;
         // Drawing follows browser frames; data reception is never timer-polled.
-        if (frame === null) frame = requestAnimationFrame(render);
+        if (!paused && frame === null) frame = requestAnimationFrame(render);
     }
     function connect() {
-        if (stopped || document.hidden || !root.isConnected) return;
+        if (stopped || document.hidden || !root.isConnected || socket !== null || retry !== null) return;
         const url = new URL(root.dataset.liveUrl, window.location.origin);
         if (url.origin !== window.location.origin) return;
         url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -109,7 +108,16 @@
         finally { send.disabled = false; }
     });
     command.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); send.click(); } });
-    byId('pause')?.addEventListener('click', e => { paused = !paused; e.currentTarget.textContent = paused ? (de ? 'Fortsetzen' : 'Resume') : (de ? 'Pause' : 'Pause'); });
+    byId('pause')?.addEventListener('click', e => {
+        paused = !paused;
+        e.currentTarget.textContent = paused ? (de ? 'Fortsetzen' : 'Resume') : 'Pause';
+        if (paused && frame !== null) {
+            cancelAnimationFrame(frame);
+            frame = null;
+        } else if (!paused && dirty && frame === null) {
+            frame = requestAnimationFrame(render);
+        }
+    });
     byId('autoscroll')?.addEventListener('click', e => { autoScroll = !autoScroll; e.currentTarget.textContent = (de ? 'Automatisch scrollen: ' : 'Auto-scroll: ') + (autoScroll ? (de ? 'An' : 'On') : (de ? 'Aus' : 'Off')); });
     byId('clear')?.addEventListener('click', () => { text = ''; dirty = true; render(); });
     function stop() { stopped = true; if (retry) clearTimeout(retry); retry = null; if (frame !== null) cancelAnimationFrame(frame); frame = null; const old = socket; socket = null; old?.close(); }

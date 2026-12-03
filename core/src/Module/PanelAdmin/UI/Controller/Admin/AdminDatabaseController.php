@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace App\Module\PanelAdmin\UI\Controller\Admin;
 
-use App\Infrastructure\Http\RequestActor;
 use App\Infrastructure\Config\ScalarValue;
-
+use App\Infrastructure\Http\ApiReadPage;
+use App\Infrastructure\Http\RequestActor;
 use App\Module\Core\Application\AuditLoggerInterface;
 use App\Module\Core\Application\DatabaseNamingPolicyInterface;
 use App\Module\Core\Application\DatabaseProvisioningServiceInterface;
@@ -16,10 +16,12 @@ use App\Module\Core\Domain\Entity\DatabaseNode;
 use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Enum\EngineType;
 use App\Module\Core\Domain\Enum\UserType;
+use App\Module\PanelAdmin\UI\StaffInventoryView;
 use App\Repository\AgentRepositoryInterface;
 use App\Repository\DatabaseNodeRepositoryInterface;
 use App\Repository\DatabaseRepositoryInterface;
 use App\Repository\UserRepositoryInterface;
+use App\Security\AdminGroupPolicy;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -42,12 +44,34 @@ final class AdminDatabaseController
         private readonly DatabaseNamingPolicyInterface $namingPolicy,
         private readonly Environment $twig,
         private readonly TranslatorInterface $translator,
+        private readonly StaffInventoryView $staffInventory,
     ) {
     }
 
     #[Route(path: '', name: 'admin_databases', methods: ['GET'])]
     public function index(Request $request): Response
     {
+        if (RequestActor::user($request)?->getType() === UserType::AdminStaff
+            && AdminGroupPolicy::can($request, 'admin_databases', $request->getMethod())) {
+            $page = ApiReadPage::fromRequest($request);
+            /** @var list<array<string, scalar|null>> $rows */
+            $rows = $this->entityManager->createQueryBuilder()
+                ->select('d.id AS id', 'd.name AS name', 'd.engine AS engine', 'd.status AS status')
+                ->from(Database::class, 'd')
+                ->orderBy('d.id', 'DESC')
+                ->setFirstResult($page->offset)
+                ->setMaxResults($page->limit + 1)
+                ->getQuery()
+                ->getScalarResult();
+
+            return $this->staffInventory->render('admin_databases', 'databases', 'inventory.title.databases', [
+                'id' => 'inventory.column.id',
+                'name' => 'inventory.column.name',
+                'engine' => 'inventory.column.engine',
+                'status' => 'inventory.column.status',
+            ], $rows, $page);
+        }
+
         if (!$this->isAdmin($request)) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }

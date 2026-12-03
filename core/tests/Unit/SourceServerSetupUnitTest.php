@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Tests\Unit;
 
+use App\Module\Core\Application\GameTemplateSeedCatalog;
 use App\Module\Core\Domain\Entity\Agent;
 use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Core\Domain\Entity\Template;
@@ -13,6 +14,7 @@ use App\Module\Core\Domain\Enum\InstanceUpdatePolicy;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Gameserver\Application\Configuration\GameSetupProfiles;
 use App\Module\Gameserver\Application\Configuration\SourceServerSetup;
+use App\Module\Gameserver\Application\MinecraftPortPlan;
 use PHPUnit\Framework\TestCase;
 
 final class SourceServerSetupUnitTest extends TestCase
@@ -56,6 +58,49 @@ final class SourceServerSetupUnitTest extends TestCase
         self::assertFalse(SourceServerSetup::supports($instance->getTemplate()));
         self::assertSame('custom-srcds_run --keep-this', SourceServerSetup::parameters($instance));
         self::assertSame([], SourceServerSetup::fields($instance->getTemplate()));
+    }
+
+    public function testStockHl2dmDropsUnsupportedPortFlagsAndUsesTheGameNumberForTcpRcon(): void
+    {
+        $seed = array_find((new GameTemplateSeedCatalog())->listTemplates(), static fn (array $candidate): bool => $candidate['game_key'] === 'hl2dm');
+        self::assertNotNull($seed);
+        $obsoleteFlags = ' +sv_queryport {{PORT_QUERY}} +rcon_port {{PORT_RCON}}';
+        $oldSeed = str_replace(' -port {{PORT_GAME}}', ' -port {{PORT_GAME}}'.$obsoleteFlags, $seed['start_params']);
+        $instance = $this->instance('hl2dm', $oldSeed);
+        $template = $instance->getTemplate();
+        $template->setSteamAppId(232370);
+        $template->setSupportedOs(['linux']);
+        $template->setRequiredPorts($seed['required_ports']);
+        $reservations = [
+            ['role' => 'game', 'protocol' => 'udp', 'port' => 27761],
+            ['role' => 'query', 'protocol' => 'udp', 'port' => 27762],
+            ['role' => 'rcon', 'protocol' => 'tcp', 'port' => 27763],
+        ];
+
+        self::assertStringNotContainsString('sv_queryport', $seed['start_params']);
+        self::assertStringNotContainsString('rcon_port', $seed['start_params']);
+        foreach ([$seed['start_params'], $oldSeed, str_replace(' +ip 0.0.0.0 +exec server.cfg', ' -authkey {{AUTHKEY}} +host_workshop_map {{WORKSHOP_MAP}}', $oldSeed)] as $stored) {
+            $template->setStartParams($stored);
+            $parameters = SourceServerSetup::parameters($instance);
+            self::assertStringContainsString('-port {{PORT_GAME}} +map {{MAP}}', $parameters);
+            self::assertStringContainsString('+rcon_password "{{RCON_PASSWORD}}"', $parameters);
+            self::assertStringNotContainsString('sv_queryport', $parameters);
+            self::assertStringNotContainsString('rcon_port', $parameters);
+            $expected = $reservations;
+            $expected[2]['port'] = 27761;
+            self::assertSame($expected, MinecraftPortPlan::withHl2dmRcon($template, $reservations));
+            self::assertSame($expected, MinecraftPortPlan::withHl2dmRcon($template, $expected));
+            self::assertSame(['game', 'query', 'rcon'], array_column(MinecraftPortPlan::forInstance($instance), 'name'));
+        }
+
+        $template->setStartParams($oldSeed.' -condebug');
+        self::assertStringContainsString($obsoleteFlags, SourceServerSetup::parameters($instance));
+        self::assertSame($reservations, MinecraftPortPlan::withHl2dmRcon($template, $reservations));
+        $template->setGameKey('hl2dm_windows');
+        $template->setSupportedOs(['windows']);
+        $template->setStartParams(str_replace('/srcds_run', '/srcds.exe', $oldSeed));
+        self::assertStringContainsString($obsoleteFlags, SourceServerSetup::parameters($instance));
+        self::assertSame($reservations, MinecraftPortPlan::withHl2dmRcon($template, $reservations));
     }
 
     public function testModeServerCfgUsesTheCorrectSourceProfile(): void

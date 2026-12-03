@@ -7,6 +7,7 @@ namespace App\Module\PanelCustomer\UI\Controller\Api;
 use App\Infrastructure\Config\ScalarValue;
 
 use App\Infrastructure\Doctrine\EntityIdentifier;
+use App\Infrastructure\Http\ApiReadPage;
 use App\Infrastructure\Http\RequestActor;
 
 use App\Module\Core\Application\AuditLoggerInterface;
@@ -23,9 +24,11 @@ use App\Module\Core\UI\Api\ResponseEnvelopeFactoryInterface;
 use App\Module\Ports\Infrastructure\Repository\PortPoolRepositoryInterface;
 use App\Repository\AgentRepositoryInterface;
 use App\Repository\DomainRepositoryInterface;
+use App\Repository\EntityQueryResult;
 use App\Repository\JobRepositoryInterface;
 use App\Repository\MailDomainRepositoryInterface;
 use App\Repository\MailNodeRepositoryInterface;
+use App\Repository\QueryParameter;
 use App\Repository\UserRepositoryInterface;
 use App\Repository\WebspaceRepository;
 use Doctrine\ORM\EntityManagerInterface;
@@ -291,6 +294,40 @@ final class WebspaceApiController
         $actor = RequestActor::user($request);
         if (!$actor instanceof User || $actor->getType() !== UserType::Customer) {
             return new JsonResponse(['error' => $this->translator->trans('error_unauthorized')], JsonResponse::HTTP_UNAUTHORIZED);
+        }
+
+        $page = ApiReadPage::forToken($request);
+        if ($page !== null) {
+            if (!$actor->isCustomerAccessEnabled()) {
+                return new JsonResponse(['error' => $this->translator->trans('error_forbidden')], JsonResponse::HTTP_FORBIDDEN);
+            }
+            $query = $this->webspaceRepository->createQueryBuilder('webspace')
+                ->where('webspace.customer = :customer')
+                ->andWhere('webspace.status != :deleted')
+                ->setParameter('customer', QueryParameter::entityId($actor->getId(), User::class))
+                ->setParameter('deleted', Webspace::STATUS_DELETED)
+                ->orderBy('webspace.id', 'DESC')
+                ->setFirstResult($page->offset)
+                ->setMaxResults($page->limit + 1)
+                ->getQuery();
+            $webspaces = EntityQueryResult::all($query, Webspace::class);
+
+            return new JsonResponse([
+                'webspaces' => array_map(static fn (Webspace $webspace): array => [
+                    'id' => EntityIdentifier::require($webspace->getId()),
+                    'domain' => $webspace->getDomain(),
+                    'php_version' => $webspace->getPhpVersion(),
+                    'quota' => $webspace->getQuota(),
+                    'disk_limit_bytes' => $webspace->getDiskLimitBytes(),
+                    'ftp_enabled' => $webspace->isFtpEnabled(),
+                    'sftp_enabled' => $webspace->isSftpEnabled(),
+                    'status' => $webspace->getStatus(),
+                    'apply_status' => $webspace->getApplyStatus(),
+                    'apply_required' => $webspace->isApplyRequired(),
+                    'last_applied_at' => $webspace->getLastAppliedAt()?->format(DATE_RFC3339),
+                ], array_slice($webspaces, 0, $page->limit)),
+                'next_offset' => $page->nextOffset(count($webspaces)),
+            ]);
         }
 
         $webspaces = $this->webspaceRepository->findByCustomer($actor);
@@ -623,9 +660,39 @@ final class WebspaceApiController
     public function listDomains(Request $request, int $id): JsonResponse
     {
         $actor = RequestActor::user($request);
-        $webspace = $this->webspaceRepository->find($id);
-        if (!$actor instanceof User || $actor->getType() !== UserType::Customer || !$webspace instanceof Webspace || $webspace->getCustomer()->getId() !== $actor->getId()) {
+        $page = ApiReadPage::forToken($request);
+        $webspace = match (true) {
+            $page === null => $this->webspaceRepository->find($id),
+            !$actor instanceof User || !$actor->isCustomer() || !$actor->isCustomerAccessEnabled() => null,
+            default => $this->webspaceRepository->findOneBy(['id' => $id, 'customer' => $actor]),
+        };
+        if (!$actor instanceof User || $actor->getType() !== UserType::Customer
+            || !$webspace instanceof Webspace || $webspace->getCustomer()->getId() !== $actor->getId()
+            || ($page !== null && $webspace->getStatus() === Webspace::STATUS_DELETED)) {
             return $this->responseEnvelopeFactory->error($request, $this->translator->trans('webspace_not_found'), 'webspace_not_found', 404);
+        }
+
+        if ($page !== null) {
+            $domains = $this->domainRepository->findBy(
+                ['webspace' => $webspace, 'customer' => $actor],
+                ['id' => 'DESC'],
+                $page->limit + 1,
+                $page->offset,
+            );
+
+            return new JsonResponse([
+                'domains' => array_map(static fn (Domain $domain): array => [
+                    'id' => EntityIdentifier::require($domain->getId()),
+                    'fqdn' => $domain->getName(),
+                    'type' => $domain->getType(),
+                    'status' => $domain->getStatus(),
+                    'apply_status' => $domain->getApplyStatus(),
+                    'redirect_https' => $domain->isRedirectHttps(),
+                    'redirect_www' => $domain->isRedirectWww(),
+                    'last_applied_at' => $domain->getLastAppliedAt()?->format(DATE_RFC3339),
+                ], array_slice($domains, 0, $page->limit)),
+                'next_offset' => $page->nextOffset(count($domains)),
+            ]);
         }
 
         $domains = $this->domainRepository->findBy(['webspace' => $webspace], ['id' => 'ASC']);

@@ -26,6 +26,7 @@ use App\Module\Gameserver\Application\GithubReleaseAssetUrlResolver;
 use App\Module\Gameserver\Application\InstanceJobPayloadBuilder;
 use App\Module\Gameserver\Application\MinecraftCatalogService;
 use App\Module\Gameserver\Application\TemplateInstallResolver;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Module\Gameserver\UI\Controller\Customer\CustomerInstanceActionApiController;
 use App\Module\Ports\Infrastructure\Repository\PortBlockFinderInterface;
 use App\Repository\BackupDefinitionRepository;
@@ -38,6 +39,7 @@ use App\Repository\JobRepositoryInterface;
 use App\Repository\TemplateRepository;
 use App\Repository\MinecraftVersionCatalogRepositoryInterface;
 use Doctrine\ORM\EntityManagerInterface;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\Messenger\Envelope;
@@ -48,9 +50,13 @@ use Symfony\Contracts\Translation\TranslatorInterface;
 
 final class CustomerInstanceReinstallPayloadTest extends TestCase
 {
-    public function testReinstallWithDefaultVersionUsesBuilderWithoutLockingUpdates(): void
+    #[DataProvider('legacyStorageRequests')]
+    public function testReinstallUsesStoredStorageAndKeepsDefaultVersionUnlocked(bool $legacyStorage, bool $submittedStorage, GameserverStorageMode $mode): void
     {
         $instance = $this->buildInstance();
+        $instance->setStorageMode($mode);
+        $instance->setSharedStorageEnabled($legacyStorage);
+        $instance->getTemplate()->setRequirements(['shared_paths' => [['source' => 'bin', 'target' => 'bin', 'mode' => 'bind', 'readonly' => true]]]);
         $instanceRepository = $this->createStub(InstanceRepositoryInterface::class);
         $instanceRepository->method('find')->willReturn($instance);
         $jobRepository = $this->createStub(JobRepositoryInterface::class);
@@ -100,7 +106,7 @@ final class CustomerInstanceReinstallPayloadTest extends TestCase
                 return null;
             }
         };
-        $payloadBuilder = new InstanceJobPayloadBuilder($templateResolver, $portBlockFinder, $this->newInstanceWithoutConstructor(\App\Repository\TemplateRepository::class));
+        $payloadBuilder = new InstanceJobPayloadBuilder($templateResolver, $portBlockFinder, $this->newInstanceWithoutConstructor(TemplateRepository::class));
 
         $messageBus = $this->createStub(MessageBusInterface::class);
         $captured = null;
@@ -133,7 +139,6 @@ final class CustomerInstanceReinstallPayloadTest extends TestCase
             $appSettings,
             $this->newInstanceWithoutConstructor(MinecraftCatalogService::class),
             $payloadBuilder,
-            $this->newInstanceWithoutConstructor(TemplateRepository::class),
             $this->newInstanceWithoutConstructor(RateLimiterFactory::class),
             $this->createStub(EntityManagerInterface::class),
             $messageBus,
@@ -146,6 +151,13 @@ final class CustomerInstanceReinstallPayloadTest extends TestCase
         );
 
         $customer = $instance->getCustomer();
+        $optionsRequest = Request::create('/api/instances/1/reinstall/options');
+        $optionsRequest->attributes->set('current_user', $customer);
+        $optionsResponse = $controller->reinstallOptions($optionsRequest, 1);
+        $options = json_decode((string) $optionsResponse->getContent(), true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame(200, $optionsResponse->getStatusCode());
+        self::assertArrayNotHasKey('shared_storage', $options['data']);
+
         $request = Request::create(
             '/api/instances/1/reinstall',
             'POST',
@@ -153,12 +165,20 @@ final class CustomerInstanceReinstallPayloadTest extends TestCase
             [],
             [],
             [],
-            json_encode(['confirm' => true, 'version' => 'default'], JSON_THROW_ON_ERROR),
+            json_encode(['confirm' => true, 'version' => 'default', 'use_shared_storage' => $submittedStorage], JSON_THROW_ON_ERROR),
         );
         $request->attributes->set('current_user', $customer);
 
         $response = $controller->reinstall($request, 1);
 
+        if ($mode === GameserverStorageMode::Shared) {
+            self::assertSame(409, $response->getStatusCode());
+            $error = json_decode((string) $response->getContent(), true, flags: JSON_THROW_ON_ERROR);
+            self::assertSame('REINSTALL_UNAVAILABLE', $error['error_code']);
+            self::assertNull($captured);
+
+            return;
+        }
         self::assertSame(202, $response->getStatusCode());
         self::assertInstanceOf(InstanceActionMessage::class, $captured);
 
@@ -168,9 +188,17 @@ final class CustomerInstanceReinstallPayloadTest extends TestCase
         self::assertNotEmpty($payload['env_vars'] ?? null);
         self::assertArrayNotHasKey('locked_version', $payload);
         self::assertNull($instance->getLockedVersion());
+        self::assertSame($legacyStorage, $instance->isSharedStorageEnabled());
+        self::assertSame($legacyStorage ? 'true' : null, $payload['use_shared_storage'] ?? null);
     }
 
-
+    public static function legacyStorageRequests(): iterable
+    {
+        yield 'cannot enable legacy storage' => [false, true, GameserverStorageMode::Auto];
+        yield 'cannot disable legacy storage' => [true, false, GameserverStorageMode::Auto];
+        yield 'cannot enable legacy storage on a dedicated tariff' => [false, true, GameserverStorageMode::Dedicated];
+        yield 'cannot fall back to a full copy on a shared tariff' => [false, false, GameserverStorageMode::Shared];
+    }
 
     public function testReinstallWithoutConfirmReturnsInvalidInputEnvelope(): void
     {
@@ -189,7 +217,7 @@ final class CustomerInstanceReinstallPayloadTest extends TestCase
                 return null;
             }
         };
-        $payloadBuilder = new InstanceJobPayloadBuilder($templateResolver, $portBlockFinder, $this->newInstanceWithoutConstructor(\App\Repository\TemplateRepository::class));
+        $payloadBuilder = new InstanceJobPayloadBuilder($templateResolver, $portBlockFinder, $this->newInstanceWithoutConstructor(TemplateRepository::class));
         $appSettings = $this->createStub(AppSettingsServiceInterface::class);
 
         $messageBus = $this->createStub(MessageBusInterface::class);
@@ -217,7 +245,6 @@ final class CustomerInstanceReinstallPayloadTest extends TestCase
             $appSettings,
             $this->newInstanceWithoutConstructor(MinecraftCatalogService::class),
             $payloadBuilder,
-            $this->newInstanceWithoutConstructor(TemplateRepository::class),
             $this->newInstanceWithoutConstructor(RateLimiterFactory::class),
             $this->createStub(EntityManagerInterface::class),
             $messageBus,
@@ -273,7 +300,6 @@ final class CustomerInstanceReinstallPayloadTest extends TestCase
             $appSettings,
             $this->newInstanceWithoutConstructor(MinecraftCatalogService::class),
             $payloadBuilder,
-            $this->newInstanceWithoutConstructor(TemplateRepository::class),
             $this->newInstanceWithoutConstructor(RateLimiterFactory::class),
             $this->createStub(EntityManagerInterface::class),
             $this->createStub(MessageBusInterface::class),

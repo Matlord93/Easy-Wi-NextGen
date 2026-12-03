@@ -7,6 +7,7 @@ namespace App\Module\PanelCustomer\UI\Controller\Customer;
 use App\Infrastructure\Http\RequestActor;
 
 use App\Module\Core\Application\AuditLoggerInterface;
+use App\Module\Core\Application\NotificationPreferences;
 use App\Module\Core\Domain\Entity\Notification;
 use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Enum\UserType;
@@ -15,7 +16,10 @@ use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\Security\Csrf\CsrfToken;
+use Symfony\Component\Security\Csrf\CsrfTokenManagerInterface;
 use Twig\Environment;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
@@ -28,6 +32,8 @@ final class CustomerNotificationController
         private readonly EntityManagerInterface $entityManager,
         private readonly Environment $twig,
         private readonly TranslatorInterface $translator,
+        private readonly NotificationPreferences $preferences,
+        private readonly CsrfTokenManagerInterface $csrf,
     ) {
     }
 
@@ -40,6 +46,8 @@ final class CustomerNotificationController
         return new Response($this->twig->render('customer/notifications/index.html.twig', [
             'activeNav' => 'notifications',
             'notifications' => $this->normalizeNotifications($notifications),
+            'preferences' => $this->preferences->view($customer),
+            'preferences_saved' => 'saved' === $request->query->getString('preferences'),
         ]));
     }
 
@@ -50,6 +58,7 @@ final class CustomerNotificationController
         if ($notification->getRecipient()->getId() !== $customer->getId()) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }
+        $this->requireCsrf($request, 'notifications-inbox');
 
         if (!$notification->isRead()) {
             $notification->markRead();
@@ -58,6 +67,10 @@ final class CustomerNotificationController
                 'recipient_id' => $notification->getRecipient()->getId(),
             ]);
             $this->entityManager->flush();
+        }
+
+        if ($request->headers->get('HX-Request') !== 'true') {
+            return new RedirectResponse('/notifications', Response::HTTP_SEE_OTHER);
         }
 
         return new Response($this->twig->render('customer/notifications/_item_with_badge.html.twig', [
@@ -70,6 +83,7 @@ final class CustomerNotificationController
     public function markAllRead(Request $request): Response
     {
         $customer = $this->requireCustomer($request);
+        $this->requireCsrf($request, 'notifications-inbox');
         $updated = $this->notificationRepository->markAllReadForRecipient($customer);
 
         if ($updated > 0) {
@@ -77,16 +91,34 @@ final class CustomerNotificationController
                 'recipient_id' => $customer->getId(),
                 'updated' => $updated,
             ]);
+            $this->entityManager->flush();
         }
 
-        return new RedirectResponse('/notifications');
+        return new RedirectResponse('/notifications', Response::HTTP_SEE_OTHER);
+    }
+
+    #[Route(path: '/preferences', name: 'customer_notifications_preferences', methods: ['POST'])]
+    public function savePreferences(Request $request): Response
+    {
+        $customer = $this->requireCustomer($request);
+        $this->requireCsrf($request, 'notifications-preferences');
+        $this->preferences->save($customer, $request->request->all('in_app'), $request->request->getBoolean('rental_email'));
+
+        return new RedirectResponse('/notifications?preferences=saved#notification-preferences', Response::HTTP_SEE_OTHER);
+    }
+
+    private function requireCsrf(Request $request, string $id): void
+    {
+        if (!$this->csrf->isTokenValid(new CsrfToken($id, $request->request->getString('_token')))) {
+            throw new AccessDeniedHttpException('Invalid CSRF token.');
+        }
     }
 
     private function requireCustomer(Request $request): User
     {
         $actor = RequestActor::user($request);
         if (!$actor instanceof User || $actor->getType() !== UserType::Customer) {
-            throw new \Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException($this->translator->trans('error_forbidden'));
+            throw new AccessDeniedHttpException($this->translator->trans('error_forbidden'));
         }
 
         return $actor;

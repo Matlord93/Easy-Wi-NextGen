@@ -20,13 +20,15 @@ import (
 )
 
 const a2sQueryTimeout = 3 * time.Second
+const a2sPlayerQueryTimeout = 250 * time.Millisecond
 const minecraftQueryTimeout = 4 * time.Second
 
 const (
-	a2sHeaderSimple  int32 = -1
-	a2sHeaderSplit   int32 = -2
-	a2sTypeInfoReply       = 0x49
-	a2sTypeChallenge       = 0x41
+	a2sHeaderSimple    int32 = -1
+	a2sHeaderSplit     int32 = -2
+	a2sTypeInfoReply         = 0x49
+	a2sTypePlayerReply       = 0x44
+	a2sTypeChallenge         = 0x41
 )
 
 var bedrockMagic = []byte{0x00, 0xff, 0xff, 0x00, 0xfe, 0xfe, 0xfe, 0xfe, 0xfd, 0xfd, 0xfd, 0xfd, 0x12, 0x34, 0x56, 0x78}
@@ -112,6 +114,8 @@ func queryInstanceNetwork(job jobs.Job) (jobs.Result, func() error) {
 	}
 
 	switch queryType {
+	case satisfactoryQueryProtocol:
+		return satisfactoryQueryResult(job.ID, host, port), nil
 	case "a2s", "steam_a2s":
 		startedAt := time.Now()
 		result, err := queryA2S(host, port)
@@ -416,6 +420,10 @@ func dialQueryContext(ctx context.Context, baseNetwork, host, port string, timeo
 }
 
 func queryA2S(host, port string) (map[string]string, error) {
+	return queryA2SWithContext(context.Background(), host, port)
+}
+
+func queryA2SWithContext(ctx context.Context, host, port string) (map[string]string, error) {
 	portNum, err := strconv.Atoi(port)
 	if err != nil || portNum <= 0 || portNum > 65535 {
 		return nil, fmt.Errorf("invalid port %q", port)
@@ -424,7 +432,7 @@ func queryA2S(host, port string) (map[string]string, error) {
 	if queryA2SDebugEnabled {
 		log.Printf("a2s debug: dial_host=%s dial_port=%d", host, portNum)
 	}
-	conn, err := dialWithFallback("udp", host, strconv.Itoa(portNum), a2sQueryTimeout)
+	conn, err := dialQueryContext(ctx, "udp", host, strconv.Itoa(portNum), a2sQueryTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("dial udp: %w", err)
 	}
@@ -432,7 +440,7 @@ func queryA2S(host, port string) (map[string]string, error) {
 		_ = conn.Close()
 	}()
 
-	payload, err := queryA2SInfo(conn)
+	payload, err := queryA2SInfo(ctx, conn)
 	if err != nil {
 		return nil, err
 	}
@@ -442,8 +450,12 @@ func queryA2S(host, port string) (map[string]string, error) {
 		return nil, err
 	}
 
-	if playerCount, playerErr := queryA2SPlayersCount(conn); playerErr == nil {
-		players = playerCount
+	// The mandatory INFO already reports a player count. Leave enough time
+	// to return it when the HTTP client supplied a short overall deadline.
+	if deadline, bounded := ctx.Deadline(); !bounded || time.Until(deadline) >= 2*a2sPlayerQueryTimeout {
+		if playerCount, playerErr := queryA2SPlayersCount(conn); playerErr == nil {
+			players = playerCount
+		}
 	}
 
 	return map[string]string{
@@ -453,7 +465,7 @@ func queryA2S(host, port string) (map[string]string, error) {
 	}, nil
 }
 
-func queryA2SInfo(conn net.Conn) ([]byte, error) {
+func queryA2SInfo(ctx context.Context, conn net.Conn) ([]byte, error) {
 	request := append([]byte{0xFF, 0xFF, 0xFF, 0xFF}, []byte("TSource Engine Query\x00")...)
 	if queryA2SDebugEnabled {
 		log.Printf("a2s debug: bytes_sent=%d", len(request))
@@ -465,10 +477,23 @@ func queryA2SInfo(conn net.Conn) ([]byte, error) {
 	retryTimeout := false
 	challengeRetry := false
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		deadline := time.Now().Add(a2sQueryTimeout)
+		if limit, bounded := ctx.Deadline(); bounded && limit.Before(deadline) {
+			deadline = limit
+		}
+		if err := conn.SetReadDeadline(deadline); err != nil {
+			return nil, err
+		}
+		if queryA2SDebugEnabled {
+			log.Printf("a2s debug: read_attempt deadline_ms=%d", time.Until(deadline).Milliseconds())
+		}
 		packet, err := readA2SPacket(conn)
 		if err != nil {
 			netErr := &net.OpError{}
-			if errors.As(err, &netErr) && netErr.Timeout() && !retryTimeout {
+			if errors.As(err, &netErr) && netErr.Timeout() && !retryTimeout && ctx.Err() == nil {
 				retryTimeout = true
 				if _, writeErr := conn.Write(request); writeErr != nil {
 					return nil, fmt.Errorf("resend query: %w", writeErr)
@@ -506,12 +531,6 @@ func queryA2SInfo(conn net.Conn) ([]byte, error) {
 }
 
 func readA2SPacket(conn net.Conn) ([]byte, error) {
-	if err := conn.SetReadDeadline(time.Now().Add(a2sQueryTimeout)); err != nil {
-		return nil, err
-	}
-	if queryA2SDebugEnabled {
-		log.Printf("a2s debug: read_attempt deadline_ms=%d", a2sQueryTimeout.Milliseconds())
-	}
 	buffer := make([]byte, 4096)
 	n, err := conn.Read(buffer)
 	if err != nil {
@@ -533,18 +552,21 @@ func readA2SPacket(conn net.Conn) ([]byte, error) {
 
 func readA2SSplitPacket(conn net.Conn, first []byte) ([]byte, error) {
 	fragments := map[byte][]byte{}
-	packetID := int32(0)
+	packetID := uint32(0)
 	total := byte(0)
 	readFragment := func(packet []byte) error {
-		if len(packet) < 12 {
+		if len(packet) <= 10 {
 			return fmt.Errorf("split packet too short")
 		}
 		if int32(binary.LittleEndian.Uint32(packet[:4])) != a2sHeaderSplit {
 			return fmt.Errorf("invalid split packet header")
 		}
-		id := int32(binary.LittleEndian.Uint32(packet[4:8]))
+		id := binary.LittleEndian.Uint32(packet[4:8])
 		fragTotal := packet[8]
 		fragNumber := packet[9]
+		if fragNumber >= fragTotal {
+			return fmt.Errorf("invalid split packet number")
+		}
 		if total == 0 {
 			total = fragTotal
 			packetID = id
@@ -552,24 +574,14 @@ func readA2SSplitPacket(conn net.Conn, first []byte) ([]byte, error) {
 		if id != packetID || fragTotal != total {
 			return fmt.Errorf("mismatched split packet")
 		}
-		payloadOffset := 10
-		if fragNumber == 0 {
-			payloadOffset = 12
-		}
-		if payloadOffset > len(packet) {
-			return fmt.Errorf("invalid split packet payload")
-		}
-		fragments[fragNumber] = append([]byte(nil), packet[payloadOffset:]...)
+		fragments[fragNumber] = append([]byte(nil), packet[10:]...)
 		return nil
 	}
 	if err := readFragment(first); err != nil {
 		return nil, err
 	}
+	buffer := make([]byte, 4096)
 	for byte(len(fragments)) < total {
-		if err := conn.SetDeadline(time.Now().Add(a2sQueryTimeout)); err != nil {
-			return nil, err
-		}
-		buffer := make([]byte, 4096)
 		n, err := conn.Read(buffer)
 		if err != nil {
 			return nil, fmt.Errorf("read split response: %w", err)
@@ -578,15 +590,38 @@ func readA2SSplitPacket(conn net.Conn, first []byte) ([]byte, error) {
 			return nil, err
 		}
 	}
-	assembled := []byte{0xFF, 0xFF, 0xFF, 0xFF}
+	if packetID&0x80000000 != 0 {
+		return nil, fmt.Errorf("compressed split response is unsupported")
+	}
+	// New Source servers include the split size in every fragment. Older
+	// replies may omit it entirely or include it just in the first fragment.
+	firstData := fragments[0]
+	hasSize := len(firstData) > 2 && !startsA2SReply(firstData) && startsA2SReply(firstData[2:])
+	allSized := hasSize
+	if hasSize {
+		for _, part := range fragments {
+			if !bytes.HasPrefix(part, firstData[:2]) {
+				allSized = false
+				break
+			}
+		}
+	}
+	var assembled []byte
 	for i := byte(0); i < total; i++ {
-		part, ok := fragments[i]
-		if !ok {
-			return nil, fmt.Errorf("missing split packet fragment %d", i)
+		part := fragments[i]
+		if allSized || (hasSize && i == 0) {
+			part = part[2:]
 		}
 		assembled = append(assembled, part...)
 	}
+	if !bytes.HasPrefix(assembled, []byte{0xFF, 0xFF, 0xFF, 0xFF}) {
+		assembled = append([]byte{0xFF, 0xFF, 0xFF, 0xFF}, assembled...)
+	}
 	return assembled, nil
+}
+
+func startsA2SReply(data []byte) bool {
+	return len(data) > 0 && (data[0] == a2sTypeInfoReply || data[0] == a2sTypePlayerReply || data[0] == a2sTypeChallenge || bytes.HasPrefix(data, []byte{0xFF, 0xFF, 0xFF, 0xFF}))
 }
 
 func parseA2SInfo(payload []byte) (int, int, string, error) {
@@ -625,7 +660,9 @@ func parseA2SInfo(payload []byte) (int, int, string, error) {
 }
 
 func queryA2SPlayersCount(conn net.Conn) (int, error) {
-	if err := conn.SetDeadline(time.Now().Add(a2sQueryTimeout)); err != nil {
+	// A2S_INFO already reports the player count. Let servers which decline
+	// the optional player list return that result within the HTTP deadline.
+	if err := conn.SetDeadline(time.Now().Add(a2sPlayerQueryTimeout)); err != nil {
 		return 0, err
 	}
 
@@ -634,30 +671,28 @@ func queryA2SPlayersCount(conn net.Conn) (int, error) {
 		return 0, fmt.Errorf("send challenge: %w", err)
 	}
 
-	buffer := make([]byte, 1400)
-	n, err := conn.Read(buffer)
+	packet, err := readA2SPacket(conn)
 	if err != nil {
 		return 0, fmt.Errorf("read challenge: %w", err)
 	}
-	if n < 9 || buffer[4] != 0x41 {
+	if len(packet) < 9 || packet[4] != a2sTypeChallenge {
 		return 0, fmt.Errorf("invalid challenge response")
 	}
 
-	challenge := buffer[5:9]
-	playerRequest := append([]byte{0xFF, 0xFF, 0xFF, 0xFF, 0x55}, challenge...)
+	playerRequest := append([]byte{0xFF, 0xFF, 0xFF, 0xFF, 0x55}, packet[5:9]...)
 	if _, err := conn.Write(playerRequest); err != nil {
 		return 0, fmt.Errorf("send player request: %w", err)
 	}
 
-	n, err = conn.Read(buffer)
+	packet, err = readA2SPacket(conn)
 	if err != nil {
 		return 0, fmt.Errorf("read player response: %w", err)
 	}
-	if n < 6 || buffer[4] != 0x44 {
+	if len(packet) < 6 || packet[4] != a2sTypePlayerReply {
 		return 0, fmt.Errorf("invalid player response")
 	}
 
-	return int(buffer[5]), nil
+	return int(packet[5]), nil
 }
 
 func readA2SString(payload []byte, offset int) (string, int) {

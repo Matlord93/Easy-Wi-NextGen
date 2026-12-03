@@ -1,0 +1,102 @@
+{% extends 'admin/base.html.twig' %}
+{% trans_default_domain 'permission_groups' %}
+{% set activeNav = 'permission-groups' %}
+{% set pageTitle = 'title'|trans %}
+{% set pageSubtitle = 'intro'|trans %}
+
+{% block content %}
+<div class="pm-workspace">
+    <header class="pm-page-head">
+        <div><h1>{{ pageTitle }}</h1><p>{{ pageSubtitle }}</p></div>
+        <a class="ui-button ui-button--ghost" href="{{ path('admin_users') }}">{{ 'users'|trans }}</a>
+    </header>
+
+    {% if error %}<p class="ui-alert ui-alert--danger" role="alert">{{ error|trans }}</p>{% endif %}
+    {% if notice %}<p class="ui-alert ui-alert--success" role="status">{{ notice|trans }}</p>{% endif %}
+
+    <div class="pm-editor-grid">
+        <section class="cust-panel" aria-labelledby="permission-groups">
+            <div class="cust-panel__head">
+                <h2 class="cust-panel__title" id="permission-groups">{{ 'existing_groups'|trans }}</h2>
+            </div>
+            <div class="cust-panel__body">
+                {% for group in groups %}
+                    {% set selected = group.permissions|map(permission => permission.value) %}
+                    {% set editing = groupForm is not null and groupForm.id == group.id %}
+                    <details{% if editing %} open{% endif %}>
+                        <summary>{{ group.name }} · {{ 'permission_count'|trans({'%count%': selected|length}) }}</summary>
+                        <form class="pm-form" method="post" action="{{ path('admin_permission_groups_update', {id: group.id}) }}">
+                            <input type="hidden" name="_token" value="{{ csrf_token('admin-permission-group-edit-' ~ group.id) }}">
+                            {% include 'admin/permission-groups/_fields.html.twig' with {
+                                availablePermissionGroups: availablePermissionGroups,
+                                name: editing ? groupForm.name : group.name,
+                                selected: editing ? groupForm.permissions : selected
+                            } only %}
+                            <div><button class="ui-button ui-button--primary" type="submit">{{ 'save_group'|trans }}</button></div>
+                        </form>
+                        <details>
+                            <summary>{{ 'delete_group'|trans }}</summary>
+                            <form method="post" action="{{ path('admin_permission_groups_delete', {id: group.id}) }}">
+                                <input type="hidden" name="_token" value="{{ csrf_token('admin-permission-group-delete-' ~ group.id) }}">
+                                <p>{{ 'delete_hint'|trans }}</p>
+                                <button class="ui-button ui-button--danger" type="submit">{{ 'delete_group'|trans }}</button>
+                            </form>
+                        </details>
+                    </details>
+                {% else %}
+                    <p>{{ 'no_groups'|trans }}</p>
+                {% endfor %}
+            </div>
+        </section>
+
+        <section class="cust-panel" aria-labelledby="permission-group-create">
+            <div class="cust-panel__head">
+                <h2 class="cust-panel__title" id="permission-group-create">{{ 'create_group'|trans }}</h2>
+            </div>
+            <div class="cust-panel__body">
+                {% set creating = groupForm is not null and groupForm.id is null %}
+                <form class="pm-form" method="post" action="{{ path('admin_permission_groups_create') }}">
+                    <input type="hidden" name="_token" value="{{ csrf_token('admin-permission-group-create') }}">
+                    {% include 'admin/permission-groups/_fields.html.twig' with {
+                        availablePermissionGroups: availablePermissionGroups,
+                        name: creating ? groupForm.name : '',
+                        selected: creating ? groupForm.permissions : []
+                    } only %}
+                    <div><button class="ui-button ui-button--primary" type="submit">{{ 'create_group'|trans }}</button></div>
+                </form>
+            </div>
+        </section>
+    </div>
+
+    <section class="cust-panel" aria-labelledby="permission-members">
+        <div class="cust-panel__head">
+            <h2 class="cust-panel__title" id="permission-members">{{ 'members'|trans }}</h2>
+        </div>
+        <div class="cust-panel__body">
+            {% if staff is empty %}
+                <p>{{ 'no_members'|trans }} <a href="{{ path('admin_users') }}">{{ 'users'|trans }}</a></p>
+            {% elseif groups is empty %}
+                <p>{{ 'members_need_groups'|trans }}</p>
+            {% else %}
+                <p>{{ 'member_hint'|trans }}</p>
+                {% for user in staff %}
+                    {% set assigned = memberships[user.id]|default([]) %}
+                    <details>
+                        <summary>{{ user.email }} · {{ 'group_count'|trans({'%count%': assigned|length}) }}</summary>
+                        <form class="pm-form" method="post" action="{{ path('admin_permission_groups_assign', {id: user.id}) }}">
+                            <input type="hidden" name="_token" value="{{ csrf_token('admin-permission-group-assign-' ~ user.id) }}">
+                            <fieldset>
+                                <legend>{{ 'selected_groups'|trans }}</legend>
+                                {% for group in groups %}
+                                    <label><span><input type="checkbox" name="group_ids[]" value="{{ group.id }}"{% if group.id in assigned %} checked{% endif %}> {{ group.name }}</span></label>
+                                {% endfor %}
+                            </fieldset>
+                            <div><button class="ui-button ui-button--primary" type="submit">{{ 'save_membership'|trans }}</button></div>
+                        </form>
+                    </details>
+                {% endfor %}
+            {% endif %}
+        </div>
+    </section>
+</div>
+{% endblock %}

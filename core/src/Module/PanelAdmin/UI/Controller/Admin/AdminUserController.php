@@ -46,6 +46,9 @@ final class AdminUserController
         }
 
         $type = UserType::tryFrom($typeValue) ?? UserType::Customer;
+        if ($type === UserType::AdminStaff || ($type === UserType::Superadmin && $actor->getType() !== UserType::Superadmin)) {
+            return new JsonResponse(['error' => 'Forbidden.'], JsonResponse::HTTP_FORBIDDEN);
+        }
 
         if ($this->users->findOneByEmail($email) !== null) {
             return new JsonResponse(['error' => 'Email already exists.'], JsonResponse::HTTP_CONFLICT);

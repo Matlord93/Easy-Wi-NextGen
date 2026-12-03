@@ -6,13 +6,16 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"github.com/gorilla/websocket"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 func grantFor(c Claims, secret string) string {
@@ -135,5 +138,50 @@ func TestWebSocketOutputAndSingleUse(t *testing.T) {
 	h.Publish([]byte("still running"))
 	if h.seq != 2 {
 		t.Fatal("viewer ended producer")
+	}
+}
+
+func TestWebSocketFallsBackToJournalForMissingWrapperAfterAuthentication(t *testing.T) {
+	h := NewInstanceHub("7")
+	defer h.Close()
+	h.Publish([]byte("previous startup line\n"))
+	var opened atomic.Int32
+	server := &Server{
+		Agent: "node", Secret: "secret", SocketPath: func(string) string { return "fixture" },
+		Dial: func(context.Context, string) (net.Conn, error) { return nil, fs.ErrNotExist },
+		OpenJournal: func(ctx context.Context, id string) (net.Conn, error) {
+			if id != "7" {
+				t.Errorf("unexpected journal instance %s", id)
+			}
+			opened.Add(1)
+			return h.OpenOutput(ctx, func() {}), nil
+		},
+	}
+	httpServer := httptest.NewServer(server)
+	defer httpServer.Close()
+	url := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/v1/console/live/7"
+	claims := testClaims()
+	headers := http.Header{"Origin": {claims.Origin}}
+	_, denied, err := websocket.DefaultDialer.Dial(url, headers)
+	if err == nil || denied == nil || denied.StatusCode != http.StatusForbidden || opened.Load() != 0 {
+		t.Fatal("an unauthenticated request opened an instance journal")
+	}
+	headers.Set("Authorization", "Bearer "+grantFor(claims, "secret"))
+	conn, _, err := websocket.DefaultDialer.Dial(url, headers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var frame Frame
+	if err := conn.ReadJSON(&frame); err != nil || frame.Status != "connected" || frame.Instance != "7" {
+		t.Fatalf("unexpected journal handshake: %+v (%v)", frame, err)
+	}
+	if err := conn.ReadJSON(&frame); err != nil || string(frame.Data) != "previous startup line\n" {
+		t.Fatalf("journal history not forwarded: %+v (%v)", frame, err)
+	}
+	h.Publish([]byte("new game output\n"))
+	if err := conn.ReadJSON(&frame); err != nil || string(frame.Data) != "new game output\n" || opened.Load() != 1 {
+		t.Fatalf("journal live output not forwarded: %+v (%v)", frame, err)
 	}
 }

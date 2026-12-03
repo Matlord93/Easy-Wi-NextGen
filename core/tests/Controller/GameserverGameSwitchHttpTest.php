@@ -13,6 +13,7 @@ use App\Module\Core\Domain\Entity\Template;
 use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Core\Domain\Enum\JobStatus;
 use App\Module\Gameserver\Application\GameserverGameSwitcher;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Module\Ports\Domain\Entity\PortBlock;
 use App\Module\Ports\Domain\Entity\PortPool;
 use App\Repository\JobRepositoryInterface;
@@ -24,6 +25,57 @@ final class GameserverGameSwitchHttpTest extends AbstractWebTestCase
 {
     private const SECRET = 'game-switch-test-secret';
     private const NODE = 'smoke-node-01';
+
+    public function testAnExistingSharedServerCannotSwitchToASmallBaseInstallation(): void
+    {
+        $this->seedSite();
+        $client = self::createClient();
+        $client->disableReboot();
+        $instance = $this->seedInstance();
+        $instance->setStorageMode(GameserverStorageMode::Shared);
+        $instance->getTemplate()->setSupportedOs(['linux']);
+        $instance->getNode()->recordHeartbeat(['os' => 'linux'], 'test', null, metadata: ['gameserver_game_switch' => true, 'os' => 'linux']);
+        $small = new Template('hl2dm', 'Half-Life 2: Deathmatch', null, 232370, 'steam', [], '', [], [], [], [], '', '', [], [], supportedOs: ['linux']);
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $em->persist($small);
+        $em->flush();
+        $sourceId = $instance->getTemplate()->getId() ?? throw new \LogicException('The source template was not persisted.');
+        $smallId = $small->getId() ?? throw new \LogicException('The target template was not persisted.');
+        $instance->setAllowedGameTemplateIds([$sourceId, $smallId]);
+        $em->flush();
+
+        $client->request('GET', '/');
+        $client->request('POST', '/login', ['email' => 'instance-customer@example.test', 'password' => 'P@ssw0rd!']);
+        $id = $instance->getId();
+        $editor = $client->request('GET', '/instances/'.$id.'/reinstall');
+        self::assertResponseIsSuccessful();
+        $csrf = $editor->filterXPath('//*[@id="gameserver-game-switch"]')->attr('data-csrf-token');
+        self::assertNotEmpty($csrf);
+
+        $url = '/api/v1/customer/instances/'.$id.'/game-switch';
+        $client->request('GET', $url);
+        self::assertResponseIsSuccessful();
+        $options = json_decode((string) $client->getResponse()->getContent(), true, flags: JSON_THROW_ON_ERROR)['data'];
+        self::assertFalse($options['available']);
+        self::assertSame([$sourceId], array_column($options['games'], 'id'));
+        $client->jsonRequest('POST', $url, ['template_id' => $smallId, 'confirm' => true, 'csrf_token' => $csrf]);
+        self::assertResponseStatusCodeSame(409);
+        $failure = json_decode((string) $client->getResponse()->getContent(), true, flags: JSON_THROW_ON_ERROR)['error'];
+        self::assertSame('customer_game_switch_shared_size', $failure['code']);
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $instance = $em->find(Instance::class, $id);
+        self::assertInstanceOf(Instance::class, $instance);
+        self::assertSame($sourceId, $instance->getTemplate()->getId());
+        self::assertSame(GameserverStorageMode::Shared, $instance->getStorageMode());
+
+        $instance->setStorageMode(GameserverStorageMode::Dedicated);
+        $em->flush();
+        $client->request('GET', $url);
+        self::assertResponseIsSuccessful();
+        $options = json_decode((string) $client->getResponse()->getContent(), true, flags: JSON_THROW_ON_ERROR)['data'];
+        self::assertTrue($options['available'], $options['message'] ?? '');
+        self::assertContains($smallId, array_column($options['games'], 'id'));
+    }
 
     #[WithEnvironmentVariable('APP_ENCRYPTION_KEYS', 'v1:dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHQ=')]
     #[WithEnvironmentVariable('ACTIVE_ENCRYPTION_KEY_ID', 'v1')]

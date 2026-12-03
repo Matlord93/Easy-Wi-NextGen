@@ -39,6 +39,11 @@ class AccessRole
         $this->permissions = $this->normalizePermissions($permissions);
     }
 
+    public function setName(string $name): void
+    {
+        $this->name = $name;
+    }
+
     /**
      * @param list<Permission> $permissions
      * @return list<string>

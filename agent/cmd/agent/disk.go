@@ -55,15 +55,17 @@ func handleInstanceDiskScan(job jobs.Job) (jobs.Result, func() error) {
 		return failureResult(job.ID, fmt.Errorf("negative disk usage reported by du"))
 	}
 
-	return jobs.Result{
+	result := jobs.Result{
 		JobID:  job.ID,
 		Status: "success",
 		Output: map[string]string{
 			"used_bytes": strconv.FormatInt(usedBytes, 10),
 			"path":       instanceDir,
 		},
-		Completed: time.Now().UTC(),
-	}, nil
+	}
+	recordInstanceExclusiveDiskUsage(job, instanceDir, info, result.Output)
+	result.Completed = time.Now().UTC()
+	return result, nil
 }
 
 func resolveInstanceDiskScanDir(payload map[string]any, legacyBaseDir string) (string, error) {

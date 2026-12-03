@@ -8,22 +8,28 @@ use App\Infrastructure\Doctrine\EntityIdentifier;
 use App\Infrastructure\Http\RequestActor;
 
 use App\Module\Core\Application\AuditLoggerInterface;
+use App\Module\Core\Application\Shop\ShopStaffAccess;
 use App\Module\Core\Domain\Entity\InvoicePreferences;
 use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Entity\UserSession;
 use App\Module\Core\Domain\Enum\UserType;
+use App\Module\PanelAdmin\Application\AdminPermissionGroups;
 use App\Module\PanelAdmin\Application\AdminSshKeyService;
 use App\Repository\InvoicePreferencesRepository;
 use App\Repository\UserRepositoryInterface;
+use App\Security\PortalAccessResponse;
 use App\Security\SessionAuthenticator;
 use App\Security\SessionTokenGenerator;
 use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\DBAL\LockMode;
 use Symfony\Component\HttpFoundation\Cookie;
 use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
 use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\Security\Csrf\CsrfToken;
+use Symfony\Component\Security\Csrf\CsrfTokenManagerInterface;
 use Twig\Environment;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
@@ -49,6 +55,10 @@ final class AdminUserManagementController
         private readonly UserPasswordHasherInterface $passwordHasher,
         private readonly SessionTokenGenerator $tokenGenerator,
         private readonly AdminSshKeyService $sshKeyService,
+        private readonly ShopStaffAccess $shopStaffAccess,
+        private readonly AdminPermissionGroups $adminGroups,
+        private readonly CsrfTokenManagerInterface $csrf,
+        private readonly PortalAccessResponse $responses,
         private readonly Environment $twig,
         private readonly TranslatorInterface $translator,
     ) {
@@ -71,6 +81,9 @@ final class AdminUserManagementController
         $actor = $this->requireSuperadmin($request);
         if ($actor === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
+        }
+        if (($expired = $this->expiredForm($request, 'admin-user-create')) !== null) {
+            return $expired;
         }
 
         $email = trim((string) $request->request->get('email', ''));
@@ -103,23 +116,26 @@ final class AdminUserManagementController
             $user->setDatabaseLimit((int) $databaseLimitValue);
         }
         $user->setPasswordHash($this->passwordHasher->hashPassword($user, $password));
-        $user->setMemberAccessEnabled($memberAccessEnabled);
-        $user->setCustomerAccessEnabled($customerAccessEnabled);
+        $staff = $type === UserType::ShopStaff || $type === UserType::AdminStaff;
+        $user->setMemberAccessEnabled(!$staff && $memberAccessEnabled);
+        $user->setCustomerAccessEnabled(!$staff && $customerAccessEnabled);
 
-        $this->entityManager->persist($user);
-        if (!$type->isAdmin()) {
-            $preferences = new InvoicePreferences($user, 'de_DE', true, true, 'manual', 'de');
-            $this->entityManager->persist($preferences);
-        }
-        $this->entityManager->flush();
+        $this->entityManager->wrapInTransaction(function () use ($actor, $type, $user): void {
+            $this->entityManager->persist($user);
+            if ($type === UserType::Customer || $type === UserType::Reseller) {
+                $preferences = new InvoicePreferences($user, 'de_DE', true, true, 'manual', 'de');
+                $this->entityManager->persist($preferences);
+            }
+            $this->entityManager->flush();
 
-        $this->auditLogger->log($actor, 'admin.user.created', [
-            'user_id' => $user->getId(),
-            'email' => $user->getEmail(),
-            'type' => $user->getType()->value,
-            'member_access_enabled' => $user->isMemberAccessEnabled(),
-            'customer_access_enabled' => $user->isCustomerAccessEnabled(),
-        ]);
+            $this->auditLogger->log($actor, 'admin.user.created', [
+                'user_id' => $user->getId(),
+                'email' => $user->getEmail(),
+                'type' => $type->value,
+                'member_access_enabled' => $user->isMemberAccessEnabled(),
+                'customer_access_enabled' => $user->isCustomerAccessEnabled(),
+            ]);
+        });
 
         return new RedirectResponse('/admin/users?created=' . EntityIdentifier::require($user->getId()));
     }
@@ -131,8 +147,18 @@ final class AdminUserManagementController
         if ($actor === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }
+        if (($expired = $this->expiredForm($request, 'admin-user-details-'.$id)) !== null) {
+            return $expired;
+        }
 
-        $user = $this->userRepository->find($id);
+        return $this->entityManager->getConnection()->transactional(
+            fn (): Response => $this->updateUserDetails($request, $actor, $id),
+        );
+    }
+
+    private function updateUserDetails(Request $request, User $actor, int $id): Response
+    {
+        $user = $this->entityManager->find(User::class, $id, LockMode::PESSIMISTIC_WRITE);
         if ($user === null) {
             return new Response('User not found.', Response::HTTP_NOT_FOUND);
         }
@@ -157,6 +183,12 @@ final class AdminUserManagementController
             $user->setEmail($email);
         }
         $newType = UserType::tryFrom($typeValue) ?? UserType::Customer;
+        if ($user->getType() !== $newType && ($user->getType() === UserType::ShopStaff || $newType === UserType::ShopStaff)) {
+            $this->shopStaffAccess->clearPermissions($user);
+        }
+        if ($user->getType() !== $newType && ($user->getType() === UserType::AdminStaff || $newType === UserType::AdminStaff)) {
+            $this->adminGroups->clearAssignments($user);
+        }
         $user->setType($newType);
         if ($newType === UserType::Customer) {
             $user->setDatabaseLimit((int) $databaseLimitValue);
@@ -165,8 +197,9 @@ final class AdminUserManagementController
             $user->setPasswordHash($this->passwordHasher->hashPassword($user, $password));
         }
 
-        $user->setMemberAccessEnabled($memberAccessEnabled);
-        $user->setCustomerAccessEnabled($customerAccessEnabled);
+        $staff = $newType === UserType::ShopStaff || $newType === UserType::AdminStaff;
+        $user->setMemberAccessEnabled(!$staff && $memberAccessEnabled);
+        $user->setCustomerAccessEnabled(!$staff && $customerAccessEnabled);
         if ($newType === UserType::Superadmin) {
             $user->setAdminSshKeyEnabled(true);
         }
@@ -196,6 +229,9 @@ final class AdminUserManagementController
         $actor = $this->requireSuperadmin($request);
         if ($actor === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
+        }
+        if (($expired = $this->expiredForm($request, 'admin-user-ssh-approve-'.$id)) !== null) {
+            return $expired;
         }
 
         $user = $this->userRepository->find($id);
@@ -243,6 +279,9 @@ final class AdminUserManagementController
         if ($actor === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }
+        if (($expired = $this->expiredForm($request, 'admin-user-ssh-reject-'.$id)) !== null) {
+            return $expired;
+        }
 
         $user = $this->userRepository->find($id);
         if ($user === null || !$user->getType()->isAdmin()) {
@@ -271,6 +310,9 @@ final class AdminUserManagementController
         if ($actor === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }
+        if (($expired = $this->expiredForm($request, 'admin-user-ssh-access-'.$id)) !== null) {
+            return $expired;
+        }
 
         $user = $this->userRepository->find($id);
         if ($user === null || !$user->getType()->isAdmin()) {
@@ -296,6 +338,9 @@ final class AdminUserManagementController
         $actor = $this->requireSuperadmin($request);
         if ($actor === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
+        }
+        if (($expired = $this->expiredForm($request, 'admin-user-preferences-'.$id)) !== null) {
+            return $expired;
         }
 
         $user = $this->userRepository->find($id);
@@ -346,6 +391,9 @@ final class AdminUserManagementController
         if ($actor === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }
+        if (($expired = $this->expiredForm($request, 'admin-user-impersonate-'.$id)) !== null) {
+            return $expired;
+        }
 
         $customer = $this->userRepository->find($id);
         if ($customer === null || $customer->getType() !== UserType::Customer) {
@@ -379,6 +427,15 @@ final class AdminUserManagementController
         );
 
         return $response;
+    }
+
+    private function expiredForm(Request $request, string $tokenId): ?Response
+    {
+        if ($this->csrf->isTokenValid(new CsrfToken($tokenId, $request->request->getString('_token')))) {
+            return null;
+        }
+
+        return $this->responses->problem($request, Response::HTTP_FORBIDDEN, 'form_expired', '/admin/users');
     }
 
     private function requireAdmin(Request $request): ?User

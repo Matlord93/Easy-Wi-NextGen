@@ -2800,7 +2800,14 @@ install_agent_binaries() {
   [[ -n "${agent_resolved}" && -f "${agent_resolved}" ]] \
     || fatal "Kein Agent-Binary für ${arch} gefunden (angefordert: ${version}, zuletzt versucht: ${resolved_version})."
 
-  install -m 0755 "${agent_resolved}" /usr/local/bin/easywi-agent
+  local staged_agent
+  staged_agent="$(mktemp /usr/local/bin/.easywi-agent.XXXXXX)"
+  if ! install -m 0755 -- "${agent_resolved}" "${staged_agent}" \
+      || ! mv -fT -- "${staged_agent}" /usr/local/bin/easywi-agent; then
+    rm -f -- "${staged_agent}"
+    rm -rf -- "${tmp}"
+    fatal "Agent-Binary konnte nicht installiert werden."
+  fi
   rm -rf "${tmp}"
   ok "easywi-agent installiert: /usr/local/bin/easywi-agent"
 

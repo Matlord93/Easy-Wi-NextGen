@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Module\Gameserver\UI\Controller\Customer;
 
 use App\Infrastructure\Config\JsonArray;
+use App\Security\ApiTokenIdentity;
 use App\Infrastructure\Http\RequestActor;
 
 use App\Module\Core\Domain\Entity\Instance;
@@ -38,11 +39,11 @@ final class CustomerInstanceQueryApiController
     ) {
     }
 
-    #[Route(path: '/api/instances/{id}/query', name: 'customer_instance_query_api_v2', methods: ['GET'])]
-    #[Route(path: '/api/customer/instances/{id}/query', name: 'customer_instance_query_api', methods: ['GET'])]
-    #[Route(path: '/api/v1/customer/instances/{id}/query', name: 'customer_instance_query_api_v1', methods: ['GET'])]
-    #[Route(path: '/api/instances/{id}/query/health', name: 'customer_instance_query_health_api_v2', methods: ['GET'])]
-    #[Route(path: '/api/v1/customer/instances/{id}/query/health', name: 'customer_instance_query_health_api_v1', methods: ['GET'])]
+    #[Route(path: '/api/instances/{id}/query', name: 'customer_instance_query_api_v2', requirements: ['id' => '\\d+'], methods: ['GET'])]
+    #[Route(path: '/api/customer/instances/{id}/query', name: 'customer_instance_query_api', requirements: ['id' => '\\d+'], methods: ['GET'])]
+    #[Route(path: '/api/v1/customer/instances/{id}/query', name: 'customer_instance_query_api_v1', requirements: ['id' => '\\d+'], methods: ['GET'])]
+    #[Route(path: '/api/instances/{id}/query/health', name: 'customer_instance_query_health_api_v2', requirements: ['id' => '\\d+'], methods: ['GET'])]
+    #[Route(path: '/api/v1/customer/instances/{id}/query/health', name: 'customer_instance_query_health_api_v1', requirements: ['id' => '\\d+'], methods: ['GET'])]
     public function show(Request $request, int $id): JsonResponse
     {
         try {
@@ -75,7 +76,7 @@ final class CustomerInstanceQueryApiController
         if ($managed) {
             $resolvedSpec['host'] = null;
         }
-        $snapshot = $this->instanceQueryService->getSnapshot($instance, $portBlock, true);
+        $snapshot = $this->instanceQueryService->getSnapshot($instance, $portBlock, !$request->attributes->get(ApiTokenIdentity::ATTRIBUTE) instanceof ApiTokenIdentity);
         if (!$spec->isSupported()) {
             return $this->apiOk($request, [
                 'query' => [

@@ -1,0 +1,86 @@
+{% extends 'admin/base.html.twig' %}
+
+{% set locale = page_locale() %}
+{% set pageTitle = 'title'|trans({}, 'storage_guide', locale) %}
+{% set activeNav = 'settings' %}
+
+{% block content %}
+<div class="flex flex-col gap-5">
+    <header class="pm-page-head">
+        <div><h1>{{ pageTitle }}</h1></div>
+        <a class="ui-button ui-button--ghost" href="{{ path('admin_settings', {tab: 'gameserver'}) }}#storage-check">{{ 'back'|trans({}, 'storage_guide', locale) }}</a>
+    </header>
+
+    <section class="ng-data-card p-5 space-y-3" aria-labelledby="storage-identify">
+        <h2 id="storage-identify" class="font-semibold">{{ 'identify.title'|trans({}, 'storage_guide', locale) }}</h2>
+        <p>{{ 'identify.pool'|trans({}, 'storage_guide', locale) }}</p>
+        <pre class="overflow-x-auto rounded border p-3 text-sm"><code>POOL=/srv/easywi/instances
+findmnt --target "$POOL" --output TARGET,SOURCE,FSTYPE,OPTIONS
+lsblk --output NAME,PATH,TYPE,PKNAME,SIZE,FSTYPE,UUID,MOUNTPOINTS,MODEL,SERIAL
+cat /proc/mdstat
+systemd-detect-virt --vm</code></pre>
+        <dl class="space-y-3">
+            {% for item in ['software', 'btrfs', 'hardware', 'kvm'] %}
+                <div>
+                    <dt class="font-semibold">{{ ('identify.' ~ item ~ '.title')|trans({}, 'storage_guide', locale) }}</dt>
+                    <dd>{{ ('identify.' ~ item ~ '.body')|trans({}, 'storage_guide', locale) }}</dd>
+                </div>
+            {% endfor %}
+        </dl>
+    </section>
+
+    <section class="ng-data-card p-5 space-y-3" aria-labelledby="storage-move">
+        <h2 id="storage-move" class="font-semibold">{{ 'move.title'|trans({}, 'storage_guide', locale) }}</h2>
+        <ol class="list-decimal space-y-3 pl-5">
+            <li>{{ 'move.backup'|trans({}, 'storage_guide', locale) }}</li>
+            <li>
+                {{ 'move.verify'|trans({}, 'storage_guide', locale) }}
+                <pre class="mt-2 overflow-x-auto rounded border p-3 text-sm"><code>DATA_DEV=/dev/disk/by-id/DATA-VOLUME-part1
+readlink -f "$DATA_DEV"
+lsblk --output NAME,PATH,TYPE,SIZE,FSTYPE,UUID,MOUNTPOINTS "$DATA_DEV"
+findmnt --source "$(readlink -f "$DATA_DEV")"
+wipefs --no-act "$DATA_DEV"</code></pre>
+            </li>
+            <li>
+                {{ 'move.format'|trans({}, 'storage_guide', locale) }}
+                <pre class="mt-2 overflow-x-auto rounded border p-3 text-sm"><code>mkfs.btrfs -L easywi-games "$DATA_DEV"
+install -d -m 0755 /mnt/easywi-new
+mount "$DATA_DEV" /mnt/easywi-new
+findmnt --mountpoint /mnt/easywi-new --output TARGET,SOURCE,FSTYPE
+blkid "$DATA_DEV"</code></pre>
+            </li>
+            <li>
+                {{ 'move.copy'|trans({}, 'storage_guide', locale) }}
+                <pre class="mt-2 overflow-x-auto rounded border p-3 text-sm"><code>findmnt --target "$POOL" --output TARGET,SOURCE,FSTYPE
+rsync -aHAXx --numeric-ids "$POOL/" /mnt/easywi-new/
+rsync -aHAXxnc --numeric-ids --itemize-changes "$POOL/" /mnt/easywi-new/</code></pre>
+                <p class="mt-2">{{ 'move.shared'|trans({}, 'storage_guide', locale) }}</p>
+            </li>
+            <li>
+                {{ 'move.mount'|trans({}, 'storage_guide', locale) }}
+                <pre class="mt-2 overflow-x-auto rounded border p-3 text-sm"><code>UUID=&lt;BTRFS-UUID&gt; /srv/easywi/instances btrfs defaults 0 0</code></pre>
+            </li>
+            <li>{{ 'move.agent'|trans({}, 'storage_guide', locale) }}</li>
+        </ol>
+    </section>
+
+    <section class="ng-data-card p-5 space-y-3" aria-labelledby="storage-rescue">
+        <h2 id="storage-rescue" class="font-semibold">{{ 'rescue.title'|trans({}, 'storage_guide', locale) }}</h2>
+        <p>{{ 'rescue.applies'|trans({}, 'storage_guide', locale) }}</p>
+        <ol class="list-decimal space-y-3 pl-5">
+            <li>{{ 'rescue.device'|trans({}, 'storage_guide', locale) }}</li>
+            <li>
+                {{ 'rescue.convert'|trans({}, 'storage_guide', locale) }}
+                <pre class="mt-2 overflow-x-auto rounded border p-3 text-sm"><code>e2fsck -f "$DATA_DEV"
+btrfs-convert "$DATA_DEV"
+blkid "$DATA_DEV"
+install -d -m 0755 /mnt/easywi-new
+mount -o ro,nologreplay "$DATA_DEV" /mnt/easywi-new</code></pre>
+            </li>
+            <li>{{ 'rescue.restart'|trans({}, 'storage_guide', locale) }}</li>
+            <li>{{ 'rescue.rollback'|trans({}, 'storage_guide', locale) }}</li>
+        </ol>
+        <p><a class="underline" href="https://btrfs.readthedocs.io/en/latest/btrfs-convert.html">{{ 'rescue.reference'|trans({}, 'storage_guide', locale) }}</a></p>
+    </section>
+</div>
+{% endblock %}

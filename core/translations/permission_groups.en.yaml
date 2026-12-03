@@ -1,0 +1,170 @@
+title: Permission groups
+intro: Create groups with your own permission combinations and assign them to staff accounts.
+users: User management
+existing_groups: Existing groups
+create_group: Create group
+group_name: Group name
+permissions_hint: Replying to tickets and changing their status also grants ticket read access.
+permission_group.support: Support
+permission_group.servers: Server services
+permission_group.hosting: Hosting
+permission_group.commerce: Shop and billing
+permission_group.operations: Operations and logs
+'permission.tickets.read': Read tickets
+'permission.tickets.reply': Reply to tickets and add internal notes
+'permission.tickets.status': Change ticket status
+'permission.metrics.read': View system metrics
+'permission.audit.read': View the audit summary
+'permission.jobs.read': View job status
+'permission.games.inventory.read': View the game server inventory
+'permission.webspaces.inventory.read': View webspace inventory
+'permission.mail.inventory.read': View mailboxes
+'permission.database.inventory.read': View database inventory
+'permission.kvm.inventory.read': View KVM VM assignments
+'permission.proxmox.inventory.read': View Proxmox guest assignments
+'permission.teamspeak3.inventory.read': View the TeamSpeak 3 inventory
+'permission.teamspeak6.inventory.read': View the TeamSpeak 6 inventory
+'permission.dns.inventory.read': View the DNS inventory
+'permission.shop.products.inventory.read': View shop products
+'permission.shop.orders.inventory.read': View shop orders
+'permission.shop.contracts.inventory.read': View rental contracts
+'permission.billing.invoices.inventory.read': View the invoice overview
+'permission.agents.inventory.read': View the agent inventory
+'permission.ports.pools.inventory.read': View port pools
+'permission.backups.inventory.read': View backup runs
+permission_count: '{0} No permissions|{1} One permission|]1,Inf[ %count% permissions'
+group_count: '{0} No groups|{1} One group|]1,Inf[ %count% groups'
+save_group: Save group
+delete_group: Delete group
+delete_hint: Deleting the group removes all of its assignments.
+no_groups: No permission groups have been created yet.
+members: Staff accounts
+no_members: Create a staff account with group permissions in user management.
+members_need_groups: Create a group before assigning it to staff accounts.
+member_hint: Permissions from multiple groups are combined. Clear all checkboxes to remove every group assignment from an account.
+selected_groups: Assigned groups
+save_membership: Save assignments
+group_created: Permission group created.
+group_updated: Permission group saved.
+group_deleted: Permission group and its assignments deleted.
+membership_updated: Group assignments saved.
+invalid_token: Your form session expired. Reload the page and try again.
+invalid_group_name: Enter a group name between 1 and 100 characters long.
+duplicate_group: A permission group with this name already exists.
+group_not_found: This permission group was not found.
+invalid_permissions: The selection contains an invalid permission.
+staff_not_found: This staff account was not found or does not support group assignments.
+invalid_membership: The selection contains an invalid permission group.
+staff_home.title: Staff workspace
+staff_home.intro: Choose an area you have access to.
+staff_home.empty: Your account currently has no group permissions for any area.
+inventory.title.webspaces: Webspaces
+inventory.title.mailboxes: Mailboxes
+inventory.title.databases: Databases
+inventory.title.kvm_assignments: KVM VM assignments
+inventory.title.proxmox_assignments: Proxmox guest assignments
+inventory.title.teamspeak3: TeamSpeak 3
+inventory.title.teamspeak6: TeamSpeak 6
+inventory.title.dns_records: DNS inventory
+inventory.title.shop_products: Shop products
+inventory.title.shop_orders: Shop orders
+inventory.title.rental_contracts: Rental contracts
+inventory.title.billing_invoices: Invoice overview
+inventory.title.agents: Agent inventory
+inventory.title.port_pools: Port pools
+inventory.title.backups: Backup runs
+inventory.column.id: ID
+inventory.column.domain: Domain
+inventory.column.php_version: PHP version
+inventory.column.status: Status
+inventory.column.quota_mib: Storage quota (MiB)
+inventory.column.address: Mailbox address
+inventory.column.quota: Quota (MB)
+inventory.column.enabled: Status
+inventory.column.name: Name
+inventory.column.engine: Database engine
+inventory.column.vm_uuid: VM UUID
+inventory.column.vm_id: Guest ID
+inventory.column.host: Host name
+inventory.column.cluster: Cluster
+inventory.column.kind: Type
+inventory.column.assigned_at: Assigned at
+inventory.column.deployment: Deployment type
+inventory.column.slots: Slots
+inventory.column.record_type: Record type
+inventory.column.ttl_seconds: TTL (seconds)
+inventory.column.category: Category
+inventory.column.product: Product
+inventory.column.created_at: Created at
+inventory.column.number: Invoice number
+inventory.column.invoice_status: Status
+inventory.column.due_date: Due date
+inventory.column.gross_cents: Total amount
+inventory.column.due_cents: Outstanding amount
+inventory.column.currency: Currency
+inventory.column.agent_version: Stored version
+inventory.column.agent: Agent
+inventory.column.last_heartbeat: Last heartbeat
+inventory.column.start_port: First port
+inventory.column.end_port: Last port
+inventory.column.resource_type: Resource type
+inventory.column.size_bytes: Size
+inventory.column.completed_at: Completed at
+inventory.empty: No entries on this page.
+inventory.enabled: Enabled
+inventory.disabled: Disabled
+inventory.unknown: Unknown
+inventory.kind.qemu: Virtual machine (QEMU)
+inventory.kind.lxc: LXC container
+inventory.kind.gameserver: Game server
+inventory.kind.teamspeak3: TeamSpeak 3
+inventory.kind.teamspeak6: TeamSpeak 6
+inventory.kind.kvm: KVM
+inventory.kind.proxmox: Proxmox
+inventory.kind.webspace: Webspace
+inventory.kind.domain: Domain
+inventory.deployment.standalone: Standalone instance
+inventory.deployment.virtual: Virtual server
+inventory.status.active: Active
+inventory.status.suspended: Suspended
+inventory.status.pending: Provisioning pending
+inventory.status.provisioned: Provisioned
+inventory.status.failed: Provisioning failed
+inventory.status.rotation_pending: Password change pending
+inventory.status.rotation_succeeded: Password changed
+inventory.status.rotation_failed: Password change failed
+inventory.status.delete_pending: Deletion pending
+inventory.status.delete_failed: Deletion failed
+inventory.status.online: Online
+inventory.status.offline: Offline
+inventory.status.planned: Planned
+inventory.status.provisioning: Provisioning in progress
+inventory.status.deleting: Deleting
+inventory.status.deleted: Deleted
+inventory.status.error: Error
+inventory.status.missing: Not found
+inventory.status.external: External
+inventory.status.unknown: Unknown
+inventory.order_status.pending: Pending
+inventory.order_status.cancelled: Cancelled
+inventory.order_status.provisioned: Provisioned
+inventory.order_status.failed: Failed
+inventory.contract_status.pending: Pending
+inventory.contract_status.provisioning: Provisioning in progress
+inventory.contract_status.active: Active
+inventory.contract_status.stopping: Ending
+inventory.contract_status.ended: Ended
+inventory.invoice_status.draft: Draft
+inventory.invoice_status.open: Open
+inventory.invoice_status.past_due: Overdue
+inventory.invoice_status.paid: Paid
+inventory.invoice_status.cancelled: Cancelled
+inventory.resource_type.webspace: Webspace
+inventory.resource_type.database: Database
+inventory.resource_type.mailbox: Mailbox
+inventory.resource_type.game: Game server
+inventory.resource_type.ts3: TeamSpeak 3
+inventory.backup_status.queued: Queued
+inventory.backup_status.running: Running
+inventory.backup_status.succeeded: Successful
+inventory.backup_status.failed: Failed

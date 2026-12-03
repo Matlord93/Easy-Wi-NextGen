@@ -1,0 +1,11 @@
+{{ disk.disk_used_human }}
+{%- if disk.disk_limit_bytes > 0 %}
+    {% if disk.disk_is_exclusive %}
+        · {{ 'workspace_disk_booked'|trans({'%amount%': disk.disk_limit_human}, 'panel_modules') }}
+    {%- else %}
+        / {{ disk.disk_limit_human }}
+    {%- endif %}
+{%- endif %}
+{%- if disk.disk_measurement_state != 'current' %}
+    · {{ ('workspace_disk_' ~ disk.disk_measurement_state)|trans({}, 'panel_modules') }}
+{%- endif %}

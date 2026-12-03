@@ -62,6 +62,7 @@ final class TemplateInstallResolver implements TemplateInstallResolverInterface
 
     private function finalizeCommand(string $command, Instance $instance): string
     {
+        $command = WindroseSharedConfiguration::wineSteamCommand($instance, $command);
         $command = $this->applySteamLogin($command, $instance);
 
         return $this->prependSteamDumpCleanup($command, $instance);

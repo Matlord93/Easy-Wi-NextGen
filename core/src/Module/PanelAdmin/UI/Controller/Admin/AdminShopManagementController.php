@@ -4,11 +4,16 @@ declare(strict_types=1);
 
 namespace App\Module\PanelAdmin\UI\Controller\Admin;
 
+use App\Infrastructure\Doctrine\EntityIdentifier;
+use App\Infrastructure\Http\ApiReadPage;
 use App\Infrastructure\Http\RequestActor;
+use App\Module\Cms\Application\CmsSiteResolver;
 use App\Module\Core\Application\AuditLoggerInterface;
 use App\Module\Core\Application\Billing\BillingAmount;
 use App\Module\Core\Application\SiteResolver;
 use App\Module\Core\Domain\Entity\ShopCoupon;
+use App\Module\Core\Domain\Enum\UserType;
+use App\Module\PanelAdmin\UI\StaffInventoryView;
 use App\Repository\ShopCategoryRepository;
 use App\Repository\ShopCouponRepository;
 use App\Repository\ShopOrderRepository;
@@ -25,7 +30,21 @@ use Twig\Environment;
 
 final readonly class AdminShopManagementController
 {
-    public function __construct(private SiteResolver $sites, private ShopProductRepository $products, private ShopCategoryRepository $categories, private ShopProductVariantRepository $variants, private ShopCouponRepository $coupons, private ShopOrderRepository $orders, private EntityManagerInterface $em, private AuditLoggerInterface $audit, private CsrfTokenManagerInterface $csrf, private Environment $twig, private \App\Module\Core\Application\Shop\ShopVariantEditor $variantEditor)
+    public function __construct(
+        private SiteResolver $sites,
+        private ShopProductRepository $products,
+        private ShopCategoryRepository $categories,
+        private ShopProductVariantRepository $variants,
+        private ShopCouponRepository $coupons,
+        private ShopOrderRepository $orders,
+        private EntityManagerInterface $em,
+        private AuditLoggerInterface $audit,
+        private CsrfTokenManagerInterface $csrf,
+        private Environment $twig,
+        private \App\Module\Core\Application\Shop\ShopVariantEditor $variantEditor,
+        private StaffInventoryView $staffInventoryView,
+        private CmsSiteResolver $staffSites,
+    )
     {
     }
 
@@ -128,19 +147,51 @@ final readonly class AdminShopManagementController
     #[Route('/admin/shop/orders', name: 'admin_shop_orders', methods: ['GET'])]
     public function orders(Request $request): Response
     {
-        $actor = RequestActor::user($request);
-        if (null === $actor || !$actor->isAdmin()) {
+        $actor = RequestActor::panelAdmin($request);
+        if (null === $actor) {
             return new Response('Forbidden.', 403);
         }
-        $site = $this->sites->resolve($request);
+        $staff = $actor->getType() === UserType::AdminStaff;
+        $site = $staff ? $this->staffSites->resolve($request) : $this->sites->resolve($request);
         if (null === $site) {
             return new Response('Site not found.', 404);
+        }
+        if ($staff) {
+            return $this->staffOrders($request, EntityIdentifier::require($site->getId()));
         }
         $page = max(1, min(4000, $request->query->getInt('page', 1)));
         /** @var list<\App\Module\Core\Domain\Entity\ShopOrder> $orders */
         $orders = $this->orders->createQueryBuilder('o')->addSelect('p', 'c', 'i')->join('o.product', 'p')->join('o.customer', 'c')->leftJoin('o.invoice', 'i')->where('p.siteId = :site')->setParameter('site', $site->getId())->orderBy('o.id', 'DESC')->setMaxResults(25)->setFirstResult(($page - 1) * 24)->getQuery()->getResult();
 
         return new Response($this->twig->render('admin/shop/orders.html.twig', ['activeNav' => 'shop-orders', 'orders' => array_slice($orders, 0, 24), 'has_more' => count($orders) > 24, 'page' => $page]));
+    }
+
+    private function staffOrders(Request $request, int $siteId): Response
+    {
+        $page = ApiReadPage::fromRequest($request);
+        /** @var list<array<string, mixed>> $rows */
+        $rows = $this->orders->createQueryBuilder('purchase')
+            ->select(
+                'purchase.id AS id',
+                'orderedProduct.name AS product',
+                'purchase.status AS order_status',
+                'purchase.createdAt AS created_at',
+            )
+            ->join('purchase.product', 'orderedProduct')
+            ->where('orderedProduct.siteId = :site')
+            ->setParameter('site', $siteId)
+            ->orderBy('purchase.id', 'DESC')
+            ->setFirstResult($page->offset)
+            ->setMaxResults($page->limit + 1)
+            ->getQuery()
+            ->getScalarResult();
+
+        return $this->staffInventoryView->render('admin_shop_orders', 'shop-orders', 'inventory.title.shop_orders', [
+            'id' => 'inventory.column.id',
+            'product' => 'inventory.column.product',
+            'order_status' => 'inventory.column.status',
+            'created_at' => 'inventory.column.created_at',
+        ], $rows, $page);
     }
 
     private function positive(Request $request, string $key): int

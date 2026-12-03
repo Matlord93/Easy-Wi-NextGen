@@ -1,0 +1,38 @@
+title: Webhooks
+intro: Ausgewählte Agent-Aufgaben per signiertem HTTPS-Aufruf melden.
+settings: Zustellung konfigurieren
+enabled: Webhook aktivieren
+destination: HTTPS-Zieladresse
+destination_hint: Das Ziel muss öffentlich per HTTPS auf Port 443 erreichbar sein.
+destination_saved: Ein Ziel ist gespeichert. Leer lassen, um es zu behalten. Es muss öffentlich per HTTPS auf Port 443 erreichbar sein.
+secret: Gemeinsamer Signaturschlüssel
+secret_hint: Verwende einen zufällig erzeugten Schlüssel mit mindestens 32 Zeichen und hinterlege ihn auch beim Empfänger.
+secret_saved: Ein Schlüssel ist gespeichert. Leer lassen, um ihn zu behalten.
+events: Ereignisse
+'job.succeeded': Aufgabe erfolgreich
+'job.failed': Aufgabe fehlgeschlagen
+'job.cancelled': Aufgabe abgebrochen
+save: Einstellungen speichern
+saved: Webhook-Einstellungen gespeichert.
+webhook_invalid_url: Gib eine öffentliche HTTPS-Zieladresse ohne Zugangsdaten im Host und ohne abweichenden Port an.
+webhook_invalid_secret: Der Signaturschlüssel muss 32 bis 256 Zeichen lang sein und darf keine Steuerzeichen enthalten.
+webhook_setup_required: Hinterlege eine Zieladresse und einen Schlüssel und wähle mindestens ein Ereignis aus.
+webhook_invalid_token: Die Formularsitzung ist abgelaufen. Lade die Seite neu und versuche es erneut.
+webhook_encryption_failed: Die Webhook-Zugangsdaten konnten nicht verschlüsselt werden. Prüfe den Verschlüsselungsschlüssel des Panels.
+deliveries: Letzte Zustellungen
+empty: Es wurden noch keine Webhook-Zustellungen erfasst.
+column_time: Erfasst
+column_event: Ereignis
+column_job: Aufgabe
+column_status: Status
+column_attempts: Versuche
+column_result: Ergebnis
+status_pending: Ausstehend
+status_delivered: Zugestellt
+status_failed: Fehlgeschlagen
+status_skipped: Verworfen
+outcome_delivered: Vom Ziel angenommen
+outcome_transport_error: Ziel nicht erreichbar oder Verbindung blockiert
+outcome_invalid_destination: Ungültiges Ziel
+outcome_attempts_exhausted: Maximale Versuche erreicht
+outcome_settings_changed: Einstellungen geändert oder Zustellung deaktiviert

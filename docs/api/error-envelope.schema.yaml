@@ -7,23 +7,34 @@ properties:
     properties:
       code:
         type: string
-        description: Stable machine-readable error code.
+        description: >-
+          Stable machine-readable error code. The current exception handler uses
+          VALIDATION_FAILED for malformed or invalid request bodies.
+          Clients can also accept INVALID_JSON and INVALID_PAYLOAD for v1 compatibility.
         enum:
           - INVALID_JSON
           - INVALID_PAYLOAD
           - VALIDATION_FAILED
           - UNAUTHORIZED
           - FORBIDDEN
+          - FORM_EXPIRED
           - NOT_FOUND
           - METHOD_NOT_ALLOWED
           - CONFLICT
+          - RATE_LIMITED
+          - REQUEST_FAILED
           - INTERNAL_ERROR
       message:
         type: string
         description: Human-readable error message.
       request_id:
         type: string
-        description: Request identifier from TASK-006 tracing headers.
+        format: uuid
+        description: Identifier of the request. Also returned in X-Request-ID.
+      correlation_id:
+        type: string
+        format: uuid
+        description: Identifier grouping related requests. Where included, also returned in X-Correlation-ID.
       details:
         type: object
         additionalProperties: true

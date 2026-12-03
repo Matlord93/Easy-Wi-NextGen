@@ -4,31 +4,30 @@
 {% set locale = page_locale() %}
 
 {% block content %}
-<div class="pm-workspace" data-panel-list>
+<div class="pm-workspace">
 
     <header class="pm-page-head"><div><h1>{{ t('customer_nav_activity',locale) }}</h1><p>{{ t('customer_activity_recent_activity_description',locale) }}</p></div><div class="pm-page-head__actions"><span class="ui-badge ui-badge--neutral">{{ entries|length }} {{ 'workspace_loaded_entries'|trans({},'panel_modules') }}</span></div></header>
 
 
-    <div class="pm-filters ng-data-card"><input class="form-input" data-panel-filter aria-label="{{ 'workspace_activity_search'|trans({},'panel_modules') }}" placeholder="{{ 'workspace_activity_search'|trans({},'panel_modules') }}"></div>
-<div class="cust-panel">
-        <div class="cust-panel__head">
-            <div>
-                <h3 class="cust-panel__title">{{ t('customer_activity_recent_activity', locale) }}</h3>
-                <p class="cust-panel__sub">{{ t('customer_activity_recent_activity_description', locale) }}</p>
-            </div>
-        </div>
+    {% include 'components/panel/_activity_filters.html.twig' with {route: 'customer_activity', filters: filters, show_actor: false} only %}
+    <section class="cust-panel" aria-label="{{ t('customer_activity_recent_activity', locale) }}">
         <div class="cust-panel__body--flush">
             {% for entry in entries %}
-                <div data-panel-row style="padding:14px 18px;border-bottom:1px solid var(--ng-border);">
+                <div data-activity-entry style="padding:14px 18px;border-bottom:1px solid var(--ng-border);">
                     <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
                         <div>
                             <p style="margin:0;font-size:13px;font-weight:600;color:var(--ng-text);">{% set eventKey = 'audit_event_' ~ entry.action|replace({'.':'_'}) %}{% set eventLabel = t(eventKey,locale) %}{{ eventLabel == eventKey ? entry.action : eventLabel }}</p>
                             <p style="margin:2px 0 0;font-size:11px;color:var(--ng-text-muted);">{{ entry.actor }}</p>
                         </div>
-                        <span class="ui-badge ui-badge--neutral">{{ entry.created_at|date('Y-m-d H:i') }}</span>
+                        <span class="ui-badge ui-badge--neutral">{{ entry.createdAt|date('Y-m-d H:i') }}</span>
                     </div>
                     {% if entry.payload %}
-<details><summary class="pm-disclosure-title">{{ 'workspace_activity_details'|trans({},'panel_modules') }}</summary>                        <pre style="margin:10px 0 0;padding:10px 12px;border-radius:8px;background:var(--ng-surface-soft);font-size:11px;color:var(--ng-text-muted);overflow-x:auto;white-space:pre-wrap;word-break:break-all;">{{ entry.payload|json_encode(constant('JSON_PRETTY_PRINT')) }}</pre></details>
+                        <details>
+                            <summary class="pm-disclosure-title">{{ 'workspace_activity_details'|trans({}, 'panel_modules') }}</summary>
+                            <pre style="margin:10px 0 0;padding:10px 12px;border-radius:8px;background:var(--ng-surface-soft);font-size:11px;color:var(--ng-text-muted);overflow-x:auto;white-space:pre-wrap;overflow-wrap:anywhere;">{{ entry.payload }}</pre>
+                        </details>
+                    {% elseif entry.payloadHidden %}
+                        <p class="pm-disclosure-title">{{ 'workspace_activity_details_unavailable'|trans({}, 'panel_modules') }}</p>
                     {% endif %}
                 </div>
             {% else %}
@@ -38,8 +37,7 @@
                 </div>
             {% endfor %}
         </div>
-    </div>
-
-<p class="pm-empty" data-panel-empty hidden>{{ t('no_results',locale) }}</p>
+        {% include 'components/panel/_activity_pagination.html.twig' with {route: 'customer_activity'} %}
+    </section>
 </div>
 {% endblock %}

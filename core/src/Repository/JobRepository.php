@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace App\Repository;
 
+use App\Infrastructure\Config\ScalarValue;
 use App\Module\Core\Domain\Entity\Job;
 use App\Module\Core\Application\JobHistoryPolicy;
 use App\Module\Core\Domain\Enum\JobStatus;
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\LockMode;
+use Doctrine\DBAL\Platforms\AbstractPlatform;
 use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\DBAL\Platforms\SQLitePlatform;
@@ -20,6 +22,9 @@ use Doctrine\Persistence\ManagerRegistry;
  */
 final class JobRepository extends ServiceEntityRepository implements JobRepositoryInterface
 {
+    // Let an agent upgrade restore capabilities even with a full queue of blocked installs.
+    private const string DISPATCH_PRIORITY = "CASE WHEN %s IN ('agent.update', 'agent.self_update') THEN 0 WHEN %s = 'gameserver_depot_capability_missing' THEN 2 ELSE 1 END";
+
     public function __construct(ManagerRegistry $registry, private readonly JobHistoryPolicy $history)
     {
         parent::__construct($registry, Job::class);
@@ -124,13 +129,27 @@ final class JobRepository extends ServiceEntityRepository implements JobReposito
      * @return Job[]
      */
     #[\Override]
-    public function findQueuedForDispatchForUpdate(int $limit = 20): array
+    public function findQueuedForDispatchForUpdate(string $agentId, int $limit = 20): array
     {
+        $connection = $this->getEntityManager()->getConnection();
+        // Jobs without a string target are eligible for any agent, as in the dispatch check.
+        $target = self::agentTargetExpression($connection->getDatabasePlatform());
+        $ids = $connection->createQueryBuilder()->select('id')->from('jobs')
+            ->where('status = :status')->setParameter('status', JobStatus::Queued->value)
+            ->andWhere("COALESCE($target, '') IN ('', :agent)")->setParameter('agent', $agentId)
+            ->orderBy(sprintf(self::DISPATCH_PRIORITY, 'type', 'last_error_code'), 'ASC')
+            ->addOrderBy('created_at', 'ASC')->addOrderBy('id', 'ASC')->setMaxResults($limit)
+            ->fetchFirstColumn();
+        if ($ids === []) {
+            return [];
+        }
+
+        // A competing poll can claim a candidate between selecting IDs and locking the rows.
         $query = $this->createQueryBuilder('job')
-            ->andWhere('job.status = :status')
-            ->setParameter('status', JobStatus::Queued)
-            ->orderBy('job.createdAt', 'ASC')
-            ->setMaxResults($limit)
+            ->addSelect(sprintf(self::DISPATCH_PRIORITY, 'job.type', 'job.lastErrorCode').' AS HIDDEN dispatchPriority')
+            ->where('job.id IN (:ids)')->setParameter('ids', $ids, ArrayParameterType::STRING)
+            ->andWhere('job.status = :status')->setParameter('status', JobStatus::Queued)
+            ->orderBy('dispatchPriority', 'ASC')->addOrderBy('job.createdAt', 'ASC')->addOrderBy('job.id', 'ASC')
             ->getQuery();
 
         $query->setLockMode(LockMode::PESSIMISTIC_WRITE);
@@ -242,6 +261,30 @@ final class JobRepository extends ServiceEntityRepository implements JobReposito
         }
 
         return null;
+    }
+
+    #[\Override]
+    public function findActiveForAgentByType(string $agentId, string $type): ?Job
+    {
+        $connection = $this->getEntityManager()->getConnection();
+        $target = self::agentTargetExpression($connection->getDatabasePlatform());
+        $id = ScalarValue::text($connection->createQueryBuilder()->select('id')->from('jobs')
+            ->where('type = :type')->setParameter('type', $type)
+            ->andWhere('status IN (:active)')->setParameter('active', [JobStatus::Queued->value, JobStatus::Claimed->value, JobStatus::Running->value], ArrayParameterType::STRING)
+            ->andWhere($target.' = :agent')->setParameter('agent', $agentId)
+            ->orderBy('created_at', 'DESC')->addOrderBy('id', 'DESC')->setMaxResults(1)->fetchOne());
+
+        return $id !== '' ? $this->find($id) : null;
+    }
+
+    private static function agentTargetExpression(AbstractPlatform $platform): string
+    {
+        return match (true) {
+            $platform instanceof AbstractMySQLPlatform => "CASE WHEN JSON_TYPE(JSON_EXTRACT(payload, '$.agent_id')) = 'STRING' THEN JSON_UNQUOTE(JSON_EXTRACT(payload, '$.agent_id')) END",
+            $platform instanceof PostgreSQLPlatform => "CASE WHEN json_typeof(CAST(payload AS json) -> 'agent_id') = 'string' THEN payload ->> 'agent_id' END",
+            $platform instanceof SQLitePlatform => "CASE WHEN JSON_TYPE(payload, '$.agent_id') = 'text' THEN JSON_EXTRACT(payload, '$.agent_id') END",
+            default => throw new \LogicException('Unsupported database platform for agent job targets.'),
+        };
     }
 
     #[\Override]

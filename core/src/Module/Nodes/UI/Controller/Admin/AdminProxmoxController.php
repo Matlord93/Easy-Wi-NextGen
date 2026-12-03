@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Module\Nodes\UI\Controller\Admin;
 
+use App\Infrastructure\Http\ApiReadPage;
 use App\Infrastructure\Http\RequestActor;
 
 use App\Module\Core\Application\AuditLoggerInterface;
@@ -20,6 +21,7 @@ use App\Module\Nodes\Domain\Proxmox\ProxmoxApiException;
 use App\Module\Nodes\Domain\Proxmox\ProxmoxConnection;
 use App\Module\Nodes\Application\Proxmox\ProxmoxIpPools;
 use App\Module\Nodes\Domain\Proxmox\ProxmoxIpRange;
+use App\Module\PanelAdmin\UI\StaffInventoryView;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -37,9 +39,17 @@ final class AdminProxmoxController extends AbstractController
     }
 
     #[Route('', name: 'admin_proxmox', methods: ['GET', 'POST'])]
-    public function index(Request $request): Response
+    public function index(Request $request, StaffInventoryView $inventoryView): Response
     {
-        $actor = $this->actor($request);
+        $isRead = $request->isMethod('GET') || $request->isMethod('HEAD');
+        $actor = $isRead ? RequestActor::panelAdmin($request) : $this->actor($request);
+        if ($actor === null) {
+            throw new AccessDeniedHttpException();
+        }
+        if ($actor->getType() === UserType::AdminStaff) {
+            return $this->staffInventory($request, $inventoryView);
+        }
+
         $error = null;
         if ($request->isMethod('POST')) {
             $this->csrf($request, 'proxmox-config');
@@ -57,6 +67,32 @@ final class AdminProxmoxController extends AbstractController
         }
 
         return $this->render('admin/proxmox/index.html.twig', ['clusters' => $this->em->getRepository(ProxmoxCluster::class)->findBy([], ['name' => 'ASC']), 'error' => $error, 'activeNav' => 'proxmox'], new Response(status: null !== $error ? 422 : 200));
+    }
+
+    private function staffInventory(Request $request, StaffInventoryView $inventoryView): Response
+    {
+        $page = ApiReadPage::fromRequest($request);
+        /** @var list<array<string, mixed>> $rows */
+        $rows = $this->em->getRepository(ProxmoxGuestAssignment::class)->createQueryBuilder('assignment')
+            ->select(
+                'assignment.vmId AS vm_id',
+                'assignment.kind AS kind',
+                'proxmoxCluster.name AS cluster',
+                'assignment.assignedAt AS assigned_at',
+            )
+            ->join('assignment.cluster', 'proxmoxCluster')
+            ->orderBy('assignment.id', 'DESC')
+            ->setFirstResult($page->offset)
+            ->setMaxResults($page->limit + 1)
+            ->getQuery()
+            ->getScalarResult();
+
+        return $inventoryView->render('admin_proxmox', 'proxmox', 'inventory.title.proxmox_assignments', [
+            'vm_id' => 'inventory.column.vm_id',
+            'kind' => 'inventory.column.kind',
+            'cluster' => 'inventory.column.cluster',
+            'assigned_at' => 'inventory.column.assigned_at',
+        ], $rows, $page);
     }
 
     #[Route('/{id<\d+>}', name: 'admin_proxmox_cluster', methods: ['GET'])]

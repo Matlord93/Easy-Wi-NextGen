@@ -43,7 +43,7 @@ final class AdminJobController
     #[Route(path: '', name: 'admin_jobs', methods: ['GET'])]
     public function index(Request $request): Response
     {
-        if (!$this->isAdmin($request)) {
+        if (RequestActor::panelAdmin($request) === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }
 
@@ -66,7 +66,7 @@ final class AdminJobController
     #[Route(path: '/table', name: 'admin_jobs_table', methods: ['GET'])]
     public function table(Request $request): Response
     {
-        if (!$this->isAdmin($request)) {
+        if (RequestActor::panelAdmin($request) === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }
 

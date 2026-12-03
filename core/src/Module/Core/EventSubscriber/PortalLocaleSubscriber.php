@@ -11,6 +11,7 @@ use App\Module\Core\Domain\Entity\InvoicePreferences;
 use App\Module\Core\Domain\Entity\User;
 use App\Repository\InvoicePreferencesRepository;
 use App\Security\BrowserSession;
+use App\Security\ApiTokenIdentity;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\Cookie;
@@ -56,7 +57,9 @@ final class PortalLocaleSubscriber implements EventSubscriberInterface
         // Update translators/formatters as well as the request itself.
         $this->localeSwitcher->setLocale($locale);
 
-        $this->persistLocalePreference($request, $locale);
+        if (!$request->attributes->get(ApiTokenIdentity::ATTRIBUTE) instanceof ApiTokenIdentity) {
+            $this->persistLocalePreference($request, $locale);
+        }
     }
 
     public function onKernelResponse(ResponseEvent $event): void
@@ -66,6 +69,9 @@ final class PortalLocaleSubscriber implements EventSubscriberInterface
         }
 
         $request = $event->getRequest();
+        if ($request->attributes->get(ApiTokenIdentity::ATTRIBUTE) instanceof ApiTokenIdentity) {
+            return;
+        }
         $locale = PortalLocale::normalize($request->getLocale()) ?? PortalLocale::DEFAULT;
         $cookie = Cookie::create(self::LOCALE_COOKIE)
             ->withValue($locale)

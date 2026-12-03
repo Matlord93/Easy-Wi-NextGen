@@ -5,9 +5,8 @@ declare(strict_types=1);
 namespace App\Module\PanelAdmin\UI\Controller\Admin;
 
 use App\Infrastructure\Http\RequestActor;
-
-use App\Module\Core\Domain\Entity\User;
-use App\Repository\AuditLogRepositoryInterface;
+use App\Module\Core\Application\AuditLogBrowser;
+use App\Module\Core\Application\AuditLogFilter;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Attribute\Route;
@@ -18,7 +17,7 @@ use Symfony\Contracts\Translation\TranslatorInterface;
 final class AdminActivityController
 {
     public function __construct(
-        private readonly AuditLogRepositoryInterface $auditLogRepository,
+        private readonly AuditLogBrowser $auditLogs,
         private readonly Environment $twig,
         private readonly TranslatorInterface $translator,
     ) {
@@ -27,36 +26,17 @@ final class AdminActivityController
     #[Route(path: '', name: 'admin_activity', methods: ['GET'])]
     public function index(Request $request): Response
     {
-        if (!$this->isAdmin($request)) {
+        $admin = RequestActor::panelAdmin($request);
+        if ($admin === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }
 
-        $entries = $this->auditLogRepository->findRecentActivitySummaries(40);
+        $filters = AuditLogFilter::fromRequest($request);
 
         return new Response($this->twig->render('admin/activity/index.html.twig', [
             'activeNav' => 'activity',
-            'entries' => $this->normalizeEntries($entries),
-        ]));
-    }
-
-    private function isAdmin(Request $request): bool
-    {
-        $actor = RequestActor::user($request);
-        return $actor instanceof User && $actor->isAdmin();
-    }
-
-    private function normalizeEntries(array $entries): array
-    {
-        return array_map(static function (array $entry): array {
-            $payload = \App\Infrastructure\Config\JsonMap::strings($entry)['payload_preview'] ?? '{}';
-
-            return [
-                'id' => (int) ($entry['id'] ?? 0),
-                'action' => (string) ($entry['action'] ?? ''),
-                'actor' => (string) ($entry['actor_email'] ?? 'System'),
-                'created_at' => new \DateTimeImmutable((string) $entry['created_at']),
-                'payload' => $payload,
-            ];
-        }, $entries);
+            'filters' => $filters,
+            'query' => $filters->queryParameters(),
+        ] + $this->auditLogs->page($filters, 40, includePayload: $admin->isAdmin())), Response::HTTP_OK, ['Cache-Control' => 'private, no-store']);
     }
 }

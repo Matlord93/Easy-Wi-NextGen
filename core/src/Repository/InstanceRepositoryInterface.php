@@ -30,4 +30,10 @@ interface InstanceRepositoryInterface extends \App\Repository\EntityRepositoryQu
 
     /** @return list<Instance> */
     public function findStoppedWithAddonAutoUpdates(int $afterId, int $limit): array;
+
+    /**
+     * @param non-empty-list<string> $nodeIds
+     * @return list<Instance>
+     */
+    public function findSharedDepotCheckCandidates(array $nodeIds, int $afterId, int $limit): array;
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Tests\Service;
 
+use App\Module\Core\Application\GameTemplateSeedCatalog;
 use App\Module\Core\Domain\Entity\Agent;
 use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Core\Domain\Entity\MinecraftVersionCatalog;
@@ -15,6 +16,8 @@ use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Gameserver\Application\JavaBinaryConfig;
 use App\Module\Gameserver\Application\MinecraftCatalogService;
 use App\Module\Gameserver\Application\TemplateInstallResolver;
+use App\Module\Gameserver\Application\WindroseSharedConfiguration;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Repository\MinecraftVersionCatalogRepositoryInterface;
 use PHPUnit\Framework\TestCase;
 
@@ -355,6 +358,41 @@ final class TemplateInstallResolverTest extends TestCase
         $command = $resolver->resolveInstallCommand($instance);
 
         self::assertSame('steamcmd +app_update 740 validate +quit', $command);
+    }
+
+    public function testWindroseWineResolvesSavedStockCommandsToTheWindowsDepot(): void
+    {
+        $catalog = new GameTemplateSeedCatalog();
+        $seed = array_find($catalog->listTemplates(), static fn (array $candidate): bool => $candidate['game_key'] === 'windrose');
+        self::assertNotNull($seed);
+        $resolver = $this->buildResolver(new InMemoryMinecraftCatalogRepository());
+        $instance = $this->buildInstance([], 'linux');
+        $template = $instance->getTemplate();
+        $template->setGameKey($seed['game_key']);
+        $template->setSteamAppId($seed['steam_app_id']);
+        $template->setRequiredPorts($seed['required_ports']);
+        $template->setSniperProfile('steam');
+        $template->setSupportedOs(['linux']);
+        $template->setStartParams(WindroseSharedConfiguration::LEGACY_WINE_START);
+        $template->setInstallCommand(WindroseSharedConfiguration::LEGACY_WINE_INSTALL);
+        $template->setUpdateCommand(WindroseSharedConfiguration::LEGACY_WINE_UPDATE);
+
+        $cleanup = 'rm -rf /tmp/dumps /tmp/dumps-* 2>/dev/null || true; ';
+        foreach ([GameserverStorageMode::Dedicated, GameserverStorageMode::Auto] as $mode) {
+            $instance->setStorageMode($mode);
+            self::assertSame($cleanup.WindroseSharedConfiguration::WINE_INSTALL, $resolver->resolveInstallCommand($instance));
+            self::assertSame($cleanup.WindroseSharedConfiguration::WINE_UPDATE, $resolver->resolveUpdateCommand($instance));
+        }
+
+        $instance->setStorageMode(GameserverStorageMode::Shared);
+        self::assertTrue($catalog->matchesOfficialArchiveTemplate($template));
+        self::assertSame($cleanup.WindroseSharedConfiguration::LEGACY_WINE_INSTALL, $resolver->resolveInstallCommand($instance));
+
+        $instance->setStorageMode(GameserverStorageMode::Dedicated);
+        $template->setStartParams(WindroseSharedConfiguration::LEGACY_WINE_START.' -custom');
+        self::assertFalse($catalog->matchesOfficialArchiveTemplate($template));
+        self::assertSame($cleanup.WindroseSharedConfiguration::LEGACY_WINE_INSTALL, $resolver->resolveInstallCommand($instance));
+        self::assertSame($cleanup.WindroseSharedConfiguration::LEGACY_WINE_UPDATE, $resolver->resolveUpdateCommand($instance));
     }
 
     private function buildResolver(MinecraftVersionCatalogRepositoryInterface $repository, ?JavaBinaryConfig $config = null): TemplateInstallResolver

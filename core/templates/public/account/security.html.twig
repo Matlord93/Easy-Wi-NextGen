@@ -1,4 +1,4 @@
-{% extends 'customer/base.html.twig' %}
+{% extends current_user().type.value|default('') == 'admin_staff' ? 'public/account/admin-staff-base.html.twig' : 'customer/base.html.twig' %}
 {% set activeNav = 'profile' %}
 {% set locale = page_locale() %}
 
@@ -9,7 +9,9 @@
 
     {# ── Hero / KPI card ── #}
     <header class="pm-page-head"><div><h1>{{ t('customer_security_hero_title',locale) }}</h1><p>{{ t('customer_security_hero_intro',locale) }}</p></div><div class="pm-page-head__actions"></div></header>
-{% include 'customer/profile/_nav.html.twig' with {accountNav:'security'} %}
+{% if current_user().type.value|default('') != 'admin_staff' %}
+    {% include 'customer/profile/_nav.html.twig' with {accountNav:'security'} %}
+{% endif %}
 <div class="pm-stats">
 {% include 'components/panel/_stat.html.twig' with {value:t('customer_security_kpi_password_active',locale),label:t('customer_security_kpi_password',locale)} only %}
 {% include 'components/panel/_stat.html.twig' with {value:twoFactor.enabled ? t('two_factor_enabled_badge',locale) : t('two_factor_disabled_badge',locale),label:t('customer_security_kpi_2fa',locale)} only %}

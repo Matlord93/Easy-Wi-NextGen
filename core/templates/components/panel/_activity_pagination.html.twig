@@ -1,0 +1,13 @@
+{% if older or newer or filters.before or filters.after %}
+    <nav class="pm-page-head__actions p-4" aria-label="{{ 'workspace_activity_pagination'|trans({}, 'panel_modules') }}">
+        {% if newer %}
+            <a class="ui-button ui-button--ghost" rel="prev" href="{{ path(route, query|merge({after: newer})) }}">{{ 'workspace_activity_newer'|trans({}, 'panel_modules') }}</a>
+        {% endif %}
+        {% if older %}
+            <a class="ui-button ui-button--ghost" rel="next" href="{{ path(route, query|merge({before: older})) }}">{{ 'workspace_activity_older'|trans({}, 'panel_modules') }}</a>
+        {% endif %}
+        {% if (filters.before or filters.after) and not newer %}
+            <a class="ui-button ui-button--ghost" href="{{ path(route, query) }}">{{ 'workspace_activity_latest'|trans({}, 'panel_modules') }}</a>
+        {% endif %}
+    </nav>
+{% endif %}

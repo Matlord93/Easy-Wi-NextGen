@@ -19,16 +19,34 @@ final readonly class ApiExceptionSubscriber implements EventSubscriberInterface
 
     /** @return array{'kernel.exception': array{0: string, 1: int}} */
     #[\Override]
-    public static function getSubscribedEvents(): array { return [KernelEvents::EXCEPTION => ['onException', 0]]; }
+    public static function getSubscribedEvents(): array
+    {
+        return [KernelEvents::EXCEPTION => ['onException', 0]];
+    }
 
     public function onException(ExceptionEvent $event): void
     {
-        if (!$event->isMainRequest()) { return; }
+        if (!$event->isMainRequest()) {
+            return;
+        }
         $request = $event->getRequest();
-        if (!str_starts_with($request->getPathInfo(), '/api/') && $request->getPreferredFormat() !== 'json') { return; }
+        if (!str_starts_with($request->getPathInfo().'/', '/api/') && 'json' !== $request->getPreferredFormat()) {
+            return;
+        }
         $exception = $event->getThrowable();
-        $requestId = $this->traceContext->requestId($request);
-        $this->logger->error('api.request_failed', ['request_id' => $requestId, 'exception_class' => $exception::class, 'status' => $exception instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface ? $exception->getStatusCode() : 500, 'exception' => $exception]);
-        $event->setResponse($this->responseFactory->create($request, $exception));
+        $response = $this->responseFactory->create($request, $exception);
+        $context = [
+            'request_id' => $this->traceContext->requestId($request),
+            'correlation_id' => $this->traceContext->correlationId($request),
+            'route' => $request->attributes->get('_route'),
+            'status' => $response->getStatusCode(),
+            'exception_class' => $exception::class,
+        ];
+        if ($response->isServerError()) {
+            $this->logger->error('api.request_failed', $context + ['exception' => $exception]);
+        } else {
+            $this->logger->notice('api.request_rejected', $context);
+        }
+        $event->setResponse($response);
     }
 }

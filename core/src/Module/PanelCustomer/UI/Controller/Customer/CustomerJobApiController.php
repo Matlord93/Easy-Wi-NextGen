@@ -22,6 +22,7 @@ use App\Module\Core\Domain\Enum\JobResultStatus;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Core\UI\Api\ResponseEnvelopeFactory;
 use App\Module\Core\UI\Api\ResponseEnvelopeFactoryInterface;
+use App\Module\Gameserver\Application\GameserverDepotCache;
 use App\Module\Gameserver\Application\GameserverRuntimeJobs;
 use App\Module\Gameserver\Application\InstanceInstallService;
 use App\Module\Gameserver\Application\InstanceJobPayloadBuilder;
@@ -152,8 +153,11 @@ final class CustomerJobApiController
             }
         }
 
+        $extraPayload = JsonArray::orEmpty($payload['payload'] ?? null);
+        unset($extraPayload[GameserverDepotCache::PAYLOAD_KEY]);
+
         if ($jobType === 'sniper.install') {
-            $install = $this->instanceInstallService->prepareInstall($instance);
+            $install = $this->instanceInstallService->prepareInstall($instance, $instance->isSharedStorageEnabled());
             if (!$install['ok']) {
                 return new JsonResponse([
                     'error' => 'Install prerequisites not met.',
@@ -163,18 +167,30 @@ final class CustomerJobApiController
             }
             $jobPayload = array_merge($this->buildBasePayload($instance), $install['payload'] ?? []);
         } elseif (in_array($jobType, ['instance.start', 'instance.restart'], true)) {
-            $extraPayload = JsonArray::orEmpty($payload['payload'] ?? null);
             $jobPayload = array_merge(
                 $extraPayload,
                 $this->buildBasePayload($instance),
                 $this->instanceJobPayloadBuilder->buildRuntimePayload($instance),
             );
         } elseif ($jobType === 'instance.reinstall') {
-            $installPayload = $this->instanceJobPayloadBuilder->buildSniperInstallPayload($instance);
+            $reinstallOptions = array_intersect_key($extraPayload, ['backup_old' => true, 'backup' => true, 'autostart' => true, 'auto_start' => true]);
+            try {
+                $installPayload = $this->instanceJobPayloadBuilder->buildSniperInstallPayload($instance, $instance->isSharedStorageEnabled(), allowDepotCache: true);
+            } catch (\RuntimeException $exception) {
+                if ($exception->getMessage() !== 'GAMESERVER_SHARED_STORAGE_UNAVAILABLE') {
+                    throw $exception;
+                }
+
+                return $this->responseEnvelopeFactory->error(
+                    $request,
+                    $this->translator->trans('customer_instance_reinstall_unavailable', domain: 'portal'),
+                    'REINSTALL_UNAVAILABLE',
+                    JsonResponse::HTTP_CONFLICT,
+                );
+            }
             unset($installPayload['autostart']);
-            $jobPayload = array_merge(JsonArray::orEmpty($payload['payload'] ?? null), $this->buildBasePayload($instance), $installPayload);
+            $jobPayload = array_merge($reinstallOptions, $this->buildBasePayload($instance), $installPayload);
         } else {
-            $extraPayload = JsonArray::orEmpty($payload['payload'] ?? null);
             $jobPayload = array_merge($extraPayload, $this->buildBasePayload($instance));
         }
 
@@ -293,7 +309,7 @@ final class CustomerJobApiController
     private function findCustomerJob(User $customer, string $jobId): Job
     {
         $job = $this->jobRepository->find($jobId);
-        if ($job === null) {
+        if ($job === null || $job->getType() === 'sniper.depot.refresh') {
             throw new NotFoundHttpException($this->translator->trans('job_not_found'));
         }
 
@@ -350,6 +366,12 @@ final class CustomerJobApiController
     private function normalizeJob(Job $job): array
     {
         $result = $job->getResult();
+        $publicOutput = $result?->getOutput() ?? [];
+        foreach (array_keys($publicOutput) as $key) {
+            if (is_string($key) && str_starts_with($key, 'game_depot_')) {
+                unset($publicOutput[$key]);
+            }
+        }
 
         return [
             'id' => $job->getId(),
@@ -360,7 +382,7 @@ final class CustomerJobApiController
             'updated_at' => $job->getUpdatedAt()->format(DATE_ATOM),
             'result' => $result ? [
                 'status' => $result->getStatus()->value,
-                'output' => $this->jobPayloadMasker->maskValue($result->getOutput()),
+                'output' => $this->jobPayloadMasker->maskValue($publicOutput),
                 'completed_at' => $result->getCompletedAt()->format(DATE_ATOM),
             ] : null,
         ];
@@ -434,8 +456,8 @@ final class CustomerJobApiController
      */
     private function buildBasePayload(Instance $instance): array
     {
-        $requiredPorts = MinecraftPortPlan::forInstance($instance);
-        $ports = $this->portBlockRepository->findByInstance($instance)?->getPorts() ?? [];
+        $ports = $this->portBlockRepository->findByInstance($instance)?->getPorts();
+        $requiredPorts = MinecraftPortPlan::forInstance($instance, $ports === null ? null : count($ports));
 
         return [
             'instance_id' => (string) ($instance->getId() ?? ''),
@@ -448,7 +470,7 @@ final class CustomerJobApiController
             'base_dir' => $instance->getInstanceBaseDir() ?? $this->appSettingsService->getInstanceBaseDir(),
             'start_params' => $instance->getTemplate()->getStartParams(),
             'required_ports' => implode(',', array_column($requiredPorts, 'name')),
-            'port_block_ports' => implode(',', array_slice($ports, 0, count($requiredPorts))),
+            'port_block_ports' => implode(',', array_slice($ports ?? [], 0, count($requiredPorts))),
             'install_command' => $this->templateInstallResolver->resolveInstallCommand($instance),
         ];
     }

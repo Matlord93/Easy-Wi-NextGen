@@ -234,8 +234,17 @@ func queryValueFromKeys(r *http.Request, payload map[string]string, keys ...stri
 func performProtocolQuery(ctx context.Context, protocol, host string, port int, requestID string, debug *queryHTTPDebug) queryHTTPResponse {
 	portStr := strconv.Itoa(port)
 	switch protocol {
+	case satisfactoryQueryProtocol:
+		status, payload, err := querySatisfactory(ctx, host, portStr)
+		if err != nil {
+			code := resolveQueryErrCode(err)
+			debug.LastErrorCode = code
+			debug.LastErrorMessage = err.Error()
+			return queryHTTPResponse{OK: false, ErrorCode: code, Message: err.Error(), RequestID: requestID, Debug: debug}
+		}
+		return queryHTTPResponse{OK: true, Data: mapResultPayload(status, payload), RequestID: requestID, Debug: debug}
 	case "valve", "source", "source1", "source2", "a2s", "steam_a2s":
-		payload, err := runWithContext(ctx, func() (map[string]string, error) { return queryA2S(host, portStr) })
+		payload, err := runWithContext(ctx, func() (map[string]string, error) { return queryA2SWithContext(ctx, host, portStr) })
 		if err != nil {
 			code := resolveQueryErrCode(err)
 			debug.LastErrorCode = code

@@ -297,6 +297,11 @@ test('confirmed runtime states govern restart eligibility even with stale or uns
     assert.equal(blockedServer.stop.disabled, true);
     assert.equal(blockedServer.restart.disabled, true);
 
+    server.query = {display_status: 'unreachable', status: 'offline', runtime_status: 'running'};
+    await Promise.all(list.timers.splice(0).map(poll => poll()));
+    assert.equal(list.cards[0].badge.dataset.queryState, 'unreachable');
+    assert.equal(restart.disabled, false);
+
     server.query = {display_status: 'crashed', runtime_status: 'crashed'};
     await Promise.all(list.timers.splice(0).map(poll => poll()));
     assert.equal(restart.disabled, true);

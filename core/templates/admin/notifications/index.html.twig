@@ -4,7 +4,8 @@
 {% set unreadCount = notifications|filter(n => not n.read_at)|length %}
 {% block content %}
 <div class="pm-workspace" data-notifications>
-<header class="pm-page-head"><div><h1>{{ t('notifications',locale) }}</h1><p>{{ t('admin_notifications_intro',locale) }}</p></div><form method="post" action="{{ path('admin_notifications_read_all') }}"><button type="submit" class="ui-button ui-button--ghost">{{ t('admin_notifications_mark_all_read',locale) }}</button></form></header>
+<header class="pm-page-head"><div><h1>{{ t('notifications',locale) }}</h1><p>{{ t('admin_notifications_intro',locale) }}</p></div><form method="post" action="{{ path('admin_notifications_read_all') }}"><input type="hidden" name="_token" value="{{ csrf_token('notifications-inbox') }}"><button type="submit" class="ui-button ui-button--ghost">{{ t('admin_notifications_mark_all_read',locale) }}</button></form></header>
+{% include 'components/notifications/_preferences.html.twig' with {preferences_route: 'admin_notifications_preferences'} %}
 <div class="pm-stats">
 <div data-notification-count="total">{% include 'components/panel/_stat.html.twig' with {value:notifications|length,label:'workspace_loaded_entries'|trans({},'panel_modules')} only %}</div>
 <div data-notification-count="unread">{% include 'components/panel/_stat.html.twig' with {value:unreadCount,label:t('unread',locale)} only %}</div>

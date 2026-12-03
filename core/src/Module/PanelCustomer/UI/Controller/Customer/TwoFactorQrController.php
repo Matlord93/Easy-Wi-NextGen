@@ -11,6 +11,7 @@ use App\Module\Core\Application\QrCodeService;
 use App\Module\Core\Application\SecretsCryptoInterface;
 use App\Module\Core\Application\TwoFactorService;
 use App\Module\Core\Domain\Entity\User;
+use App\Module\Core\Domain\Enum\UserType;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Attribute\Route;
@@ -33,6 +34,9 @@ final class TwoFactorQrController
         $user = RequestActor::user($request);
         if (!$user instanceof User) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
+        }
+        if ($user->getType() === UserType::AdminStaff && $user->isTotpEnabled()) {
+            return new Response($this->translator->trans('error_not_found'), Response::HTTP_NOT_FOUND, ['Cache-Control' => 'private, no-store']);
         }
 
         try {

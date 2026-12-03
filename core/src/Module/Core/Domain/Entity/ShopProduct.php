@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Module\Core\Domain\Entity;
 
+use App\Infrastructure\Config\ScalarValue;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Repository\ShopProductRepository;
 use Doctrine\ORM\Mapping as ORM;
 
@@ -40,6 +42,11 @@ class ShopProduct
     public function getKind(): \App\Module\Core\Domain\Enum\ShopProductKind
     {
         return $this->kind;
+    }
+
+    public function getGameserverStorageMode(): GameserverStorageMode
+    {
+        return GameserverStorageMode::fromConfiguration(ScalarValue::text($this->provisioningOptions['gameserver_storage_mode'] ?? null));
     }
 
     /** @return array<string,int|string|bool> */

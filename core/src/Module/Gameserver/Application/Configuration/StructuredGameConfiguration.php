@@ -6,6 +6,8 @@ namespace App\Module\Gameserver\Application\Configuration;
 
 use App\Infrastructure\Config\JsonMap;
 use App\Module\Core\Domain\Entity\Instance;
+use App\Module\Gameserver\Application\SquadSharedConfiguration;
+use App\Module\Gameserver\Application\WindroseSharedConfiguration;
 use App\Repository\ConfigSchemaRepository;
 use App\Repository\GameDefinitionRepository;
 
@@ -64,6 +66,10 @@ final readonly class StructuredGameConfiguration
             }
         }
 
+        if (SquadSharedConfiguration::managesRconFile($instance, SquadSharedConfiguration::RCON_CONFIG_PATH)) {
+            $files[SquadSharedConfiguration::RCON_CONFIG_PATH] = SquadSharedConfiguration::rconFileDefinition();
+        }
+
         return array_slice($files, 0, 50, true);
     }
 
@@ -74,7 +80,12 @@ final readonly class StructuredGameConfiguration
      */
     public function fields(Instance $instance, array $file, string $content): array
     {
-        return $this->describe($instance, $file, GameConfigDocument::values($content, $file['format']));
+        $values = GameConfigDocument::values($content, $file['format']);
+        if (SquadSharedConfiguration::managesRconFile($instance, $file['path'] ?? $file['label'])) {
+            $values = array_intersect_key($values, $file['schema']);
+        }
+
+        return $this->describe($instance, $file, $values);
     }
 
     /** @param FileDefinition $file
@@ -94,6 +105,9 @@ final readonly class StructuredGameConfiguration
             $text = JsonMap::strings($meta);
             $writeKey = $text['write_key'] ?? '';
             if (true !== ($meta['addable'] ?? false) || '' === $writeKey || array_key_exists($caseSensitive ? $writeKey : strtolower($writeKey), $existing)) {
+                continue;
+            }
+            if (isset($existing['SandboxCode']) && true === ($meta['legacy_sandbox_property'] ?? false)) {
                 continue;
             }
             // Complex values already present in the document must never be
@@ -124,6 +138,7 @@ final readonly class StructuredGameConfiguration
         $fields = [];
         $managesTags = EnshroudedServerTags::manages($instance, $file);
         $enshrouded = EnshroudedConfiguration::supports($instance, $path);
+        $windrose = WindroseSharedConfiguration::managesConfig($instance, $path);
         foreach ($values as $key => $value) {
             if (VRisingProgressionConfiguration::ownsField($instance, $path, $key)
                 || ($managesTags && EnshroudedServerTags::isTagField($key))
@@ -185,7 +200,17 @@ final readonly class StructuredGameConfiguration
             $slots = GameConfigurationFields::slots($key);
             $reserve = VRisingHostConfiguration::isAdminReserve($instance, $path, $key);
             $capacity = $slots || $reserve;
-            $readonly = GameConfigurationFields::managed($key) || GameSetupProfiles::managed($gameKey, $path, $key, $instance->getTemplate()) || filter_var($meta['readonly'] ?? false, FILTER_VALIDATE_BOOLEAN) || ($capacity && $instance->isLockSlots());
+            $readonly = GameConfigurationFields::managed($key)
+                || GameSetupProfiles::managed($gameKey, $path, $key, $instance->getTemplate())
+                || filter_var($meta['readonly'] ?? false, FILTER_VALIDATE_BOOLEAN)
+                || ($capacity && $instance->isLockSlots())
+                || ($windrose && in_array($lower, [
+                    'version',
+                    'deploymentid',
+                    'serverdescription_persistent.persistentserverid',
+                    'serverdescription_persistent.directconnectionproxyaddress',
+                    'serverdescription_persistent.canlaunchmultipleserverinstances',
+                ], true));
             $secret = 'boolean' !== $type && !in_array($text['type'] ?? '', ['boolean', 'bool', 'toggle'], true) && (str_contains($lower, 'password') || str_contains($lower, 'secret') || str_contains($lower, 'token'));
             $minimum = self::numericBound($meta['min'] ?? null);
             $maximum = self::numericBound($meta['max'] ?? null);

@@ -66,6 +66,26 @@ func TestGameRolePackagesDoNotInstallTemurinJDK(t *testing.T) {
 	}
 }
 
+func TestGameRolePackagesIncludeValheimRuntime(t *testing.T) {
+	tests := []struct {
+		family   string
+		packages []string
+	}{
+		{family: "debian", packages: []string{"libatomic1", "libpulse0", "libpulse-dev"}},
+		{family: "rhel", packages: []string{"libatomic", "pulseaudio-libs", "pulseaudio-libs-devel"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.family, func(t *testing.T) {
+			packages := rolePackages("game", tt.family)
+			for _, name := range tt.packages {
+				if !containsString(packages, name) {
+					t.Errorf("missing Valheim runtime package %s in %v", name, packages)
+				}
+			}
+		})
+	}
+}
+
 func TestMinecraftJavaRuntimeSpecs(t *testing.T) {
 	specs := minecraftJavaRuntimeSpecs()
 	if len(specs) != 4 {

@@ -168,6 +168,7 @@
                     {% endif %}
                     <div class="nodes-node__meta">{{ node.lastHeartbeatVersion ?? '—' }}</div>
                     <div class="nodes-node__meta">{{ node.osProvider ?? '—' }}</div>
+                    {% include 'admin/nodes/_depot_cache.html.twig' with {depotNode: node} only %}
                     <div class="nodes-node__meta">{{ t('admin_nodes_health', page_locale()) }}: {{ node.health|title }}</div>
                     <div class="nodes-node__meta">Node ↔ Agent: {{ node.serviceMapping.node }} ↔ {{ node.serviceMapping.agent_id }}</div>
                     <div class="nodes-node__meta">Services: GS {{ node.serviceMapping.services.instances }}, Web {{ node.serviceMapping.services.webspaces }}, TS3 {{ node.serviceMapping.services.ts3_instances }}, TS6 {{ node.serviceMapping.services.ts6_instances }}</div>

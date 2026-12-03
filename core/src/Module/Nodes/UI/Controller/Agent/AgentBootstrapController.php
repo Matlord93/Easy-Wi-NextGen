@@ -49,7 +49,8 @@ final class AgentBootstrapController
             $response = new JsonResponse([
                 'error' => 'Too many bootstrap attempts. Please try again later.',
             ], JsonResponse::HTTP_TOO_MANY_REQUESTS);
-            $response->headers->set('Retry-After', (string) $limit->getRetryAfter()->getTimestamp());
+            $retryAfter = max(1, $limit->getRetryAfter()->getTimestamp() - time());
+            $response->headers->set('Retry-After', (string) $retryAfter);
 
             return $response;
         }

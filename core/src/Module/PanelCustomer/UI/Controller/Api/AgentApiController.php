@@ -40,8 +40,10 @@ use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Core\Domain\Enum\JobResultStatus;
 use App\Module\Core\Domain\Enum\JobStatus;
 use App\Module\Gameserver\Application\GameServerPathResolver;
+use App\Module\Gameserver\Application\GameserverDepotCache;
 use App\Module\Gameserver\Application\GameserverGameSwitcher;
 use App\Module\Gameserver\Application\GameserverRuntimeJobs;
+use App\Module\Gameserver\Application\InstanceJobPayloadBuilder;
 use App\Module\Gameserver\Application\Query\QueryResultNormalizer;
 use App\Repository\AgentRepositoryInterface;
 use App\Repository\BackupDefinitionRepository;
@@ -127,6 +129,7 @@ final class AgentApiController
         private readonly DomainRepositoryInterface $domainRepository,
         private readonly DatabaseRepositoryInterface $databaseRepository,
         private readonly InstanceRepositoryInterface $instanceRepository,
+        private readonly InstanceJobPayloadBuilder $instanceJobPayloadBuilder,
         private readonly InstanceScheduleRepository $instanceScheduleRepository,
         private readonly InstanceMetricSampleRepository $instanceMetricSampleRepository,
         private readonly InstanceSftpCredentialRepositoryInterface $instanceSftpCredentialRepository,
@@ -247,6 +250,7 @@ final class AgentApiController
 
 
     #[Route(path: '/agent/metrics-batch', name: 'agent_metrics_batch', methods: ['POST'])]
+    #[Route(path: '/api/v1/agent/metrics-batch', name: 'agent_metrics_batch_v1', methods: ['POST'])]
     public function ingestMetricsBatch(Request $request): JsonResponse
     {
         $agent = $this->requireAgent($request);
@@ -381,7 +385,7 @@ final class AgentApiController
         $now = new DateTimeImmutable();
         $this->expireStaleJobs($now);
 
-        $jobs = $this->jobRepository->findQueuedForDispatchForUpdate(20);
+        $jobs = $this->jobRepository->findQueuedForDispatchForUpdate($agent->getId());
         $totalQueued = count($jobs);
         $jobPayloads = [];
         $updateJobTypes = ['sniper.update', 'agent.update', 'agent.self_update'];
@@ -396,6 +400,7 @@ final class AgentApiController
         $rejections = [
             'not_queued' => 0,
             'agent_mismatch' => 0,
+            'depot_capability_missing' => 0,
             'slots_full' => 0,
             'update_limit' => 0,
             'windows_unsupported' => 0,
@@ -441,10 +446,27 @@ final class AgentApiController
 
             $payload = $this->resolveDispatchPayload($job);
             $payload = $this->resolveBackupTargetPayload($job->getType(), $payload);
-            $targetAgentId = JsonMap::strings($payload)['agent_id'] ?? '';
+            $fields = JsonMap::strings($payload);
+            $targetAgentId = $fields['agent_id'] ?? '';
             if ($targetAgentId !== '' && $targetAgentId !== $agent->getId()) {
                 $rejections['agent_mismatch']++;
                 continue;
+            }
+            $depotRecipe = JsonArray::orEmpty($payload[GameserverDepotCache::PAYLOAD_KEY] ?? null);
+            $depotAppId = GameserverDepotCache::recipeIdentity($depotRecipe);
+            $depotIssue = ($depotRecipe['require_reflink'] ?? false) === true
+                ? $this->mandatoryDepotDispatchIssue($agent, $depotAppId, $fields)
+                : null;
+            if ($depotIssue !== null) {
+                $rejections['depot_capability_missing']++;
+                if ($job->getLastErrorCode() !== 'gameserver_depot_capability_missing' || $job->getLastError() !== $depotIssue) {
+                    $job->recordFailure('gameserver_depot_capability_missing', $depotIssue);
+                    $this->jobLogger->log($job, 'Dispatch paused. '.$depotIssue, 0);
+                }
+                continue;
+            }
+            if ($job->getLastErrorCode() === 'gameserver_depot_capability_missing') {
+                $job->recordFailure(null, null);
             }
             if (!$this->allowsKvmRoleSetup($job, $agent)) {
                 $job->transitionTo(JobStatus::Cancelled);
@@ -452,7 +474,8 @@ final class AgentApiController
                 continue;
             }
 
-            if ($this->isSuspendedGameserverJob($job, $payload)) {
+            $runtimeInstance = $this->findRuntimeGameserverInstance($job, $payload);
+            if ($runtimeInstance?->getStatus() === InstanceStatus::Suspended) {
                 $job->transitionTo(JobStatus::Cancelled);
                 $this->jobLogger->log($job, 'The gameserver is suspended.', 100);
                 continue;
@@ -465,6 +488,21 @@ final class AgentApiController
 
             if (!$this->canDispatchJobToAgent($job->getType(), $agent)) {
                 $rejections['windows_unsupported']++;
+                continue;
+            }
+
+            if ($job->getType() === 'instance.restart') {
+                unset($payload[GameserverDepotCache::NATIVE_RESTART_KEY]);
+                $currentDepotAppId = $this->currentNativeDepotAppForJob($agent, $runtimeInstance, $payload);
+                if ($currentDepotAppId !== null) {
+                    $payload[GameserverDepotCache::NATIVE_RESTART_KEY] = $currentDepotAppId;
+                }
+            }
+            if ($job->getType() === 'sniper.update' && ($depotRecipe['require_reflink'] ?? false) === true
+                && GameserverDepotCache::isNativeSharedIdentity($depotAppId)
+                && $this->currentNativeDepotAppForJob($agent, $runtimeInstance, $payload) !== $depotAppId) {
+                $job->transitionTo(JobStatus::Cancelled);
+                $this->jobLogger->log($job, 'The shared gameserver update no longer matches the current native installation profile.', 100);
                 continue;
             }
 
@@ -512,6 +550,22 @@ final class AgentApiController
             'jobs' => $jobPayloads,
             'max_concurrency' => $maxConcurrency,
         ]);
+    }
+
+    /** @param array<string, string> $fields */
+    private function mandatoryDepotDispatchIssue(Agent $agent, string $appId, array $fields): ?string
+    {
+        $baseDirectory = $fields['base_dir'] ?? '';
+        $installPath = $fields['install_path'] ?? '';
+        if ($installPath === '') {
+            $installPath = $fields['instance_dir'] ?? null;
+        }
+
+        return match (true) {
+            !GameserverDepotCache::supportsSharedProfile($agent, $appId, $baseDirectory) => 'The assigned agent must support verified shared game storage. Update the agent before retrying.',
+            !GameserverDepotCache::supportsInstallationDirectories($agent, $baseDirectory, $installPath) => 'The assigned agent has not verified Shared Storage for the installation directory. Check the configured storage paths on the node.',
+            default => null,
+        };
     }
 
     private function allowsKvmRoleSetup(Job $job, Agent $agent): bool
@@ -632,7 +686,7 @@ final class AgentApiController
         }
 
         if ($job->getStatus() === JobStatus::Claimed) {
-            if ($this->isSuspendedGameserverJob($job, $job->getPayload())) {
+            if ($this->findRuntimeGameserverInstance($job, $job->getPayload())?->getStatus() === InstanceStatus::Suspended) {
                 $job->transitionTo(JobStatus::Cancelled);
                 $job->clearLock();
                 $this->jobLogger->log($job, 'The gameserver is suspended.', 100);
@@ -1122,15 +1176,33 @@ final class AgentApiController
     }
 
     /** @param array<array-key, mixed> $payload */
-    private function isSuspendedGameserverJob(Job $job, array $payload): bool
+    private function findRuntimeGameserverInstance(Job $job, array $payload): ?Instance
     {
         if (!in_array($job->getType(), GameserverRuntimeJobs::REQUIRING_ACTIVE_SERVICE, true)) {
-            return false;
+            return null;
         }
 
         $instanceId = (int) ScalarValue::text($payload['instance_id'] ?? null);
 
-        return $instanceId > 0 && $this->instanceRepository->find($instanceId)?->getStatus() === InstanceStatus::Suspended;
+        return $instanceId > 0 ? $this->instanceRepository->find($instanceId) : null;
+    }
+
+    /** @param array<array-key, mixed> $payload */
+    private function currentNativeDepotAppForJob(Agent $agent, ?Instance $instance, array $payload): ?string
+    {
+        if ($instance === null || !GameserverDepotCache::usesNativeSharedProfile($instance)) {
+            return null;
+        }
+
+        $profile = $this->instanceJobPayloadBuilder->buildDepotRefreshPayload($instance);
+        if ($profile !== null && $profile['agent_id'] === $agent->getId()
+            && $profile['customer_id'] === ScalarValue::text($payload['customer_id'] ?? null)
+            && $profile['install_path'] === ($payload['install_path'] ?? null)
+            && $profile['base_dir'] === ($payload['base_dir'] ?? null)) {
+            return GameserverDepotCache::recipeIdentity($profile['game_depot_cache']);
+        }
+
+        return null;
     }
 
     private function canDispatchJobToAgent(string $jobType, \App\Module\Core\Domain\Entity\Agent $agent): bool
@@ -2044,6 +2116,8 @@ final class AgentApiController
         ]);
         $instance->setQueryCheckedAt($completedAt);
         $instance->setDiskLastScannedAt(null);
+        $instance->setDiskExclusiveBytes(null);
+        $instance->setDiskMeasuredWithReflink(false);
         if ($instance->getStatus() !== InstanceStatus::Suspended) {
             $this->queueSwitchedGameSftpRebind($instance, $result['install_path']);
         }
@@ -2345,6 +2419,9 @@ final class AgentApiController
         array $output,
         DateTimeImmutable $completedAt,
     ): void {
+        if ($job->getType() === 'sniper.depot.refresh') {
+            return; // A cache-only refresh cannot change the active instance.
+        }
         $payload = $job->getPayload();
         $instanceId = $payload['instance_id'] ?? null;
         if (!is_int($instanceId) && !is_string($instanceId)) {
@@ -2375,7 +2452,14 @@ final class AgentApiController
 
         $newStatus = null;
         if ($resultStatus === JobResultStatus::Failed) {
-            if (in_array($job->getType(), ['instance.create', 'instance.start', 'instance.restart', 'instance.stop', 'instance.reinstall', 'sniper.install'], true)) {
+            if ($instance->getStorageMode() === \App\Module\Gameserver\Domain\Enum\GameserverStorageMode::Shared
+                && in_array($job->getType(), ['instance.restart', 'sniper.update'], true)) {
+                $newStatus = match ($output['game_depot_runtime_status'] ?? null) {
+                    'running' => InstanceStatus::Running,
+                    'stopped' => InstanceStatus::Stopped,
+                    default => InstanceStatus::Error,
+                };
+            } elseif (in_array($job->getType(), ['instance.create', 'instance.start', 'instance.restart', 'instance.stop', 'instance.reinstall', 'sniper.install'], true)) {
                 $newStatus = \App\Module\Core\Domain\Enum\InstanceStatus::Error;
             }
         } elseif ($resultStatus === JobResultStatus::Succeeded) {
@@ -2434,12 +2518,16 @@ final class AgentApiController
             $this->entityManager->persist($instance);
         }
 
-        if (!in_array($job->getType(), ['sniper.install', 'sniper.update', 'instance.create', 'instance.reinstall'], true)) {
+        $depotRestart = $job->getType() === 'instance.restart'
+            && $instance->getStorageMode() === \App\Module\Gameserver\Domain\Enum\GameserverStorageMode::Shared
+            && ($output['game_depot_mode'] ?? null) === 'reflink'
+            && preg_match('/^[0-9]{1,32}$/D', JsonMap::strings($output)['build_id'] ?? '') === 1;
+        if (!$depotRestart && !in_array($job->getType(), ['sniper.install', 'sniper.update', 'instance.create', 'instance.reinstall'], true)) {
             return;
         }
 
         $buildId = is_string($output['build_id'] ?? null) ? (string) $output['build_id'] : null;
-        $version = is_string($output['version'] ?? null) ? (string) $output['version'] : null;
+        $version = is_string($output['version'] ?? null) ? (string) $output['version'] : ($depotRestart ? $instance->getCurrentVersion() : null);
 
         if ($buildId === null && $version === null) {
             return;
@@ -2815,12 +2903,14 @@ final class AgentApiController
                 return;
             }
 
-            $rawUsedBytes = self::identifier($output['used_bytes'] ?? null);
-            $usedBytes = $rawUsedBytes !== null
-                ? filter_var($rawUsedBytes, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]])
-                : false;
-            if ($resultStatus === JobResultStatus::Succeeded && $usedBytes !== false) {
+            $usedBytes = self::diskScanBytes($output['used_bytes'] ?? null);
+            if ($resultStatus === JobResultStatus::Succeeded && $usedBytes !== null) {
+                $mode = self::identifier($output['disk_usage_mode'] ?? null);
+                if ($mode === 'reflink' || $mode === 'dedicated') {
+                    $instance->setDiskMeasuredWithReflink($mode === 'reflink');
+                }
                 $instance->setDiskUsedBytes($usedBytes);
+                $instance->setDiskExclusiveBytes($mode === 'reflink' ? self::diskScanBytes($output['exclusive_bytes'] ?? null) : null);
                 $instance->setDiskLastScannedAt($completedAt);
                 $instance->setDiskScanError(null);
                 $this->entityManager->persist($instance);
@@ -3028,9 +3118,12 @@ final class AgentApiController
             JobResultStatus::Cancelled => 'unknown',
         };
 
-        if (!in_array($runtimeStatus, ['offline', 'crashed', 'starting'], true) && $this->shouldQueueA2sFallbackAttempt($resultStatus, $payload, $output)) {
-            $this->queueA2sFallbackAttempt($instance, $payload, $completedAt);
-            return;
+        if (!in_array($runtimeStatus, ['offline', 'crashed', 'starting'], true)) {
+            $fallback = $this->resolveA2sFallbackAttempt($resultStatus, $payload, $output);
+            if ($fallback !== null) {
+                $this->queueA2sFallbackAttempt($instance, $payload, $completedAt, $fallback['primary'], $fallback['port']);
+                return;
+            }
         }
 
         $cache['status'] = $status;
@@ -3073,29 +3166,34 @@ final class AgentApiController
     /**
      * @param array<array-key, mixed> $payload
      * @param array<array-key, mixed> $output
+     * @return array{primary: int, port: int}|null
      */
-    private function shouldQueueA2sFallbackAttempt(JobResultStatus $resultStatus, array $payload, array $output): bool
+    private function resolveA2sFallbackAttempt(JobResultStatus $resultStatus, array $payload, array $output): ?array
     {
-        $queryType = strtolower((string) ($payload['query_type'] ?? ''));
-        if (!in_array($queryType, ['steam_a2s', 'a2s'], true)) {
-            return false;
+        $queryType = strtolower(JsonMap::strings($payload)['query_type'] ?? '');
+        if ($resultStatus === JobResultStatus::Cancelled || !in_array($queryType, ['steam_a2s', 'a2s'], true)
+            || ($payload['fallback_attempted'] ?? false) === true || !$this->outputContainsUnreachableError($output)) {
+            return null;
         }
 
-        if (($payload['fallback_attempted'] ?? false) === true) {
-            return false;
+        $portRange = ['options' => ['min_range' => 1, 'max_range' => 65535]];
+        $primary = filter_var($payload['query_port'] ?? null, FILTER_VALIDATE_INT, $portRange);
+        if ($primary === false) {
+            return null;
         }
 
-        $queryPort = is_numeric($payload['query_port'] ?? null) ? (int) $payload['query_port'] : null;
-        $gamePort = is_numeric($payload['game_port'] ?? null) ? (int) $payload['game_port'] : null;
-        if ($queryPort === null || $gamePort === null || $queryPort === $gamePort) {
-            return false;
+        // An explicitly empty list means no other reserved port is suitable.
+        $candidates = array_key_exists('fallback_query_ports', $payload)
+            ? JsonArray::orEmpty($payload['fallback_query_ports'])
+            : [$payload['game_port'] ?? null];
+        foreach (array_keys($candidates) as $index) {
+            $port = filter_var($candidates[$index], FILTER_VALIDATE_INT, $portRange);
+            if ($port !== false && $port !== $primary) {
+                return ['primary' => $primary, 'port' => $port];
+            }
         }
 
-        if (!$this->outputContainsUnreachableError($output)) {
-            return false;
-        }
-
-        return in_array($resultStatus, [JobResultStatus::Failed, JobResultStatus::Succeeded, JobResultStatus::Cancelled], true);
+        return null;
     }
 
     /**
@@ -3123,42 +3221,9 @@ final class AgentApiController
     /**
      * @param array<array-key, mixed> $payload
      */
-    private function resolveFallbackQueryPort(array $payload, ?int $primaryQueryPort): ?int
-    {
-        $fallbackPorts = JsonArray::fromValue($payload['fallback_query_ports'] ?? null);
-        if (is_array($fallbackPorts)) {
-            foreach ($fallbackPorts as $candidate) {
-                if (!is_numeric($candidate)) {
-                    continue;
-                }
-                $port = (int) $candidate;
-                if ($port < 1 || $port > 65535) {
-                    continue;
-                }
-                if ($primaryQueryPort !== null && $port === $primaryQueryPort) {
-                    continue;
-                }
-
-                return $port;
-            }
-        }
-
-        return is_numeric($payload['game_port'] ?? null) ? (int) $payload['game_port'] : null;
-    }
-
-    /**
-     * @param array<array-key, mixed> $payload
-     */
-    private function queueA2sFallbackAttempt(Instance $instance, array $payload, DateTimeImmutable $completedAt): void
+    private function queueA2sFallbackAttempt(Instance $instance, array $payload, DateTimeImmutable $completedAt, int $primaryQueryPort, int $fallbackQueryPort): void
     {
         $fallbackPayload = $payload;
-        $primaryQueryPort = is_numeric($payload['query_port'] ?? null) ? (int) $payload['query_port'] : null;
-        $fallbackQueryPort = $this->resolveFallbackQueryPort($payload, $primaryQueryPort);
-
-        if ($primaryQueryPort === null || $fallbackQueryPort === null || $primaryQueryPort === $fallbackQueryPort) {
-            return;
-        }
-
         $fallbackPayload['query_port'] = (string) $fallbackQueryPort;
         $fallbackPayload['fallback_attempted'] = true;
         $fallbackPayload['fallback_from_query_port'] = (string) $primaryQueryPort;
@@ -3486,6 +3551,18 @@ final class AgentApiController
     private static function identifier(mixed $value): int|string|null
     {
         return is_int($value) || is_string($value) ? $value : null;
+    }
+
+    private static function diskScanBytes(mixed $value): ?int
+    {
+        $value = self::identifier($value);
+        if ($value === null) {
+            return null;
+        }
+
+        $bytes = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+
+        return $bytes === false ? null : $bytes;
     }
 
     private static function positiveCount(mixed $value): int

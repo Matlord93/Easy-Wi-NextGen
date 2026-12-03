@@ -8,6 +8,7 @@ final class InstanceQuerySpec
 {
     /**
      * @param array<string, mixed> $extra
+     * @param array{game: int, query: int}|null $reservedPorts
      */
     public function __construct(
         private readonly bool $supported,
@@ -16,6 +17,7 @@ final class InstanceQuerySpec
         private readonly ?int $port,
         private readonly int $timeoutMs,
         private readonly array $extra = [],
+        private readonly ?array $reservedPorts = null,
     ) {
     }
 
@@ -55,6 +57,12 @@ final class InstanceQuerySpec
     public function getExtra(): array
     {
         return $this->extra;
+    }
+
+    /** @return array{game: int, query: int}|null */
+    public function getReservedPorts(): ?array
+    {
+        return $this->reservedPorts;
     }
 
     /**

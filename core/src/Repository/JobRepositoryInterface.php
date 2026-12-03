@@ -37,7 +37,7 @@ interface JobRepositoryInterface extends \App\Repository\EntityRepositoryQueryIn
     /**
      * @return Job[]
      */
-    public function findQueuedForDispatchForUpdate(int $limit = 20): array;
+    public function findQueuedForDispatchForUpdate(string $agentId, int $limit = 20): array;
 
     /**
      * @return Job[]
@@ -59,6 +59,8 @@ interface JobRepositoryInterface extends \App\Repository\EntityRepositoryQueryIn
     public function findRunningWithExpiredLock(\DateTimeImmutable $now, int $limit = 200): array;
 
     public function findActiveByTypeAndPayloadField(string $type, string $field, string $value, int $limit = 40): ?Job;
+
+    public function findActiveForAgentByType(string $agentId, string $type): ?Job;
 
     /** @return array<array-key,true> */
     public function findActivePayloadValues(string $type, string $field): array;

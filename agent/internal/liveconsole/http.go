@@ -4,19 +4,24 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"github.com/gorilla/websocket"
+	"errors"
+	"io/fs"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 type Server struct {
 	Agent, Secret string
 	SocketPath    func(string) string
 	Dial          func(context.Context, string) (net.Conn, error)
+	OpenJournal   func(context.Context, string) (net.Conn, error)
 	mu            sync.Mutex
 	active        int
 	used          map[string]int64
@@ -73,6 +78,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	dialCtx, stopDial := context.WithTimeout(ctx, 2*time.Second)
 	local, err := dial(dialCtx, s.SocketPath(id)+".output")
 	stopDial()
+	if err != nil && s.OpenJournal != nil && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)) {
+		local, err = s.OpenJournal(ctx, id)
+	}
 	if err != nil {
 		http.Error(w, "Live console unavailable; restart this game with the updated wrapper", http.StatusServiceUnavailable)
 		return

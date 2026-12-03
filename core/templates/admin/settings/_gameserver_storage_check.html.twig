@@ -1,0 +1,50 @@
+{% set locale = page_locale() %}
+{% set nodes = storageDiagnosticNodes|default([]) %}
+{% set readyNodes = nodes|filter(node => node.targets is not empty) %}
+<section id="storage-check" class="ng-data-card p-4 mt-6 space-y-4">
+    <header class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+            <h2 class="font-semibold">{{ t('admin_gameserver_storage_title', locale) }}</h2>
+            <p class="text-sm">{{ t('admin_gameserver_storage_intro', locale) }}</p>
+        </div>
+        <a class="ui-button ui-button--ghost" href="{{ path('admin_settings_gameserver_storage_guide') }}">{{ t('admin_gameserver_storage_guide', locale) }}</a>
+    </header>
+
+    {% if readyNodes is not empty %}
+        <form action="{{ path('admin_settings_gameserver_storage_check') }}" method="post" class="flex flex-wrap items-end gap-3">
+            <input type="hidden" name="_token" value="{{ csrf_token('gameserver_storage_diagnostics') }}">
+            <label class="flex flex-col gap-1">
+                <span>{{ t('admin_gameserver_storage_target', locale) }}</span>
+                <select class="form-input" name="target" required>
+                    <option value="" disabled selected>{{ t('admin_gameserver_storage_select', locale) }}</option>
+                    {% for node in readyNodes %}
+                        <optgroup label="{{ node.name }}">
+                            {% for target in node.targets %}
+                                <option value="{{ target|json_encode|e('html_attr') }}">{{ target.path }}</option>
+                            {% endfor %}
+                        </optgroup>
+                    {% endfor %}
+                </select>
+            </label>
+            <button type="submit" class="ui-button ui-button--primary">{{ t('admin_gameserver_storage_check', locale) }}</button>
+        </form>
+    {% else %}
+        <p>{{ t('admin_gameserver_storage_no_targets', locale) }}</p>
+    {% endif %}
+
+    {% set unavailableNodes = nodes|filter(node => node.issue is not null) %}
+    {% if unavailableNodes is not empty %}
+        <details>
+            <summary>{{ t('admin_gameserver_storage_unavailable', locale) }}</summary>
+            <dl class="space-y-2 py-2">
+                {% for node in unavailableNodes %}
+                    <div><dt class="font-medium">{{ node.name }}</dt><dd class="text-sm">{{ t('admin_gameserver_storage_issue_' ~ node.issue, locale) }}</dd></div>
+                {% endfor %}
+            </dl>
+        </details>
+    {% endif %}
+
+    {% if storageProbeRequested|default(false) %}
+        {% include 'admin/settings/_gameserver_storage_result.html.twig' %}
+    {% endif %}
+</section>

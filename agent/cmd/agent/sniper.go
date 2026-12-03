@@ -11,6 +11,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -87,7 +88,31 @@ func handleSniperInstall(job jobs.Job, logSender JobLogSender) (jobs.Result, fun
 }
 
 func handleSniperUpdate(job jobs.Job, logSender JobLogSender) (jobs.Result, func() error) {
+	serviceName := payloadValue(job.Payload, "service_name")
+	if serviceName == "" {
+		serviceName = "gs-" + payloadValue(job.Payload, "instance_id")
+	}
+	depot, err := applyGameDepotUpdate(job, serviceName, nil, logSender)
+	if err != nil {
+		return failGameDepotActivation(job, serviceName, err)
+	}
+	if depot.buildID != "" {
+		output := collectServiceDiagnostics(serviceName)
+		output["message"] = "gameserver updated from the prepared build"
+		output["service_name"] = serviceName
+		output["status"] = gameDepotRuntimeStatus(job, serviceName)
+		depot.apply(output)
+		return jobs.Result{JobID: job.ID, Status: "success", Output: output, Completed: time.Now().UTC()}, nil
+	}
 	return handleSniperAction(job, "update", logSender)
+}
+
+func failGameDepotActivation(job jobs.Job, serviceName string, err error) (jobs.Result, func() error) {
+	result, done := failureResult(job.ID, err)
+	if status := gameDepotRuntimeStatus(job, serviceName); status != "" {
+		result.Output["game_depot_runtime_status"] = status
+	}
+	return result, done
 }
 
 func handleSniperSharedUpdate(job jobs.Job, logSender JobLogSender) (jobs.Result, func() error) {
@@ -526,6 +551,16 @@ func evaluateSharedInstallReuse(manifestPath, installTargetDir, action, command 
 }
 
 func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jobs.Result, func() error) {
+	archiveSource, err := readStandaloneOfficialArchive(job.Payload)
+	if err != nil {
+		return failureResult(job.ID, err)
+	}
+	if err := verifyWineSharedRuntime(job.Payload); err != nil {
+		return failureResult(job.ID, err)
+	}
+	if err := verifySteamWineTools(job.Payload); err != nil {
+		return failureResult(job.ID, err)
+	}
 	instanceID := payloadValue(job.Payload, "instance_id")
 	customerID := payloadValue(job.Payload, "customer_id")
 	steamAppID := strings.TrimSpace(payloadValue(job.Payload, "steam_app_id"))
@@ -579,6 +614,34 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 	userHomeDir, instanceDir, err := resolveGameserverDirectories(baseDir, payloadInstallPath, osUsername)
 	if err != nil {
 		return failureResult(job.ID, err)
+	}
+	var archiveBuild officialGameArchive
+	if archiveSource != "" {
+		installed, err := installedStandaloneOfficialArchive(instanceDir, archiveSource)
+		if err != nil {
+			return failureResult(job.ID, err)
+		}
+		switch {
+		case action == "update" && installed.ID == "":
+			// A pre-existing Steam installation keeps its original source.
+			archiveSource = ""
+		case action == "update":
+			running, err := checkGameSwitchService(serviceName, instanceDir)
+			if err != nil {
+				return failureResult(job.ID, err)
+			}
+			if running {
+				return failureResult(job.ID, errStandaloneArchiveRequiresStopped)
+			}
+		default:
+			archiveBuild = installed
+		}
+		if archiveSource != "" {
+			if err := validateStandaloneOfficialArchiveTarget(job.Payload); err != nil {
+				return failureResult(job.ID, err)
+			}
+			startParams = standaloneOfficialArchiveStartup(archiveSource, job.Payload)
+		}
 	}
 	allocatedPorts := parsePayloadPorts(job.Payload)
 	templateValues := buildInstanceTemplateValues(userHomeDir, instanceDir, requiredPortsRaw, allocatedPorts, job.Payload)
@@ -660,6 +723,9 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 	} else {
 		command = updateCommand
 	}
+	if archiveSource != "" {
+		command = ":" // Publisher installs run through the private archive path.
+	}
 
 	usesSteamCmd := false
 	if command == "" {
@@ -677,6 +743,7 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 		}, nil
 	}
 
+	requestedCommand := command
 	renderedCommand, err := renderGameserverCommand(command, templateValues)
 	if err != nil {
 		return failureResult(job.ID, err)
@@ -793,6 +860,57 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 	}
 
 	command = normalizeSteamCmdInstallDir(command, installTargetDir)
+	command = withWineWindowsSteamPlatform(command, job.Payload)
+	var depotResult gameDepotCacheResult
+	var archiveCommitted, archiveStarted bool
+	if archiveSource != "" && archiveBuild.ID == "" {
+		pool := filepath.Dir(userHomeDir)
+		build, stage, err := stageStandaloneOfficialArchive(job, pool, archiveSource, -1, -1, logSender)
+		if err != nil {
+			return failureResult(job.ID, err)
+		}
+		if !switchingGame {
+			if err := ensureStandaloneOfficialInstallStopped(serviceName); err != nil {
+				_ = os.RemoveAll(stage)
+				return failureResult(job.ID, err)
+			}
+		}
+		finish, err := activateStandaloneOfficialArchive(pool, instanceDir, stage, archiveSource, uid, gid)
+		if finish == nil {
+			_ = os.RemoveAll(stage)
+		} else {
+			defer func() {
+				if !archiveCommitted && archiveStarted {
+					if err := stopGameserverForReinstall(serviceName); err != nil {
+						log.Printf("retaining publisher archive staging directory %s: %v", stage, err)
+						return
+					}
+				}
+				finish(archiveCommitted)
+			}()
+		}
+		if err != nil {
+			return failureResult(job.ID, err)
+		}
+		archiveBuild = build
+	}
+	recipe, _ := readGameDepotRecipe(job.Payload)
+	canUseDepot := archiveSource == "" && action == "install" && (usesSteamCmd || recipe.Source != "") && !sharedEnabled && !prepareMinecraft
+	if gameDepotRequiresReflink(job.Payload) && !canUseDepot {
+		return failureResult(job.ID, errors.New("required shared gameserver storage cannot use this installation path"))
+	}
+	if canUseDepot {
+		depotResult, err = installFromGameDepotCache(job, filepath.Dir(userHomeDir), instanceDir, uid, gid, logSender)
+		if err != nil {
+			return failureResult(job.ID, err)
+		}
+	}
+	if depotResult.buildID == "" && !sharedContextActive {
+		command, err = resolveLegacyFiveMArchiveCommand(job.Payload, requestedCommand, command)
+		if err != nil {
+			return failureResult(job.ID, err)
+		}
+	}
 	commandWorkDir := instanceDir
 	if sharedEnabled {
 		commandWorkDir = installTargetDir
@@ -802,7 +920,7 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 	}
 	installSnippet := ""
 	postInstallSnippet := ""
-	if usesSteamCmd {
+	if usesSteamCmd && depotResult.buildID == "" {
 		steamCmdDir := instanceDirSteamCmdDir(commandWorkDir)
 		installSnippet = steamCmdInstallSnippet(steamCmdDir)
 		postInstallSnippet = steamCmdClientSnippet(steamCmdDir, installTargetDir)
@@ -894,7 +1012,7 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 	}
 
 	output := ""
-	if !sharedEnabled || action != "install" || sharedResult != "SHARED_INSTALL_REUSED" {
+	if archiveSource == "" && depotResult.buildID == "" && (!sharedEnabled || action != "install" || sharedResult != "SHARED_INSTALL_REUSED") {
 		var err error
 		if logSender != nil && job.ID != "" {
 			logSender.Send(job.ID, []string{"command started: runuser", "command_started=true"}, nil)
@@ -905,7 +1023,7 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 			return failureResult(job.ID, err)
 		}
 	}
-	if usesSteamCmd {
+	if usesSteamCmd && depotResult.buildID == "" {
 		for attempts := 0; attempts < steamCmdRetryLimit && shouldRetrySteamCmd(output, steamAppID); attempts++ {
 			retryOutput, retryErr := runCommandOutputAsUserWithLogs(osUsername, shellCmd, job.ID, logSender)
 			if retryErr != nil {
@@ -960,7 +1078,7 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 			_ = writeSharedManifest(manifestPath, *mf)
 		}
 	}
-	if usesSteamCmd {
+	if usesSteamCmd && depotResult.buildID == "" {
 		steamCmdSuccess := steamCmdInstallSucceeded(normalizeSteamOutput(output), steamAppID)
 		steamCmdReason := steamCmdSuccessReason(output, steamAppID)
 		if logSender != nil && job.ID != "" {
@@ -995,6 +1113,26 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 	if err := ensureSevenDaysToDiePorts(instanceDir, job.Payload); err != nil {
 		markSharedFailure(err)
 		return failureResult(job.ID, fmt.Errorf("serverconfig.xml: %w", err))
+	}
+	if err := ensureFiveMConfig(instanceDir, job.Payload); err != nil {
+		return failureResult(job.ID, fmt.Errorf("server.cfg: %w", err))
+	}
+	if action != "update" || !usesWindroseWineConfig(job.Payload) {
+		if err := ensureWindroseSharedConfig(instanceDir, job.Payload); err != nil {
+			return failureResult(job.ID, fmt.Errorf("ServerDescription.json: %w", err))
+		}
+	}
+	if err := ensureBohemiaSharedConfig(instanceDir, job.Payload); err != nil {
+		return failureResult(job.ID, err)
+	}
+	if err := verifySteamWineExecutable(instanceDir, job.Payload); err != nil {
+		return failureResult(job.ID, err)
+	}
+	if err := ensureEnshroudedWineConfig(instanceDir, job.Payload); err != nil {
+		return failureResult(job.ID, err)
+	}
+	if err := ensureVRisingWineConfig(instanceDir, job.Payload); err != nil {
+		return failureResult(job.ID, err)
 	}
 
 	isCS2 := isCS2Template(job.Payload, templateValues)
@@ -1095,6 +1233,8 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 
 	unitPath := filepath.Join("/etc/systemd/system", fmt.Sprintf("%s.service", serviceName))
 	unitContent := systemdUnitTemplate(serviceName, osUsername, instanceDir, instanceDir, startScriptPath, "", cpuLimit, ramLimit)
+	unitContent = withDepotGameStopSignal(unitContent, job)
+	unitContent = withStandaloneOfficialStopSignal(unitContent, archiveSource)
 	unitContent, err = addMinecraftSystemdPreflight(unitContent, instanceDir, osUsername, job.Payload)
 	if err != nil {
 		return failureResult(job.ID, err)
@@ -1122,6 +1262,7 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 			markSharedFailure(err)
 			return failureResult(job.ID, err)
 		}
+		archiveStarted = archiveSource != ""
 		if err := runCommand("systemctl", "start", serviceName); err != nil {
 			markSharedFailure(err)
 			return failureResult(job.ID, err)
@@ -1150,6 +1291,9 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 	log.Printf("instance=%s template=%s start_command=%s start_script_path=%s", instanceID, templateKey, maskedCommand, startScriptPath)
 
 	buildID, version := extractBuildInfo(output)
+	if archiveBuild.ID != "" {
+		buildID, version = archiveBuild.ID, archiveBuild.Version
+	}
 	if payloadValue(job.Payload, "minecraft_managed") == "true" {
 		buildID = payloadValue(job.Payload, "minecraft_build")
 		version = payloadValue(job.Payload, "minecraft_version")
@@ -1172,6 +1316,7 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 	if version != "" {
 		resultOutput["version"] = version
 	}
+	depotResult.apply(resultOutput)
 	if sharedResult != "" {
 		resultOutput["shared_result"] = sharedResult
 		resultOutput["shared_key"] = sharedKey
@@ -1187,6 +1332,7 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 	if action == "install" {
 		system.ReleaseInstalledFilesFromPageCache(filepath.Dir(userHomeDir), instanceDir, installStarted)
 	}
+	archiveCommitted = true
 
 	return jobs.Result{
 		JobID:     job.ID,
@@ -1236,20 +1382,29 @@ func resolveStartScriptName(payload map[string]any, templateValues map[string]st
 	return ""
 }
 
-func parseCommandFirstToken(command string) string {
-	cmd := strings.TrimSpace(command)
-	if cmd == "" {
+func startExecutableToken(command string) string {
+	words := commandWords(command)
+	// Recognize a simple command with an environment prefix. Leave compound
+	// shell scripts to Bash, since their working directory can change.
+	if runtime.GOOS != "windows" && len(words) > 0 && isShellAssignmentToken(words[0]) {
+		for len(words) > 0 && isShellAssignmentToken(words[0]) {
+			words = words[1:]
+		}
+		if len(words) > 0 && words[0] == "exec" {
+			words = words[1:]
+			if len(words) > 0 && words[0] == "--" {
+				words = words[1:]
+			}
+		}
+	}
+	if len(words) == 0 {
 		return ""
 	}
-	fields := commandWords(cmd)
-	if len(fields) == 0 {
-		return ""
-	}
-	return strings.Trim(fields[0], `"'`)
+	return strings.Trim(words[0], `"'`)
 }
 
 func resolveExecutableCandidatePath(gameDir, value string) (string, string, bool) {
-	first := parseCommandFirstToken(value)
+	first := startExecutableToken(value)
 	if first == "" || strings.HasPrefix(first, "-") || strings.ContainsAny(first, "|&;<>(){}") {
 		return "", "", false
 	}

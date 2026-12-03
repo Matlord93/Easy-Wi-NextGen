@@ -1,0 +1,97 @@
+{% set locale = page_locale() %}
+{% set probe = storageProbeResult|default(null) %}
+<div id="gameserver-storage-probe-result" class="ng-data-card p-4 space-y-4" aria-live="polite"
+    {% if probe and probe.poll %}hx-get="{{ path('admin_settings_gameserver_storage_result', {id: probe.id}) }}" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
+    {% if storageProbeError|default(null) %}
+        <p role="alert">{{ t('admin_gameserver_storage_issue_' ~ storageProbeError, locale) }}</p>
+    {% elseif not probe %}
+        <p role="status">{{ t('admin_gameserver_storage_expired', locale) }}</p>
+    {% else %}
+        <header class="flex flex-wrap items-start justify-between gap-2">
+            <div>
+                <h3 class="font-semibold">{{ probe.agent }}</h3>
+                <code class="break-all">{{ probe.path }}</code>
+            </div>
+            {% if probe.finishedAt %}<time datetime="{{ probe.finishedAt|date('c') }}">{{ probe.finishedAt|date('d.m.Y H:i:s') }}</time>{% endif %}
+        </header>
+
+        {% if probe.pending %}
+            <p role="status">{{ t(probe.poll ? 'admin_gameserver_storage_pending' : 'admin_gameserver_storage_waiting', locale) }}</p>
+            <a class="ui-button ui-button--ghost" href="{{ path('admin_settings', {tab: 'gameserver', storage_probe: probe.id, _fragment: 'storage-check'}) }}">{{ t('admin_gameserver_storage_refresh', locale) }}</a>
+        {% elseif probe.status != 'succeeded' %}
+            {% if probe.info.probe_reason|default('') == 'path_not_configured' %}
+                <p role="alert">{{ t('admin_gameserver_storage_issue_path', locale) }}</p>
+            {% else %}
+                <p role="alert">{{ t('admin_gameserver_storage_' ~ (probe.status in ['failed', 'cancelled', 'incomplete'] ? probe.status : 'incomplete'), locale) }}</p>
+            {% endif %}
+        {% else %}
+            {% set states = ['passed', 'unsupported', 'error', 'not_tested'] %}
+            {% set toolsAvailable = probe.info.depot_cache_supported == 'true' %}
+            {% set builder = probe.info.builder_access in ['passed', 'denied', 'absent'] ? probe.info.builder_access : 'unknown' %}
+            {% set supported = toolsAvailable and probe.info.reflink == 'passed' and probe.info.atomic_exchange == 'passed' and probe.info.probe_reason == 'ok' and builder == 'passed' %}
+            {% set scope = probe.info.storage_scope in ['guest', 'container', 'host'] ? probe.info.storage_scope : 'unknown' %}
+            {% set software = probe.info.software_raid in ['detected', 'none_detected'] ? probe.info.software_raid : 'unknown' %}
+            {% set hardware = probe.info.hardware_raid == 'controller_detected' ? 'controller_detected' : 'unknown' %}
+            <div class="flex flex-wrap gap-2">
+                <span class="ui-badge {{ supported ? 'ui-badge--success' : 'ui-badge--warning' }}">{{ t(supported ? 'admin_gameserver_storage_ready' : 'admin_gameserver_storage_unready', locale) }}</span>
+            </div>
+            <dl class="grid gap-3 sm:grid-cols-2">
+                {% for field in ['resolved_path', 'mount_point', 'filesystem', 'device_source', 'device_number', 'kernel', 'virtualization'] %}
+                    <div><dt class="font-medium">{{ t('admin_gameserver_storage_field_' ~ field, locale) }}</dt><dd class="break-all">{{ probe.info[field] ?: '—' }}</dd></div>
+                {% endfor %}
+                {% for test in ['reflink', 'atomic_exchange'] %}
+                    {% set state = probe.info[test] in states ? probe.info[test] : 'not_tested' %}
+                    <div><dt class="font-medium">{{ t('admin_gameserver_storage_field_' ~ test, locale) }}</dt><dd>{{ t('admin_gameserver_storage_state_' ~ state, locale) }}</dd></div>
+                {% endfor %}
+                <div><dt class="font-medium">{{ t('admin_gameserver_storage_field_storage_scope', locale) }}</dt><dd>{{ t('admin_gameserver_storage_scope_' ~ scope, locale) }}</dd></div>
+                <div><dt class="font-medium">{{ t('admin_gameserver_storage_field_builder_access', locale) }}</dt><dd>{{ t('admin_gameserver_storage_builder_' ~ builder, locale) }}</dd></div>
+                <div><dt class="font-medium">{{ t('admin_gameserver_storage_field_software_raid', locale) }}</dt><dd>{{ t('admin_gameserver_storage_software_' ~ software, locale) }}</dd></div>
+                <div><dt class="font-medium">{{ t('admin_gameserver_storage_field_hardware_raid', locale) }}</dt><dd>{{ t('admin_gameserver_storage_hardware_' ~ hardware, locale) }}</dd></div>
+            </dl>
+            {% if probe.info.probe_reason %}
+                {% set reasonKey = 'admin_gameserver_storage_reason_' ~ probe.info.probe_reason %}
+                {% set reason = t(reasonKey, locale) %}
+                <p>{{ reason != reasonKey ? reason : t('admin_gameserver_storage_reason_unknown', locale) }}</p>
+            {% endif %}
+            {% if not toolsAvailable %}<p>{{ t('admin_gameserver_storage_agent_unavailable', locale) }}</p>{% endif %}
+            {% if scope in ['guest', 'container'] %}
+                <p class="text-sm">{{ t('admin_gameserver_storage_host_visibility', locale) }}</p>
+            {% endif %}
+            {% if probe.devices is not empty %}
+                <div class="overflow-x-auto">
+                    <table class="ui-table w-full">
+                        <caption class="text-left font-medium">{{ t('admin_gameserver_storage_devices', locale) }}</caption>
+                        <thead><tr>
+                            {% for key in ['device', 'type', 'parents', 'raid_level'] %}<th scope="col">{{ t('admin_gameserver_storage_device_' ~ key, locale) }}</th>{% endfor %}
+                        </tr></thead>
+                        <tbody>
+                        {% for device in probe.devices %}
+                            <tr><td><code>{{ device.device }}</code></td><td>{{ device.type ?: '—' }}</td><td>{{ device.parents|join(', ') ?: '—' }}</td><td>{{ device.raid_level ?: '—' }}</td></tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% endif %}
+            {% if probe.controllers is not empty %}
+                <p><strong>{{ t('admin_gameserver_storage_controllers', locale) }}</strong> {{ probe.controllers|join(', ') }}</p>
+            {% endif %}
+            {% if probe.info.filesystem == 'btrfs' %}
+                {% set membership = probe.info.btrfs_membership in ['complete', 'partial'] ? probe.info.btrfs_membership : 'unknown' %}
+                <div class="space-y-2">
+                    <h4 class="font-semibold">{{ t('admin_gameserver_storage_btrfs_title', locale) }}</h4>
+                    <p>{{ t('admin_gameserver_storage_btrfs_' ~ membership, locale) }}</p>
+                    {% if probe.btrfsDevices is not empty %}
+                        <p><strong>{{ t('admin_gameserver_storage_btrfs_devices', locale) }}</strong> <code>{{ probe.btrfsDevices|join(', ') }}</code></p>
+                    {% endif %}
+                    {% if probe.btrfsProfiles is not empty %}
+                        <dl class="grid gap-3 sm:grid-cols-3">
+                            {% for type, profiles in probe.btrfsProfiles %}
+                                <div><dt class="font-medium">{{ t('admin_gameserver_storage_btrfs_' ~ type, locale) }}</dt><dd>{{ profiles|join(', ') }}</dd></div>
+                            {% endfor %}
+                        </dl>
+                    {% endif %}
+                </div>
+            {% endif %}
+        {% endif %}
+    {% endif %}
+</div>

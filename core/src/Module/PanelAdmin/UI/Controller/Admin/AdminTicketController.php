@@ -20,6 +20,7 @@ use App\Module\Core\Domain\Enum\TicketCategory;
 use App\Module\Core\Domain\Enum\TicketPriority;
 use App\Module\Core\Domain\Enum\TicketStatus;
 use App\Module\Core\Domain\Enum\UserType;
+use App\Module\PanelAdmin\Application\AdminPermissionGroups;
 use App\Repository\TicketAttachmentRepository;
 use App\Repository\TicketMessageRepository;
 use App\Repository\TicketQuickReplyRepository;
@@ -70,6 +71,7 @@ final class AdminTicketController
         private readonly TicketAttachmentRepository $ticketAttachmentRepository,
         #[Autowire(service: 'default.storage')] private readonly FilesystemOperator $storage,
         private readonly UserRepositoryInterface $userRepository,
+        private readonly AdminPermissionGroups $adminPermissionGroups,
         private readonly TicketTemplateRepository $ticketTemplateRepository,
         private readonly TicketQuickReplyRepository $ticketQuickReplyRepository,
         private readonly EntityManagerInterface $entityManager,
@@ -85,7 +87,7 @@ final class AdminTicketController
     #[Route(path: '', name: 'admin_tickets', methods: ['GET'])]
     public function index(Request $request): Response
     {
-        $admin = $this->requireAdmin($request);
+        $admin = RequestActor::panelAdmin($request);
         if ($admin === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }
@@ -96,7 +98,7 @@ final class AdminTicketController
     #[Route(path: '/table', name: 'admin_tickets_table', methods: ['GET'])]
     public function table(Request $request): Response
     {
-        $admin = $this->requireAdmin($request);
+        $admin = RequestActor::panelAdmin($request);
         if ($admin === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }
@@ -228,13 +230,13 @@ final class AdminTicketController
     #[Route(path: '/{id}', name: 'admin_ticket_show', methods: ['GET'])]
     public function show(Request $request, int $id): Response
     {
-        $admin = $this->requireAdmin($request);
+        $admin = RequestActor::panelAdmin($request);
         if ($admin === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }
 
         $ticket = $this->ticketRepository->find($id);
-        if ($ticket === null) {
+        if ($ticket === null || !$this->canAccessTicket($admin, $ticket)) {
             return new Response($this->translator->trans('error_not_found'), Response::HTTP_NOT_FOUND);
         }
 
@@ -247,7 +249,7 @@ final class AdminTicketController
             'priorityStyles' => $this->priorityStyles(),
             'quickReplies' => $this->normalizeQuickReplies($this->ticketQuickReplyRepository->findByAdmin($admin)),
             'adminSignature' => $admin->getAdminSignature(),
-            'staffUsers' => $this->staffUsers(),
+            'staffUsers' => $admin->isAdmin() ? $this->staffUsers() : [],
             'activeNav' => 'tickets',
         ]));
     }
@@ -255,8 +257,8 @@ final class AdminTicketController
     #[Route(path: '/{id}/messages', name: 'admin_ticket_messages_create', methods: ['POST'])]
     public function addMessage(Request $request, int $id): Response
     {
-        $actor = RequestActor::user($request);
-        if (!$actor instanceof User || !$actor->isAdmin()) {
+        $actor = RequestActor::panelAdmin($request);
+        if ($actor === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }
         if (!$this->isCsrfValid($request, 'admin_ticket_message_' . $id)) {
@@ -264,7 +266,7 @@ final class AdminTicketController
         }
 
         $ticket = $this->ticketRepository->find($id);
-        if ($ticket === null) {
+        if ($ticket === null || !$this->canAccessTicket($actor, $ticket)) {
             return new Response($this->translator->trans('error_not_found'), Response::HTTP_NOT_FOUND);
         }
 
@@ -337,8 +339,8 @@ final class AdminTicketController
     #[Route(path: '/{id}/internal-notes', name: 'admin_ticket_internal_notes_create', methods: ['POST'])]
     public function addInternalNote(Request $request, int $id): Response
     {
-        $actor = RequestActor::user($request);
-        if (!$actor instanceof User || !$actor->isAdmin()) {
+        $actor = RequestActor::panelAdmin($request);
+        if ($actor === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }
         if (!$this->isCsrfValid($request, 'admin_ticket_internal_note_' . $id)) {
@@ -346,7 +348,7 @@ final class AdminTicketController
         }
 
         $ticket = $this->ticketRepository->find($id);
-        if ($ticket === null) {
+        if ($ticket === null || !$this->canAccessTicket($actor, $ticket)) {
             return new Response($this->translator->trans('error_not_found'), Response::HTTP_NOT_FOUND);
         }
 
@@ -378,8 +380,8 @@ final class AdminTicketController
     #[Route(path: '/{id}/status', name: 'admin_ticket_status_update', methods: ['POST'])]
     public function updateStatus(Request $request, int $id): Response
     {
-        $actor = RequestActor::user($request);
-        if (!$actor instanceof User || !$actor->isAdmin()) {
+        $actor = RequestActor::panelAdmin($request);
+        if ($actor === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }
         if (!$this->isCsrfValid($request, 'admin_ticket_status_' . $id)) {
@@ -387,7 +389,7 @@ final class AdminTicketController
         }
 
         $ticket = $this->ticketRepository->find($id);
-        if ($ticket === null) {
+        if ($ticket === null || !$this->canAccessTicket($actor, $ticket)) {
             return new Response($this->translator->trans('error_not_found'), Response::HTTP_NOT_FOUND);
         }
 
@@ -661,12 +663,13 @@ final class AdminTicketController
     #[Route(path: '/attachments/{id}/download', name: 'admin_ticket_attachment_download', methods: ['GET'])]
     public function downloadAttachment(Request $request, int $id): Response
     {
-        if ($this->requireAdmin($request) === null) {
+        $admin = RequestActor::panelAdmin($request);
+        if ($admin === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }
 
         $attachment = $this->ticketAttachmentRepository->find($id);
-        if (!$attachment instanceof TicketAttachment) {
+        if (!$attachment instanceof TicketAttachment || !$this->canAccessTicket($admin, $attachment->getTicket())) {
             return new Response($this->translator->trans('error_not_found'), Response::HTTP_NOT_FOUND);
         }
 
@@ -859,6 +862,13 @@ final class AdminTicketController
         }
 
         return $actor;
+    }
+
+    private function canAccessTicket(User $admin, Ticket $ticket): bool
+    {
+        $assignee = $ticket->getAssignedTo();
+
+        return $admin->isAdmin() || $assignee === null || $assignee->getId() === $admin->getId();
     }
 
     /**
@@ -1133,8 +1143,9 @@ final class AdminTicketController
     {
         $allTickets = $this->ticketRepository->findVisibleForAdminQueue($admin);
         $tickets = $this->applyTicketFilters($allTickets, $request, $admin);
-        $templates = $this->ticketTemplateRepository->findByAdmin($admin);
-        $quickReplies = $this->ticketQuickReplyRepository->findByAdmin($admin);
+        $canManageConfiguration = $admin->isAdmin();
+        $templates = $canManageConfiguration ? $this->ticketTemplateRepository->findByAdmin($admin) : [];
+        $quickReplies = $canManageConfiguration ? $this->ticketQuickReplyRepository->findByAdmin($admin) : [];
 
         $success = [];
         foreach (['template_created', 'template_updated', 'template_deleted', 'quick_reply_created', 'quick_reply_updated', 'quick_reply_deleted'] as $key) {
@@ -1147,9 +1158,9 @@ final class AdminTicketController
         return new Response($this->twig->render('admin/tickets/index.html.twig', array_merge([
             'tickets' => $this->normalizeTickets($tickets),
             'summary' => $this->buildSummary($allTickets, $admin),
-            'form' => $this->buildFormContext(),
-            'customers' => $this->userRepository->findBy(['type' => UserType::Customer], ['email' => 'ASC']),
-            'staffUsers' => $this->staffUsers(),
+            'form' => $canManageConfiguration ? $this->buildFormContext() : [],
+            'customers' => $canManageConfiguration ? $this->userRepository->findBy(['type' => UserType::Customer], ['email' => 'ASC']) : [],
+            'staffUsers' => $canManageConfiguration ? $this->staffUsers() : [],
             'filters' => $this->ticketFilters($request),
             'statusStyles' => $this->statusStyles(),
             'priorityStyles' => $this->priorityStyles(),
@@ -1253,6 +1264,7 @@ final class AdminTicketController
         $staff = array_merge(
             $this->userRepository->findBy(['type' => UserType::Admin], ['email' => 'ASC']),
             $this->userRepository->findBy(['type' => UserType::Superadmin], ['email' => 'ASC']),
+            $this->adminPermissionGroups->ticketStaff(),
         );
 
         usort($staff, static fn (User $a, User $b): int => strcasecmp($a->getEmail(), $b->getEmail()));
@@ -1272,7 +1284,7 @@ final class AdminTicketController
         }
 
         $user = $this->userRepository->find((int) $value);
-        if (!$user instanceof User || !$user->isAdmin()) {
+        if (!$user instanceof User || (!$user->isAdmin() && !$this->adminPermissionGroups->canReadTickets($user))) {
             return false;
         }
 

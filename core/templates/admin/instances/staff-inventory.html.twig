@@ -1,0 +1,56 @@
+{% extends 'admin/base.html.twig' %}
+
+{% set pageTitle = 'gameservers'|trans({}, 'panel_modules') %}
+{% set activeNav = 'game-instances' %}
+{% set locale = page_locale() %}
+
+{% block content %}
+<div class="pm-workspace">
+    <header class="pm-page-head">
+        <h1>{{ pageTitle }}</h1>
+    </header>
+
+    <section class="ng-data-card">
+        <div class="ng-data-card__body--flush">
+            <div class="cust-ws-table-wrap">
+                <table class="cust-table" aria-label="{{ pageTitle }}" data-staff-gameserver-inventory>
+                    <thead>
+                        <tr>
+                            <th scope="col">{{ 'servers'|trans({}, 'panel_modules') }}</th>
+                            <th scope="col">{{ t('game', locale) }}</th>
+                            <th scope="col">{{ t('status', locale) }}</th>
+                            <th scope="col">{{ 'resources'|trans({}, 'panel_modules') }}</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for instance in instances %}
+                            {% set variant = instance.status == 'running' ? 'success' : (instance.status in ['error', 'suspended'] ? 'danger' : 'neutral') %}
+                            <tr>
+                                <td><strong>{{ instance.server_name ?: instance.game }}</strong><small class="pm-cell-sub">#{{ instance.id }}</small></td>
+                                <td>{{ instance.game }}</td>
+                                <td><span class="ui-badge ui-badge--{{ variant }}">{{ t('customer_instance_status_' ~ instance.status, locale) }}</span></td>
+                                <td>
+                                    <div class="pm-limit-line">CPU {{ instance.cpu_limit }}% · RAM {{ instance.ram_limit }} MiB</div>
+                                    <small class="pm-cell-sub">{{ t('admin_instances_table_disk', locale) }} {% include 'components/panel/_bytes.html.twig' with {bytes: instance.disk_limit_bytes} only %}</small>
+                                </td>
+                            </tr>
+                        {% else %}
+                            <tr><td colspan="4">{{ t('admin_instances_empty', locale) }}</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% if previous_offset is not null or next_offset is not null %}
+            <nav class="pm-page-head__actions p-4" aria-label="{{ pageTitle }}">
+                {% if previous_offset is not null %}
+                    <a class="ui-button ui-button--ghost" rel="prev" href="{{ path('admin_instances', {limit: limit, offset: previous_offset}) }}">{{ t('back', locale) }}</a>
+                {% endif %}
+                {% if next_offset is not null %}
+                    <a class="ui-button ui-button--ghost" rel="next" href="{{ path('admin_instances', {limit: limit, offset: next_offset}) }}">{{ t('next', locale) }}</a>
+                {% endif %}
+            </nav>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}

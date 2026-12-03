@@ -259,6 +259,29 @@ final class ModuleWorkspaceTest extends KernelTestCase
         $controller->show($this->request, $foreign->getId());
     }
 
+    public function testValheimCrossplayKeepsTheAddressWithoutOfferingASteamLink(): void
+    {
+        $template = new Template('valheim', 'Valheim', null, 896660, null, [], '{{INSTANCE_DIR}}/valheim_server.x86_64', [], [], [], [], '', '', [], []);
+        $instance = new Instance($this->customer, $template, $this->agent, 100, 1024, 2048, null, InstanceStatus::Stopped);
+        $instance->setAssignedPort(2456);
+        $this->agent->recordHeartbeat([], '1.0.0', '203.0.113.8');
+        $this->em->persist($template);
+        $this->em->persist($instance);
+        $this->em->flush();
+        $this->request->setMethod('GET');
+        $this->request->attributes->set('current_user', $this->customer);
+        $controller = self::getContainer()->get(\App\Module\Gameserver\UI\Controller\Customer\CustomerInstanceController::class);
+
+        $steam = $controller->show($this->request, $instance->getId())->getContent();
+        self::assertStringContainsString('href="steam://connect/203.0.113.8:2456"', $steam);
+
+        $instance->setSetupVars(['VALHEIM_CROSSPLAY' => '1']);
+        $this->em->flush();
+        $crossplay = $controller->show($this->request, $instance->getId())->getContent();
+        self::assertStringContainsString('203.0.113.8:2456', $crossplay);
+        self::assertStringNotContainsString('href="steam://connect/', $crossplay);
+    }
+
     public function testMailboxFragmentsRetainTheirTargetsAndAdminGuard(): void
     {
         $mailbox = $this->mailboxFixture();

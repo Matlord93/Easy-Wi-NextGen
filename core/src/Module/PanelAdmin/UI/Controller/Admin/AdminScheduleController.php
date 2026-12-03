@@ -16,6 +16,7 @@ use App\Module\Core\Domain\Entity\BackupSchedule;
 use App\Module\Core\Domain\Entity\InstanceSchedule;
 use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Enum\UserType;
+use App\Module\Gameserver\Application\Scheduler\GameserverDepotRefreshScheduleHandler;
 use App\Repository\BackupScheduleRepository;
 use App\Repository\InstanceScheduleRepository;
 use App\Repository\ScheduledTaskRunRepository;
@@ -27,6 +28,8 @@ use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\UnauthorizedHttpException;
 use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\Security\Csrf\CsrfToken;
+use Symfony\Component\Security\Csrf\CsrfTokenManagerInterface;
 use Twig\Environment;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
@@ -42,6 +45,7 @@ final class AdminScheduleController
         private readonly EntityManagerInterface $entityManager,
         private readonly Environment $twig,
         private readonly TranslatorInterface $translator,
+        private readonly CsrfTokenManagerInterface $csrfTokens,
     ) {
     }
 
@@ -85,6 +89,9 @@ final class AdminScheduleController
         if ($type === PrivacyGdprScheduleHandler::TYPE && $actor->getType() !== UserType::Superadmin) {
             throw new AccessDeniedHttpException($this->translator->trans('error_forbidden'));
         }
+        if ($type === GameserverDepotRefreshScheduleHandler::TYPE) {
+            $this->requireDepotScheduleToken($request);
+        }
 
         $result = $this->schedulerRunner->runNow($type, $source, $id, new \DateTimeImmutable());
 
@@ -121,6 +128,11 @@ final class AdminScheduleController
             $this->settingsService->setPrivacyGdprJobsEnabled($enabled);
         }
 
+        if ($source === 'system' && $request->request->getString('id') === GameserverDepotRefreshScheduleHandler::TYPE) {
+            $this->requireDepotScheduleToken($request);
+            $this->settingsService->updateSettings([AppSettingsService::KEY_GAMESERVER_DEPOT_CHECK_ENABLED => $enabled]);
+        }
+
         if ($source === 'instance_schedule') {
             $schedule = $this->instanceScheduleRepository->find($id);
             if ($schedule instanceof InstanceSchedule) {
@@ -132,6 +144,13 @@ final class AdminScheduleController
         $this->entityManager->flush();
 
         return new RedirectResponse('/admin/schedules');
+    }
+
+    private function requireDepotScheduleToken(Request $request): void
+    {
+        if (!$this->csrfTokens->isTokenValid(new CsrfToken('admin_schedules_gameserver_depot', $request->request->getString('_token')))) {
+            throw new AccessDeniedHttpException($this->translator->trans('error_invalid_csrf'));
+        }
     }
 
     #[Route(path: '/admin/schedules/history/{source}/{id}', name: 'admin_schedules_history', methods: ['GET'])]

@@ -57,6 +57,7 @@
             {% if activeTab != 'mail_templates' %}<form method="post" action="{{ path('admin_settings_update') }}">
                 <input type="hidden" name="tab" value="{{ activeTab }}">
                 {% if activeTab == 'logging' %}<input type="hidden" name="_token" value="{{ csrf_token('admin_settings_logging') }}">{% endif %}
+                {% if activeTab == 'gameserver' %}<input type="hidden" name="_token" value="{{ csrf_token('admin_settings_gameserver_depot') }}">{% endif %}
             {% endif %}
 
                 {# ── General ── #}
@@ -195,6 +196,25 @@
                                 </label>
                             </div>
                         </div>
+
+                        <fieldset class="ng-data-card p-4">
+                            <legend class="px-2 font-semibold">{{ t('admin_settings_gameserver_depot_title', page_locale()) }}</legend>
+                            <div class="space-y-3">
+                                <label class="flex items-center gap-2">
+                                    <input type="checkbox" name="gameserver_depot_check_enabled" value="1" {{ settings.gameserver_depot_check_enabled ? 'checked' : '' }}>
+                                    {{ t('admin_settings_gameserver_depot_enabled', page_locale()) }}
+                                </label>
+                                <label class="flex flex-wrap items-center gap-2">
+                                    {{ t('admin_settings_gameserver_depot_time', page_locale()) }}
+                                    <input type="time" class="form-input" name="gameserver_depot_check_time" value="{{ settings.gameserver_depot_check_time }}" required>
+                                </label>
+                                <label class="flex items-center gap-2">
+                                    <input type="checkbox" name="gameserver_depot_auto_apply" value="1" {{ settings.gameserver_depot_auto_apply ? 'checked' : '' }}>
+                                    {{ t('admin_settings_gameserver_depot_auto_apply', page_locale()) }}
+                                </label>
+                                <p class="text-sm">{{ t('admin_settings_gameserver_depot_hint', page_locale()) }}</p>
+                            </div>
+                        </fieldset>
 
                         <details style="border:1px solid var(--ng-border);border-radius:var(--ng-radius);">
                             <summary style="cursor:pointer;padding:0.75rem 1rem;font-size:0.875rem;font-weight:600;color:var(--ng-text);">{{ t('admin_settings_core_section', page_locale()) }}</summary>
@@ -414,6 +434,20 @@
                 {% elseif activeTab == 'logging' %}
                     <div style="display:flex;flex-direction:column;gap:1rem;max-width:720px;">
                         <div style="display:flex;flex-direction:column;gap:0.375rem;">
+                            {% set activityLogMode = settings.activity_log_mode|default('all') %}
+                            {% if canManageActivityLogging %}
+                                <label for="activity_log_mode">{{ t('admin_settings_activity_log_mode', page_locale()) }}</label>
+                                <select id="activity_log_mode" name="activity_log_mode" class="ui-input" aria-describedby="activity_log_mode_hint">
+                                    {% for mode in ['all', 'customers', 'errors'] %}
+                                        <option value="{{ mode }}" {{ activityLogMode == mode ? 'selected' : '' }}>{{ t('admin_settings_activity_log_mode_' ~ mode, page_locale()) }}</option>
+                                    {% endfor %}
+                                </select>
+                            {% else %}
+                                <div>{{ t('admin_settings_activity_log_mode', page_locale()) }} · {{ t('admin_settings_activity_log_mode_' ~ activityLogMode, page_locale()) }}</div>
+                            {% endif %}
+                            <p id="activity_log_mode_hint" style="margin:0;font-size:0.8125rem;color:var(--ng-text-muted);">{{ t('admin_settings_activity_log_mode_hint', page_locale()) }}</p>
+                        </div>
+                        <div style="display:flex;flex-direction:column;gap:0.375rem;">
                             <label for="job_history_mode">Jobs und Aufgaben: Historie speichern und anzeigen</label>
                             <select id="job_history_mode" name="job_history_mode" class="ui-input">
                                 <option value="all" {{ settings.job_history_mode == 'all' ? 'selected' : '' }}>Alles</option>
@@ -426,7 +460,7 @@
                             <input type="checkbox" name="database_logging_store_routine" value="1" {{ settings.database_logging_store_routine ? 'checked' : '' }}>
                             Routine-Logs in Datenbank speichern
                         </label>
-                        <p style="margin:0;font-size:0.8125rem;color:var(--ng-text-muted);">Das Deaktivieren von Routine-Logs reduziert Datenbanklast und Speicherverbrauch. Fehler, Warnungen und sicherheitsrelevante Ereignisse werden weiterhin gespeichert.</p>
+                        <p style="margin:0;font-size:0.8125rem;color:var(--ng-text-muted);">{{ t('admin_settings_activity_log_routine_hint', page_locale()) }}</p>
                         <div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem;">
                             <div style="display:flex;flex-direction:column;gap:0.375rem;">
                                 <label style="font-size:0.8125rem;font-weight:500;color:var(--ng-text);">Routine-Log-Retention (Tage)</label>
@@ -562,6 +596,10 @@
                     </div>
                 {% endif %}
             {% if activeTab != 'mail_templates' %}</form>{% endif %}
+
+            {% if activeTab == 'gameserver' %}
+                {% include 'admin/settings/_gameserver_storage_check.html.twig' %}
+            {% endif %}
 
         </div>
     </div>

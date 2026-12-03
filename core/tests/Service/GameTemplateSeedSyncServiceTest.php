@@ -39,7 +39,7 @@ final class GameTemplateSeedSyncServiceTest extends TestCase
         self::assertSame('overlay', $shared[3]['mode']);
     }
 
-    public function testWindroseLinuxTemplateUsesWineXvfbTasksetCommand(): void
+    public function testWindroseLinuxTemplateUsesWineAndXvfbWithInstancePrefix(): void
     {
         $catalog = new GameTemplateSeedCatalog();
         $template = null;
@@ -52,11 +52,12 @@ final class GameTemplateSeedSyncServiceTest extends TestCase
 
         self::assertNotNull($template);
         $startParams = $template['start_params'];
-        self::assertStringContainsString('cd {{INSTANCE_DIR}}', $startParams);
+        self::assertStringContainsString('cd -- {{arg:INSTANCE_DIR}}', $startParams);
         self::assertStringContainsString('xvfb-run --auto-servernum', $startParams);
         self::assertStringContainsString("--server-args='-screen 0 1024x768x24'", $startParams);
+        self::assertStringContainsString('WINEPREFIX="${HOME:?}/.wine" WINEARCH=win64 WINEDEBUG=-all', $startParams);
         self::assertStringContainsString('WINE_NO_STRICT_PROT=1', $startParams);
-        self::assertStringContainsString('taskset -c 0-11', $startParams);
+        self::assertStringNotContainsString('taskset', $startParams);
         self::assertStringContainsString('wine R5/Binaries/Win64/WindroseServer-Win64-Shipping.exe', $startParams);
         self::assertStringContainsString('-nullrhi -log', $startParams);
     }

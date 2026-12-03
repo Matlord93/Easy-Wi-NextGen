@@ -1,0 +1,17 @@
+{% extends 'layouts/base.html.twig' %}
+{% block theme_bootstrap %}<script src="{{ asset('js/panel-theme.js') }}"></script>{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ asset('admin-shop.css') }}">{% endblock %}
+{% block body_class %}admin-interface panel-modules{% endblock %}
+{% block body %}
+    {% set locale = page_locale() %}
+    <main class="ng-container ng-section shop-workspace">
+        <div class="pm-page-head">
+            <a class="ui-button" href="{{ path('shop_staff_catalog') }}">{{ brandingName }} · {{ t('shop_staff_catalog', locale) }}</a>
+            <div class="shop-row-actions">
+                <a class="ui-button" href="{{ path('customer_security') }}">{{ t('customer_security_page_title', locale) }}</a>
+                <a class="ui-button" href="{{ path('public_logout') }}">{{ t('logout', locale) }}</a>
+            </div>
+        </div>
+        {% block content %}{% endblock %}
+    </main>
+{% endblock %}

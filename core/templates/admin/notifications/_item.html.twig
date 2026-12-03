@@ -12,12 +12,14 @@
             <a href="{{ notification.action_url }}" class="ui-button ui-button--ghost ui-button--sm">{{ t('admin_notifications_open', page_locale()) }}</a>
         {% endif %}
         {% if not notification.read_at %}
-            <button
-                class="ui-button ui-button--ghost ui-button--sm"
+            <form method="post" action="{{ path('admin_notifications_read', { id: notification.id }) }}"
                 hx-post="{{ path('admin_notifications_read', { id: notification.id }) }}"
                 hx-target="#notification-{{ notification.id }}"
                 hx-swap="outerHTML"
-            >{{ t('mark_read', page_locale()) }}</button>
+            >
+                <input type="hidden" name="_token" value="{{ csrf_token('notifications-inbox') }}">
+                <button type="submit" class="ui-button ui-button--ghost ui-button--sm">{{ t('mark_read', page_locale()) }}</button>
+            </form>
         {% endif %}
     </div>
 </div>

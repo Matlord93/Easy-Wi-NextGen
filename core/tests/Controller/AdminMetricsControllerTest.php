@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Tests\Controller;
 
+use App\Module\Core\Application\ApiErrorResponseFactory;
 use App\Module\Core\Application\MetricsLiveBuffer;
+use App\Module\Core\Application\TraceContext;
 use App\Module\Core\Domain\Entity\Agent;
 use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Core\Domain\Entity\User;
@@ -20,10 +22,11 @@ use Doctrine\ORM\Query;
 use Doctrine\ORM\QueryBuilder;
 use Doctrine\Persistence\ManagerRegistry;
 use PHPUnit\Framework\TestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Log\NullLogger;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\HttpFoundation\Request;
-use Symfony\Contracts\Translation\TranslatorInterface;
+use Symfony\Component\Translation\IdentityTranslator;
 use Twig\Environment;
 
 final class AdminMetricsControllerTest extends TestCase
@@ -53,7 +56,17 @@ final class AdminMetricsControllerTest extends TestCase
         self::assertSame([], $payload['samples']);
     }
 
-    public function testIndexReusesSelectedInstanceAndAggregateCounts(): void
+    /** @return iterable<string, array{string, string}> */
+    public static function metricTabs(): iterable
+    {
+        yield 'host' => ['host', 'host'];
+        yield 'instances' => ['instances', 'instances'];
+        yield 'default' => ['', 'host'];
+        yield 'invalid falls back to host' => ['invalid', 'host'];
+    }
+
+    #[DataProvider('metricTabs')]
+    public function testIndexLoadsOnlyVisibleTabDataAndReusesSelectedInstance(string $requestedTab, string $tab): void
     {
         $agent = $this->agent();
         $agents = $this->createStub(AgentRepositoryInterface::class);
@@ -67,25 +80,27 @@ final class AdminMetricsControllerTest extends TestCase
         $instance->method('getRamLimit')->willReturn(1024);
         $instances = $this->createMock(InstanceRepositoryInterface::class);
         $instances->expects(self::once())->method('find')->with(7)->willReturn($instance);
-        $instances->method('findBy')->willReturn([$instance]);
+        $instances->expects($tab === 'instances' ? self::once() : self::never())->method('findBy')->willReturn([$instance]);
 
-        $hostSamples = $this->repositoryWithQueries(MetricSampleRepository::class, [
+        $hostSamples = $this->repositoryWithQueries(MetricSampleRepository::class, $tab === 'host' ? [
             $this->query(['sample_count' => '7', 'cpu_avg' => null, 'cpu_max' => null, 'memory_avg' => null, 'memory_max' => null, 'disk_avg' => null, 'disk_max' => null]),
             $this->query(),
             $this->query(),
-        ]);
-        $instanceSamples = $this->repositoryWithQueries(InstanceMetricSampleRepository::class, [
+        ] : []);
+        $instanceSamples = $this->repositoryWithQueries(InstanceMetricSampleRepository::class, $tab === 'instances' ? [
             $this->query(),
             $this->query(),
             $this->query(['sample_count' => '5', 'cpu_avg' => null, 'cpu_max' => null, 'mem_avg' => null, 'mem_max' => null]),
             $this->query(),
             $this->query(),
-        ]);
+        ] : []);
         $twig = $this->createMock(Environment::class);
-        $twig->expects(self::once())->method('render')->with('admin/metrics/index.html.twig', self::callback(static function (array $context) use ($agent): bool {
+        $twig->expects(self::once())->method('render')->with('admin/metrics/index.html.twig', self::callback(static function (array $context) use ($agent, $tab): bool {
             self::assertSame($agent, $context['selectedAgent']);
-            self::assertSame(7, $context['totalSamples']);
-            self::assertSame(5, $context['instanceMetricTotal']);
+            self::assertSame($tab, $context['tab']);
+            self::assertSame($tab === 'host' ? 7 : 0, $context['totalSamples']);
+            self::assertSame($tab === 'instances' ? 5 : 0, $context['instanceMetricTotal']);
+            self::assertCount($tab === 'instances' ? 1 : 0, $context['instances']);
             self::assertSame(7, $context['selectedInstance']['id']);
             self::assertNull($context['loadError']);
 
@@ -93,12 +108,25 @@ final class AdminMetricsControllerTest extends TestCase
         }))->willReturn('metrics');
         $controller = $this->controller($agents, $instances, $hostSamples, $instanceSamples, $twig);
 
-        self::assertSame('metrics', $controller->index($this->request('/admin/metrics?instance=7'))->getContent());
+        self::assertSame('metrics', $controller->index($this->request('/admin/metrics?instance=7&tab='.$requestedTab))->getContent());
     }
 
     private function controller(AgentRepositoryInterface $agents, InstanceRepositoryInterface $instances, MetricSampleRepository $hostSamples, InstanceMetricSampleRepository $instanceSamples, Environment $twig): AdminMetricsController
     {
-        return new AdminMetricsController($agents, $instances, $hostSamples, $instanceSamples, new MetricsLiveBuffer(new ArrayAdapter()), $twig, new NullLogger(), 120, $this->createStub(TranslatorInterface::class));
+        $translator = new IdentityTranslator();
+
+        return new AdminMetricsController(
+            $agents,
+            $instances,
+            $hostSamples,
+            $instanceSamples,
+            new MetricsLiveBuffer(new ArrayAdapter()),
+            $twig,
+            new NullLogger(),
+            120,
+            $translator,
+            new ApiErrorResponseFactory(new TraceContext(), $translator),
+        );
     }
 
     private function request(string $url): Request
@@ -142,7 +170,10 @@ final class AdminMetricsControllerTest extends TestCase
             $builders[] = $builder;
         }
         $inner = $this->createMock(EntityRepository::class);
-        $inner->expects(self::exactly(count($builders)))->method('createQueryBuilder')->willReturnOnConsecutiveCalls(...$builders);
+        $expectation = $inner->expects(self::exactly(count($builders)))->method('createQueryBuilder');
+        if ($builders !== []) {
+            $expectation->willReturnOnConsecutiveCalls(...$builders);
+        }
         $repository = new $class($this->createStub(ManagerRegistry::class));
         (new \ReflectionProperty(ServiceEntityRepository::class, 'repository'))->setValue($repository, $inner);
 

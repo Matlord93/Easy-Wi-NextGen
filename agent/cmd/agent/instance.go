@@ -178,6 +178,7 @@ func handleInstanceCreate(job jobs.Job, senders ...JobLogSender) (jobs.Result, f
 
 	unitPath := filepath.Join("/etc/systemd/system", fmt.Sprintf("%s.service", serviceName))
 	unitContent := systemdUnitTemplate(serviceName, osUsername, instanceDir, instanceDir, startCommand, startParams, cpuLimit, ramLimit)
+	unitContent = withDepotGameStopSignal(unitContent, job)
 	unitContent, err = addMinecraftSystemdPreflight(unitContent, instanceDir, osUsername, job.Payload)
 	if err != nil {
 		return failureResult(job.ID, err)
@@ -253,11 +254,17 @@ func handleInstanceStart(job jobs.Job, logSender JobLogSender) (jobs.Result, fun
 		}, nil
 	}
 
+	if err := recoverGameDepotBeforeStart(job, serviceName); err != nil {
+		return failureResult(job.ID, err)
+	}
 	if err := syncInstanceRuntimeLimits(serviceName, job.Payload); err != nil {
 		return failureResult(job.ID, err)
 	}
 	runtimeUpdates, err := applyInstanceRuntimeOverrides(job.Payload)
 	if err != nil {
+		return failureResult(job.ID, err)
+	}
+	if err := adoptSatisfactorySharedStopPolicy(job, serviceName, runtimeUpdates["start_script_path"], "/etc/systemd/system"); err != nil {
 		return failureResult(job.ID, err)
 	}
 
@@ -363,24 +370,26 @@ func handleInstanceRestart(job jobs.Job, logSender JobLogSender) (jobs.Result, f
 	if err := syncInstanceRuntimeLimits(serviceName, job.Payload); err != nil {
 		return failureResult(job.ID, err)
 	}
-	runtimeUpdates, err := applyInstanceRuntimeOverrides(job.Payload)
+	var runtimeUpdates map[string]string
+	depot, err := applyGameDepotUpdate(job, serviceName, func() error {
+		var err error
+		runtimeUpdates, err = applyInstanceRuntimeOverrides(job.Payload)
+		return err
+	}, logSender)
 	if err != nil {
-		return failureResult(job.ID, err)
+		return failGameDepotActivation(job, serviceName, err)
 	}
-
-	if err := runCommand("systemctl", "restart", serviceName); err != nil {
-		return failureResult(job.ID, err)
-	}
-	if err := ensureServiceActive(serviceName, time.Now().UTC()); err != nil {
-		return failureResult(job.ID, err)
-	}
-
-	streamServiceLogs(job.ID, logSender, serviceName, 10*time.Second)
-	if err := ensureServiceActive(serviceName, time.Now().UTC()); err != nil {
-		return failureResult(job.ID, err)
+	if depot.buildID == "" {
+		if err := runCommand("systemctl", "restart", serviceName); err != nil {
+			return failureResult(job.ID, err)
+		}
+		if err := checkGameserverStartup(serviceName, job.ID, logSender); err != nil {
+			return failureResult(job.ID, err)
+		}
 	}
 
 	diagnostics := collectServiceDiagnostics(serviceName)
+	depot.apply(diagnostics)
 	if payloadValue(job.Payload, "minecraft_managed") == "true" {
 		diagnostics["version"] = payloadValue(job.Payload, "minecraft_version")
 		diagnostics["build_id"] = payloadValue(job.Payload, "minecraft_build")
@@ -755,12 +764,28 @@ func handleInstanceReinstall(job jobs.Job, logSender JobLogSender) (jobs.Result,
 	if runtime.GOOS == "windows" {
 		return failedResultWithErrorCode(job.ID, "unsupported_os", "instance reinstall unsupported on windows")
 	}
+	archiveSource, err := readStandaloneOfficialArchive(job.Payload)
+	if err != nil {
+		return failureResult(job.ID, err)
+	}
+	if err := verifySteamWineTools(job.Payload); err != nil {
+		return failureResult(job.ID, err)
+	}
+	if err := verifyWineSharedRuntime(job.Payload); err != nil {
+		return failureResult(job.ID, err)
+	}
 
 	instanceID := payloadValue(job.Payload, "instance_id")
 	customerID := payloadValue(job.Payload, "customer_id")
 	baseDir := payloadValue(job.Payload, "base_dir")
 	serviceName := payloadValue(job.Payload, "service_name")
 	startParams := payloadValue(job.Payload, "start_params")
+	if archiveSource != "" {
+		if err := validateStandaloneOfficialArchiveTarget(job.Payload); err != nil {
+			return failureResult(job.ID, err)
+		}
+		startParams = standaloneOfficialArchiveStartup(archiveSource, job.Payload)
+	}
 	installCommand := payloadValue(job.Payload, "install_command")
 	requiredPortsRaw := payloadValue(job.Payload, "required_ports")
 	cpuLimitValue := payloadValue(job.Payload, "cpu_limit")
@@ -824,6 +849,18 @@ func handleInstanceReinstall(job jobs.Job, logSender JobLogSender) (jobs.Result,
 	if err != nil {
 		return failureResult(job.ID, err)
 	}
+	sharedActive := len(sharedSpecs) > 0 && shouldUseSharedStorage(job.Payload, "instance_reinstall")
+	sharedRoot := payloadValue(job.Payload, "shared_server_dir")
+	if sharedActive && sharedRoot == "" {
+		sharedKey := payloadValue(job.Payload, "shared_key")
+		if sharedKey == "" {
+			sharedKey, err = buildSharedKey(job.Payload)
+			if err != nil {
+				return failureResult(job.ID, err)
+			}
+		}
+		sharedRoot = sharedServerDir(baseDir, sharedKey)
+	}
 	// Minecraft can resolve a different Java runtime after inspecting the downloaded artifact.
 	if payloadValue(job.Payload, "minecraft_managed") != "true" && payloadValue(job.Payload, "minecraft_java_version") == "" {
 		values := buildInstanceTemplateValues(userHomeDir, instanceDir, requiredPortsRaw, allocatedPorts, job.Payload)
@@ -852,6 +889,44 @@ func handleInstanceReinstall(job jobs.Job, logSender JobLogSender) (jobs.Result,
 	uid, gid, err := lookupIDs(osUsername, osUsername)
 	if err != nil {
 		return failureResult(job.ID, err)
+	}
+	pool := filepath.Dir(userHomeDir)
+	_, hasDepotRecipe := readGameDepotRecipe(job.Payload)
+	if (sharedActive || hasDepotRecipe || archiveSource != "") && runtime.GOOS == "linux" {
+		resolved, err := filepath.EvalSymlinks(instanceDir)
+		if err == nil {
+			err = verifyGameSwitchRemovals("", []string{resolved})
+		}
+		if err != nil && !os.IsNotExist(err) {
+			log.Printf("gameserver reinstallation preflight failed: %v", err)
+			return failedResultWithErrorCode(job.ID, "REINSTALL_UNAVAILABLE", "The server could not be prepared for reinstallation.")
+		}
+	}
+	var archiveBuild officialGameArchive
+	var depotResult gameDepotCacheResult
+	var depotStaging string
+	if archiveSource != "" {
+		archiveBuild, depotStaging, err = stageStandaloneOfficialArchive(job, pool, archiveSource, uid, gid, logSender)
+	} else {
+		depotResult, depotStaging, err = stageGameDepotForReinstall(job, pool, uid, gid, logSender)
+	}
+	if err != nil {
+		log.Printf("gameserver reinstallation depot preparation failed: %v", err)
+		return failedResultWithErrorCode(job.ID, "REINSTALL_UNAVAILABLE", "The server could not be prepared for reinstallation.")
+	}
+	if depotStaging != "" {
+		defer func() {
+			if archiveSource == "" {
+				forgetGameDepotReceipt(pool, filepath.Join(depotStaging, "server"))
+			}
+			_ = os.RemoveAll(depotStaging)
+		}()
+	}
+	if depotResult.buildID == "" && !sharedActive {
+		installCommand, err = resolveLegacyFiveMArchiveCommand(job.Payload, installCommand, installCommand)
+		if err != nil {
+			return failureResult(job.ID, err)
+		}
 	}
 
 	if err := stopGameserverForReinstall(serviceName); err != nil {
@@ -893,6 +968,17 @@ func handleInstanceReinstall(job jobs.Job, logSender JobLogSender) (jobs.Result,
 			}
 			if err := storage.RemoveAll(relative); err != nil {
 				return failureResult(job.ID, fmt.Errorf("remove instance dir: %w", err))
+			}
+		}
+	}
+
+	if depotStaging != "" {
+		if err := publishReinstallGameDepot(pool, filepath.Join(depotStaging, "server"), instanceDir); err != nil {
+			return failureResult(job.ID, fmt.Errorf("publish reinstalled gameserver files: %w", err))
+		}
+		if archiveSource == "" {
+			if err := recordInstallGameDepotReceipt(job, pool, instanceDir, depotResult); err != nil {
+				return failureResult(job.ID, fmt.Errorf("record reinstalled gameserver build: %w", err))
 			}
 		}
 	}
@@ -948,6 +1034,8 @@ func handleInstanceReinstall(job jobs.Job, logSender JobLogSender) (jobs.Result,
 
 	unitPath := filepath.Join("/etc/systemd/system", fmt.Sprintf("%s.service", serviceName))
 	unitContent := systemdUnitTemplate(serviceName, osUsername, instanceDir, instanceDir, startCommand, startParams, cpuLimit, ramLimit)
+	unitContent = withDepotGameStopSignal(unitContent, job)
+	unitContent = withStandaloneOfficialStopSignal(unitContent, archiveSource)
 	unitContent, err = addMinecraftSystemdPreflight(unitContent, instanceDir, osUsername, job.Payload)
 	if err != nil {
 		return failureResult(job.ID, err)
@@ -965,14 +1053,6 @@ func handleInstanceReinstall(job jobs.Job, logSender JobLogSender) (jobs.Result,
 		diagnostics["build_id"] = payloadValue(job.Payload, "minecraft_build")
 		diagnostics["java_version"] = payloadValue(job.Payload, "minecraft_java_version")
 	}
-	sharedActive := shouldUseSharedStorage(job.Payload, "instance_reinstall")
-	sharedRoot := payloadValue(job.Payload, "shared_server_dir")
-	if sharedRoot == "" {
-		sharedKey := payloadValue(job.Payload, "shared_key")
-		if sharedKey != "" {
-			sharedRoot = sharedServerDir(baseDir, sharedKey)
-		}
-	}
 	logSharedValidationState(logSender, job.ID, "instance_reinstall", job.Payload, sharedSpecs, sharedActive, sharedRoot)
 	if sharedActive {
 		if err := applySharedPaths(instanceDir, sharedRoot, sharedSpecs); err != nil {
@@ -983,7 +1063,7 @@ func handleInstanceReinstall(job jobs.Job, logSender JobLogSender) (jobs.Result,
 		return failureResult(job.ID, err)
 	}
 
-	if installCommand != "" {
+	if archiveSource == "" && depotResult.buildID == "" && installCommand != "" {
 		renderedInstallCommand, err := renderGameserverCommand(installCommand, templateValues)
 		if err != nil {
 			return failureResult(job.ID, err)
@@ -997,6 +1077,7 @@ func handleInstanceReinstall(job jobs.Job, logSender JobLogSender) (jobs.Result,
 			if renderedInstallCommand == "" {
 				return failureResult(job.ID, errors.New("missing_app_update"))
 			}
+			renderedInstallCommand = withWineWindowsSteamPlatform(renderedInstallCommand, job.Payload)
 		}
 
 		installWithDir := buildInstanceInstallShellCommand(instanceDir, renderedInstallCommand, usesSteamCmd)
@@ -1038,6 +1119,9 @@ func handleInstanceReinstall(job jobs.Job, logSender JobLogSender) (jobs.Result,
 		}
 		diagnostics["install_log"] = trimOutput(installOutput, 4000)
 	}
+	if err := verifySteamWineExecutable(instanceDir, job.Payload); err != nil {
+		return failureResult(job.ID, err)
+	}
 	if err := validateBinaryExists(instanceDir, renderedStartParams); err != nil {
 		return failureResult(job.ID, err)
 	}
@@ -1050,6 +1134,21 @@ func handleInstanceReinstall(job jobs.Job, logSender JobLogSender) (jobs.Result,
 	}
 	if err := ensureSevenDaysToDiePorts(instanceDir, job.Payload); err != nil {
 		return failureResult(job.ID, fmt.Errorf("serverconfig.xml: %w", err))
+	}
+	if err := ensureFiveMConfig(instanceDir, job.Payload); err != nil {
+		return failureResult(job.ID, fmt.Errorf("server.cfg: %w", err))
+	}
+	if err := ensureWindroseSharedConfig(instanceDir, job.Payload); err != nil {
+		return failureResult(job.ID, fmt.Errorf("ServerDescription.json: %w", err))
+	}
+	if err := ensureEnshroudedWineConfig(instanceDir, job.Payload); err != nil {
+		return failureResult(job.ID, err)
+	}
+	if err := ensureVRisingWineConfig(instanceDir, job.Payload); err != nil {
+		return failureResult(job.ID, err)
+	}
+	if err := ensureBohemiaSharedConfig(instanceDir, job.Payload); err != nil {
+		return failureResult(job.ID, err)
 	}
 
 	system.ReleaseInstalledFilesFromPageCache(filepath.Dir(userHomeDir), instanceDir, installStarted)
@@ -1079,6 +1178,10 @@ func handleInstanceReinstall(job jobs.Job, logSender JobLogSender) (jobs.Result,
 	diagnostics["disk_limit"] = strconv.Itoa(diskLimit)
 	diagnostics["autostart"] = strconv.FormatBool(autostart)
 	diagnostics["start_script_path"] = startScriptPath
+	depotResult.apply(diagnostics)
+	if archiveBuild.ID != "" {
+		diagnostics["build_id"], diagnostics["version"] = archiveBuild.ID, archiveBuild.Version
+	}
 
 	return jobs.Result{
 		JobID:     job.ID,
@@ -1086,6 +1189,61 @@ func handleInstanceReinstall(job jobs.Job, logSender JobLogSender) (jobs.Result,
 		Output:    diagnostics,
 		Completed: time.Now().UTC(),
 	}, nil
+}
+
+var reinstallGameDepot = installFromGameDepotCache
+
+func stageGameDepotForReinstall(job jobs.Job, pool string, uid, gid int, logSender JobLogSender) (gameDepotCacheResult, string, error) {
+	required := gameDepotRequiresReflink(job.Payload)
+	_, eligible := readGameDepotRecipe(job.Payload)
+	if !eligible {
+		if required {
+			return gameDepotCacheResult{}, "", errors.New("shared gameserver build requirements are invalid")
+		}
+		return gameDepotCacheResult{}, "", nil
+	}
+	staging, err := os.MkdirTemp(pool, ".easywi-reinstall-")
+	if err != nil {
+		if required {
+			return gameDepotCacheResult{}, "", err
+		}
+		return gameDepotCacheResult{}, "", nil
+	}
+	server := filepath.Join(staging, "server")
+	if err := os.Mkdir(server, instanceDirMode); err != nil {
+		_ = os.RemoveAll(staging)
+		return gameDepotCacheResult{}, "", err
+	}
+	result, err := reinstallGameDepot(job, pool, server, uid, gid, logSender)
+	if err != nil || result.buildID == "" {
+		forgetGameDepotReceipt(pool, server)
+		_ = os.RemoveAll(staging)
+		if err == nil && required {
+			err = errors.New("shared gameserver build was not prepared")
+		}
+		return gameDepotCacheResult{}, "", err
+	}
+	return result, staging, nil
+}
+
+func publishReinstallGameDepot(pool, staging, instanceDir string) error {
+	root, err := os.OpenRoot(pool)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	source, err := filepath.Rel(pool, staging)
+	if err != nil {
+		return err
+	}
+	target, err := filepath.Rel(pool, instanceDir)
+	if err != nil {
+		return err
+	}
+	if err := root.MkdirAll(filepath.Dir(target), instanceDirMode); err != nil {
+		return err
+	}
+	return root.Rename(source, target)
 }
 
 func stopGameserverForReinstall(serviceName string) error {
@@ -1182,6 +1340,25 @@ func allocateCustomerPorts(customerID string) ([]int, error) {
 		ports = append(ports, start+i)
 	}
 	return ports, nil
+}
+
+const gameDepotStopDirectives = "KillMode=mixed\nKillSignal=SIGINT\nTimeoutStopSec=130s\n"
+const satisfactoryStopDirectives = gameDepotStopDirectives + "SuccessExitStatus=130\n"
+
+func withDepotGameStopSignal(unit string, job jobs.Job) string {
+	if recipe, ok := readGameDepotRecipe(job.Payload); ok && recipe.RequireReflink &&
+		(requiresCleanGameDepotStop(recipe) || recipe.Source == "factorio" || recipe.Source == "dayz") {
+		directives := gameDepotStopDirectives
+		if recipe.AppID == "1690800" {
+			directives = satisfactoryStopDirectives
+		}
+		return strings.Replace(unit, "Restart=on-failure\n", directives+"Restart=on-failure\n", 1)
+	}
+	return unit
+}
+
+func requiresCleanGameDepotStop(recipe gameDepotRecipe) bool {
+	return recipe.RequireReflink && (recipe.AppID == "896660" || recipe.AppID == "1690800")
 }
 
 func systemdUnitTemplateWithEnvFile(serviceName, user, workingDir, readWritePath, startCommand, startParams, envFilePath string, cpuLimit, ramLimit int) string {
@@ -1645,7 +1822,29 @@ func applyInstanceRuntimeOverrides(payload map[string]any) (map[string]string, e
 	if err := ensureManagedMinecraftJava(payload); err != nil {
 		return updates, err
 	}
+	if err := verifySteamWineTools(payload); err != nil {
+		return updates, err
+	}
+	if err := verifyWineSharedRuntime(payload); err != nil {
+		return updates, err
+	}
+	if err := verifySteamWineExecutable(instanceDir, payload); err != nil {
+		return updates, err
+	}
 	startParams := payloadValue(payload, "start_params")
+	source, err := readStandaloneOfficialArchive(payload)
+	if err != nil {
+		return updates, err
+	}
+	if source != "" {
+		installed, err := installedStandaloneOfficialArchive(instanceDir, source)
+		if err != nil {
+			return updates, err
+		}
+		if installed.ID != "" {
+			startParams = standaloneOfficialArchiveStartup(source, payload)
+		}
+	}
 	var renderedStartParams string
 	if startParams != "" {
 		values := buildInstanceTemplateValues(userHomeDir, instanceDir, payloadValue(payload, "required_ports"), parsePayloadPorts(payload), payload)
@@ -1658,8 +1857,15 @@ func applyInstanceRuntimeOverrides(payload map[string]any) (map[string]string, e
 		return updates, fmt.Errorf("eula: %w", err)
 	}
 
-	if files := parseConfigOverrideFiles(payload); len(files) > 0 {
+	files := parseConfigOverrideFiles(payload)
+	if err := applyWindroseSharedRuntimeConfig(instanceDir, payload, files); err != nil {
+		return updates, fmt.Errorf("ServerDescription.json: %w", err)
+	}
+	if len(files) > 0 {
 		for _, entry := range files {
+			if isWindroseSharedConfigPath(payload, entry.path) {
+				continue
+			}
 			target, err := sanitizeInstancePath(instanceDir, entry.path)
 			if err != nil {
 				return updates, err
@@ -1670,6 +1876,12 @@ func applyInstanceRuntimeOverrides(payload map[string]any) (map[string]string, e
 					return updates, err
 				}
 				if err := publishMinecraftFile(instanceDir, relative, bytes.NewReader(entry.content), instanceFilesFileMode); err != nil {
+					return updates, err
+				}
+				continue
+			}
+			if isManagedWineConfigPath(payload, entry.path) {
+				if err := publishInstanceFile(instanceDir, entry.path, bytes.NewReader(entry.content), 0o600); err != nil {
 					return updates, err
 				}
 				continue
@@ -1692,6 +1904,18 @@ func applyInstanceRuntimeOverrides(payload map[string]any) (map[string]string, e
 	}
 	if err := ensureSevenDaysToDiePorts(instanceDir, payload); err != nil {
 		return updates, fmt.Errorf("serverconfig.xml: %w", err)
+	}
+	if err := ensureFiveMConfig(instanceDir, payload); err != nil {
+		return updates, fmt.Errorf("server.cfg: %w", err)
+	}
+	if err := ensureEnshroudedWineConfig(instanceDir, payload); err != nil {
+		return updates, err
+	}
+	if err := ensureVRisingWineConfig(instanceDir, payload); err != nil {
+		return updates, err
+	}
+	if err := ensureBohemiaSharedConfig(instanceDir, payload); err != nil {
+		return updates, err
 	}
 
 	if payloadValue(payload, "minecraft_managed") == "true" && !isMinecraftBedrockTemplate(payload) {
@@ -1844,6 +2068,15 @@ func collectServiceDiagnosticsSince(serviceName string, restartAt time.Time) map
 	}
 	diagnostics["logs_tail"] = trimOutput(logOutput, 4000)
 	return diagnostics
+}
+
+func checkGameserverStartup(serviceName, jobID string, logSender JobLogSender) error {
+	startedAt := time.Now().UTC()
+	if err := ensureServiceActive(serviceName, startedAt); err != nil {
+		return err
+	}
+	streamServiceLogs(jobID, logSender, serviceName, 10*time.Second)
+	return ensureServiceActive(serviceName, startedAt)
 }
 
 func streamServiceLogs(jobID string, logSender JobLogSender, serviceName string, duration time.Duration) {

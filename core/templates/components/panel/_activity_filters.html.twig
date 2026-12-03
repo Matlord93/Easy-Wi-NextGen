@@ -1,0 +1,25 @@
+{% set locale = page_locale() %}
+<form method="get" action="{{ path(route) }}" class="ng-data-card pm-operations-filters">
+    <div class="form-field">
+        <label class="form-label" for="activity-action">{{ 'workspace_activity_event_prefix'|trans({}, 'panel_modules') }}</label>
+        <input id="activity-action" class="form-input" name="action" value="{{ filters.action }}" maxlength="120" placeholder="agent.metrics.">
+    </div>
+    {% if show_actor %}
+        <div class="form-field">
+            <label class="form-label" for="activity-actor">{{ 'workspace_activity_actor_email'|trans({}, 'panel_modules') }}</label>
+            <input id="activity-actor" class="form-input" type="email" name="actor" value="{{ filters.actorEmail }}" maxlength="180">
+        </div>
+    {% endif %}
+    <div class="form-field">
+        <label class="form-label" for="activity-since">{{ 'workspace_since'|trans({}, 'panel_modules') }}</label>
+        <input id="activity-since" class="form-input" type="datetime-local" step="1" name="since" value="{{ filters.since ? filters.since|date('Y-m-d\\TH:i:s') : '' }}">
+    </div>
+    <div class="form-field">
+        <label class="form-label" for="activity-until">{{ 'workspace_activity_until'|trans({}, 'panel_modules') }}</label>
+        <input id="activity-until" class="form-input" type="datetime-local" step="1" name="until" value="{{ filters.until ? filters.until|date('Y-m-d\\TH:i:s') : '' }}">
+    </div>
+    <div class="pm-page-head__actions">
+        <button class="ui-button ui-button--primary" type="submit">{{ 'workspace_filter'|trans({}, 'panel_modules') }}</button>
+        <a class="ui-button ui-button--ghost" href="{{ path(route) }}">{{ t('admin_users_filter_reset', locale) }}</a>
+    </div>
+</form>

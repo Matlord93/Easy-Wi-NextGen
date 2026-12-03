@@ -12,9 +12,6 @@
     data-label-job-queued="{{ t('common_job_queued', locale) }}"
     data-label-reinstall-queued="{{ t('common_reinstall_queued', locale) }}"
     data-label-scheduled="{{ t('customer_reinstall_scheduled', locale) }}"
-    data-label-shared-storage-hint-supported="{{ t('customer_instances_shared_storage_hint_supported', locale) }}"
-    data-label-shared-storage-hint-unsupported="{{ t('customer_instances_shared_storage_hint_unsupported', locale) }}"
-    data-label-shared-storage-hint-migrate="{{ t('customer_instances_shared_storage_hint_migrate', locale) }}"
 >
     {# ─── Warning ─── #}
     <div class="ng-alert ng-alert--danger" style="display:flex;align-items:flex-start;gap:.75rem">
@@ -41,15 +38,6 @@
                 <input type="checkbox" id="gs-reinstall-confirm">
                 {{ t('customer_instances_reinstall_confirm', locale) }}
             </label>
-
-            <div style="padding:.5rem .75rem;border:1px solid var(--ng-border);border-radius:.5rem">
-                <label style="display:flex;cursor:pointer;align-items:center;gap:.625rem;font-size:.875rem">
-                    <input type="checkbox" id="gs-reinstall-use-shared-storage">
-                    {{ t('customer_instances_shared_storage_reinstall_label', locale) }}
-                </label>
-                <p id="gs-reinstall-shared-storage-hint" style="margin-top:.5rem;font-size:.8rem;color:var(--ng-text-muted)"></p>
-                <p id="gs-reinstall-shared-storage-status" style="margin-top:.25rem;font-size:.8rem;display:none">{{ t('customer_instances_shared_storage_already_enabled', locale) }}</p>
-            </div>
 
             <div style="display:flex;flex-wrap:wrap;align-items:center;gap:.75rem">
                 <button type="button" id="gs-reinstall-submit"

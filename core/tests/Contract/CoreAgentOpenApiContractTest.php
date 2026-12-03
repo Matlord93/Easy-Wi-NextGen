@@ -4,10 +4,11 @@ declare(strict_types=1);
 
 namespace App\Tests\Contract;
 
-use PHPUnit\Framework\TestCase;
+use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
+use Symfony\Component\Routing\RouterInterface;
 use Symfony\Component\Yaml\Yaml;
 
-final class CoreAgentOpenApiContractTest extends TestCase
+final class CoreAgentOpenApiContractTest extends KernelTestCase
 {
     private array $spec;
 
@@ -34,6 +35,33 @@ final class CoreAgentOpenApiContractTest extends TestCase
         foreach ($expectedPaths as $path) {
             self::assertArrayHasKey($path, $this->spec['paths']);
         }
+    }
+
+    public function testCanonicalOperationsAreRegisteredWithTheDocumentedHttpMethods(): void
+    {
+        self::bootKernel();
+        $router = self::getContainer()->get(RouterInterface::class);
+        $routes = $router->getRouteCollection();
+        $registered = [];
+        foreach ($routes as $route) {
+            foreach ($route->getMethods() as $method) {
+                $registered[$route->getPath()][$method] = true;
+            }
+        }
+
+        foreach ($this->spec['paths'] as $path => $operations) {
+            foreach (array_keys($operations) as $operation) {
+                if (!in_array($operation, ['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'trace'], true)) {
+                    continue;
+                }
+                $method = strtoupper($operation);
+                self::assertTrue($registered[$path][$method] ?? false, sprintf('Missing route for %s %s', $method, $path));
+            }
+        }
+        self::assertSame(
+            $routes->get('agent_metrics_batch')?->getDefault('_controller'),
+            $routes->get('agent_metrics_batch_v1')?->getDefault('_controller'),
+        );
     }
 
     public function testHeartbeatHappyAndErrorResponsesMatchSpec(): void
@@ -64,7 +92,13 @@ final class CoreAgentOpenApiContractTest extends TestCase
             'register_token' => 'rtok_x',
             'agent_id' => 'agent-1',
         ]);
-        $this->assertMatchesSchema($errorSchema, ['error' => 'Invalid or expired bootstrap token.']);
+        $this->assertMatchesSchema($errorSchema, [
+            'error' => [
+                'code' => 'UNAUTHORIZED',
+                'message' => 'Invalid or expired bootstrap token.',
+                'request_id' => 'f2f4133b-1e07-4dab-a74a-13cbe9b4ab64',
+            ],
+        ]);
     }
 
     private function responseSchema(string $path, string $method, string $status): array
@@ -79,6 +113,19 @@ final class CoreAgentOpenApiContractTest extends TestCase
     {
         if (isset($schema['$ref'])) {
             $schema = $this->resolveSchemaRef($schema['$ref']);
+        }
+
+        if (isset($schema['oneOf'])) {
+            self::assertIsArray($value);
+            $errorType = is_string($value['error'] ?? null) ? 'string' : 'object';
+            foreach ($schema['oneOf'] as $option) {
+                $candidate = $this->resolveSchemaRef($option['$ref']);
+                if ($candidate['properties']['error']['type'] === $errorType) {
+                    $this->assertMatchesSchema($candidate, $value);
+                    return;
+                }
+            }
+            self::fail('The schema has no alternative for this error representation.');
         }
 
         $type = $schema['type'] ?? null;

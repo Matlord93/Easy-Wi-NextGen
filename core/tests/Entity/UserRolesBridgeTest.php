@@ -54,4 +54,17 @@ final class UserRolesBridgeTest extends TestCase
         self::assertContains('ROLE_USER', $reseller->getRoles());
         self::assertNotContains('ROLE_CUSTOMER', $reseller->getRoles());
     }
+
+    public function testShopStaffCannotInheritAdminOrCustomerAccessFromAccountFlags(): void
+    {
+        $staff = new User('shop-staff@example.test', UserType::ShopStaff);
+        $staff->setMemberAccessEnabled(true);
+        $staff->setCustomerAccessEnabled(true);
+
+        self::assertSame(['ROLE_SHOP_STAFF'], $staff->getRoles());
+        self::assertFalse($staff->isAdmin());
+        self::assertFalse($staff->isCustomer());
+        self::assertFalse($staff->isMemberAccessEnabled());
+        self::assertFalse($staff->isCustomerAccessEnabled());
+    }
 }

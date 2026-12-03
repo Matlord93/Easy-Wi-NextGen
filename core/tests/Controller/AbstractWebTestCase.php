@@ -58,6 +58,8 @@ abstract class AbstractWebTestCase extends WebTestCase
             'agents',
             'game_plugins',
             'game_templates',
+            'access_role_assignments',
+            'access_roles',
             'user_sessions',
             'users',
             'sites',
@@ -92,6 +94,7 @@ abstract class AbstractWebTestCase extends WebTestCase
     {
         $type = match (strtolower($role)) {
             'admin' => UserType::Admin,
+            'superadmin' => UserType::Superadmin,
             'reseller' => UserType::Reseller,
             default => UserType::Customer,
         };

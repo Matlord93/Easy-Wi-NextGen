@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace App\Security;
 
+use App\Module\Core\Application\ModuleRegistry;
+use App\Module\Core\Domain\Entity\User;
+use App\Module\Core\Domain\Enum\UserType;
+use App\Module\PanelAdmin\Application\AdminPermissionGroups;
 use App\Module\Setup\Application\InstallerService;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\Request;
@@ -19,6 +23,8 @@ final class SessionGuardSubscriber implements EventSubscriberInterface
         private readonly InstallerService $installerService,
         private readonly TwoFactorPolicy $twoFactorPolicy,
         private readonly PortalAccessResponse $responses,
+        private readonly AdminPermissionGroups $adminGroups,
+        private readonly ModuleRegistry $modules,
     ) {
     }
 
@@ -45,9 +51,14 @@ final class SessionGuardSubscriber implements EventSubscriberInterface
         $path = $this->normalizePath($request->getPathInfo());
         $isPublic = $this->isPublicPath($path) || $this->isPublicRoute($request->attributes->get('_route'));
         $requiresSession = $this->requiresSession($path);
+        $user = $this->sessionAuthenticator->authenticate($request);
+
+        if ($user !== null && $user->getType() === UserType::AdminStaff) {
+            $this->authorizeAdminStaff($event, $user, $isPublic);
+            return;
+        }
 
         if ($isPublic || !$requiresSession) {
-            $user = $this->sessionAuthenticator->authenticate($request);
             if ($user !== null) {
                 $request->attributes->set('current_user', $user);
             } elseif ($path !== '/logout') {
@@ -56,7 +67,6 @@ final class SessionGuardSubscriber implements EventSubscriberInterface
             return;
         }
 
-        $user = $this->sessionAuthenticator->authenticate($request);
         if ($user === null) {
             $response = $this->responses->signIn($request);
             $this->invalidateExpiredBrowserSession($request);
@@ -78,6 +88,42 @@ final class SessionGuardSubscriber implements EventSubscriberInterface
 
             $event->setResponse($this->responses->problem($request, Response::HTTP_FORBIDDEN, 'two_factor_required', $user->isAdmin() ? '/admin/profile' : '/account/security'));
             return;
+        }
+    }
+
+    private function authorizeAdminStaff(RequestEvent $event, User $user, bool $isPublic): void
+    {
+        $request = $event->getRequest();
+        $personal = AdminGroupPolicy::isPersonalRoute($request);
+        if ($isPublic && !$personal) {
+            // Staff may visit public pages without identifying as a CMS member.
+            $request->attributes->remove('current_user');
+            return;
+        }
+        if ($request->headers->has('Authorization')) {
+            $event->setResponse($this->responses->problem($request, Response::HTTP_FORBIDDEN, 'forbidden'));
+            return;
+        }
+
+        $request->attributes->set('current_user', $user);
+        if ($personal) {
+            return;
+        }
+        if ($this->twoFactorPolicy->isRequired($user) && !$user->isTotpEnabled()) {
+            $event->setResponse($this->responses->problem($request, Response::HTTP_FORBIDDEN, 'two_factor_required', '/account/security'));
+            return;
+        }
+
+        $request->attributes->set(AdminGroupPolicy::GRANTS, $this->adminGroups->permissionsFor($user));
+        $route = $request->attributes->getString('_route');
+        if (!AdminGroupPolicy::can($request, $route, $request->getMethod())) {
+            $event->setResponse($this->responses->problem($request, Response::HTTP_FORBIDDEN, 'forbidden'));
+            return;
+        }
+
+        $module = AdminGroupPolicy::moduleFor($route);
+        if ($module !== null && !$this->modules->isEnabled($module)) {
+            $event->setResponse($this->responses->problem($request, Response::HTTP_NOT_FOUND, 'module_disabled'));
         }
     }
 

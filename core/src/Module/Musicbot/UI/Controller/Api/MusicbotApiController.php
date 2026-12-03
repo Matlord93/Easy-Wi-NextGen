@@ -7,6 +7,8 @@ namespace App\Module\Musicbot\UI\Controller\Api;
 use App\Infrastructure\Config\JsonMap;
 
 use App\Infrastructure\Config\JsonArray;
+use App\Infrastructure\Doctrine\EntityIdentifier;
+use App\Infrastructure\Http\ApiReadPage;
 use App\Infrastructure\Http\RequestActor;
 
 use App\Module\AgentOrchestrator\Application\AgentJobDispatcher;
@@ -64,6 +66,7 @@ use App\Repository\MusicbotPluginRepositoryInterface;
 use App\Repository\MusicbotQueueItemQueryRepositoryInterface;
 use App\Repository\MusicbotTrackQueryRepositoryInterface;
 use App\Repository\UserRepositoryInterface;
+use App\Security\ApiTokenIdentity;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -138,6 +141,21 @@ final class MusicbotApiController
     public function customerIndex(Request $request): JsonResponse
     {
         $customer = $this->requireCustomer($request);
+        $page = ApiReadPage::forToken($request);
+        if ($page !== null) {
+            $this->requireInventoryView($customer);
+            $instances = $this->instanceRepository->findBy(
+                ['customer' => $customer],
+                ['id' => 'DESC'],
+                $page->limit + 1,
+                $page->offset,
+            );
+
+            return new JsonResponse([
+                'data' => array_map(self::normalizeInventoryEntry(...), array_slice($instances, 0, $page->limit)),
+                'next_offset' => $page->nextOffset(count($instances)),
+            ]);
+        }
 
         return new JsonResponse([
             'data' => array_map(fn (MusicbotInstance $instance): array => $this->normalizeInstance($instance), $this->instanceRepository->findByCustomer($customer)),
@@ -148,9 +166,13 @@ final class MusicbotApiController
     public function customerShow(Request $request, int $id): JsonResponse
     {
         $customer = $this->requireCustomer($request);
-        $instance = $this->findCustomerInstance($id, $customer);
+        if (ApiTokenIdentity::fromRequest($request) !== null) {
+            $this->requireInventoryView($customer);
 
-        return new JsonResponse(['data' => $this->normalizeInstanceDetail($instance, $customer)]);
+            return new JsonResponse(['data' => self::normalizeInventoryEntry($this->findCustomerInstance($id, $customer))]);
+        }
+
+        return new JsonResponse(['data' => $this->normalizeInstanceDetail($this->findCustomerInstance($id, $customer), $customer)]);
     }
 
     #[Route(path: '/api/v1/customer/musicbots/{id}/queue', name: 'api_v1_customer_musicbots_queue', requirements: ['id' => '\\d+'], methods: ['GET'])]
@@ -1860,6 +1882,25 @@ final class MusicbotApiController
     private function numericTrackId(mixed $value): ?int
     {
         return is_numeric($value) ? (int) $value : null;
+    }
+
+    private function requireInventoryView(User $customer): void
+    {
+        if (!$this->permissionService->hasPermission($customer, MusicbotPermission::View)) {
+            throw new \Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException('Musicbot inventory requires view permission.');
+        }
+    }
+
+    /** @return array{id: int, name: string, status: string, created_at: string, updated_at: string} */
+    private static function normalizeInventoryEntry(MusicbotInstance $instance): array
+    {
+        return [
+            'id' => EntityIdentifier::require($instance->getId()),
+            'name' => $instance->getName(),
+            'status' => $instance->getStatus()->value,
+            'created_at' => $instance->getCreatedAt()->format(\DateTimeInterface::ATOM),
+            'updated_at' => $instance->getUpdatedAt()->format(\DateTimeInterface::ATOM),
+        ];
     }
 
     /** @return array<string, mixed> */

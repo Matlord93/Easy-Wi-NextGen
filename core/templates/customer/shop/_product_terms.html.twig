@@ -8,6 +8,9 @@
 {% elseif kind in ['teamspeak3', 'teamspeak6'] %}
     <p>{{ 'workspace_shop_voice_resources'|trans({'%slots%': product.provisioningOptions.slots|default(32)}, 'panel_modules') }}</p>
 {% endif %}
+{% if kind == 'gameserver' %}
+    {% include 'shop/_gameserver_storage_mode.html.twig' with {storage_mode: product.gameserverStorageMode.value} only %}
+{% endif %}
 <p>
     <strong>{{ ((product.priceMonthlyCents * months) / 100)|number_format(2, ',', '.') }} {{ currency }}</strong>
     <small>

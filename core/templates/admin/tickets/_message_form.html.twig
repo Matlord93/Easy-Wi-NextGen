@@ -2,7 +2,7 @@
 <div style="padding:20px;display:flex;flex-direction:column;gap:16px;">
 
     {# Reply form #}
-    {% set replyUrl = path('admin_ticket_messages_create', {id: ticket.id}) %}
+    {% if canReply %}{% set replyUrl = path('admin_ticket_messages_create', {id: ticket.id}) %}
     <form class="tkt-reply-form" method="post" action="{{ replyUrl }}" enctype="multipart/form-data"
         hx-encoding="multipart/form-data" hx-post="{{ replyUrl }}" hx-target="#ticket-messages" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]"
         data-ticket-reply data-request-failed="{{ t('ticket_reply_request_failed', locale) }}" data-upload-too-large="{{ t('ticket_reply_upload_too_large', locale) }}">
@@ -44,10 +44,10 @@
                 <button type="submit" class="ui-button ui-button--primary">{{ t('ticket_ui_send_reply', locale) }}</button>
             </div>
         </div>
-    </form>
+    </form>{% endif %}
 
     {# Internal note form #}
-    <form id="ticket-internal-note" class="tkt-note-form" method="post" action="/admin/tickets/{{ ticket.id }}/internal-notes" hx-post="/admin/tickets/{{ ticket.id }}/internal-notes" hx-target="#ticket-messages" hx-swap="outerHTML">
+    {% if canNote %}<form id="ticket-internal-note" class="tkt-note-form" method="post" action="/admin/tickets/{{ ticket.id }}/internal-notes" hx-post="/admin/tickets/{{ ticket.id }}/internal-notes" hx-target="#ticket-messages" hx-swap="outerHTML">
         <input type="hidden" name="_token" value="{{ csrf_token('admin_ticket_internal_note_' ~ ticket.id) }}">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;">
             <div>
@@ -66,9 +66,9 @@
         <div style="display:flex;justify-content:flex-end;">
             <button type="submit" class="ui-button ui-button--warning" style="background:rgba(245,158,11,0.15);border-color:rgba(245,158,11,0.4);color:var(--aw-status-warning, #fcd34d);">{{ t('ticket_ui_save_internal_note', locale) }}</button>
         </div>
-    </form>
+    </form>{% endif %}
 
 </div>
-{% if quickReplies is not empty %}
+{% if canReply and quickReplies is not empty %}
 <script>(()=>{const s=document.getElementById('admin-ticket-quick-reply');const t=document.getElementById('admin-ticket-reply-message');if(!s||!t)return;s.addEventListener('change',()=>{const o=s.selectedOptions[0];if(o?.dataset.body)t.value=o.dataset.body;});})();</script>
 {% endif %}

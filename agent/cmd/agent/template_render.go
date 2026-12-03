@@ -8,11 +8,19 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/anmitsu/go-shlex"
 )
 
 var templateVariableRegex = regexp.MustCompile(`\{\{\s*([A-Za-z0-9_:-]+)\s*}}`)
+
+const (
+	valheimDepotPassword = `"${easywi_valheim_password:?}"`
+	zomboidDepotPassword = `"${easywi_zomboid_password:?}"`
+	arkDepotPassword     = `"${easywi_ark_password:?}"`
+)
 
 func renderTemplateStrict(template string, values map[string]string) (string, error) {
 	matches := templateVariableRegex.FindAllStringSubmatch(template, -1)
@@ -39,11 +47,45 @@ func renderGameserverCommand(template string, values map[string]string) (string,
 		rendered.WriteString(literal)
 		quote = shellQuoteAfter(literal, quote)
 		key := template[match[2]:match[3]]
+		if key == "ark-session:SERVER_NAME" {
+			if quote != 0 {
+				return "", fmt.Errorf("ARK session name argument must be unquoted")
+			}
+			rendered.WriteString(shellEscape(arkSessionName(values["SERVER_NAME"])))
+			last = match[1]
+			continue
+		}
+		if name, ok := strings.CutPrefix(key, "depot-password:"); ok {
+			if quote != 0 {
+				return "", fmt.Errorf("depot credential arguments must be unquoted")
+			}
+			valueKey := name
+			if name == "ARK_ADMIN_PASSWORD" {
+				valueKey = "ADMIN_PASSWORD"
+			}
+			arg, err := renderDepotPassword(name, values[valueKey])
+			if err != nil {
+				return "", err
+			}
+			rendered.WriteString(arg)
+			last = match[1]
+			continue
+		}
+		argName, quoteArgument := strings.CutPrefix(key, "arg:")
+		if quoteArgument {
+			key = argName
+		}
 		value, ok := values[key]
 		if !ok {
 			return "", fmt.Errorf("missing template variable %s", key)
 		}
-		if filepath.IsAbs(value) {
+		if quoteArgument {
+			if quote == 0 {
+				value = shellEscape(value)
+			} else {
+				value = shellPathInQuote(value, quote)
+			}
+		} else if filepath.IsAbs(value) {
 			switch key {
 			case "INSTANCE_DIR", "INSTALL_DIR", "GAME_DIR", "instance_dir", "install_path", "game_dir", "SERVER_DIR", "USER_HOME_DIR", "HOME_DIR":
 				value = shellPathInQuote(value, quote)
@@ -54,6 +96,87 @@ func renderGameserverCommand(template string, values map[string]string) (string,
 	}
 	rendered.WriteString(template[last:])
 	return rendered.String(), nil
+}
+
+func arkSessionName(value string) string {
+	cleaned := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || strings.ContainsRune("?#%=\\", r) {
+			return ' '
+		}
+		return r
+	}, value))
+	if cleaned == "" {
+		return "Easy-Wi ARK"
+	}
+	return cleaned
+}
+
+func renderDepotPassword(key, value string) (string, error) {
+	var generated string
+	switch key {
+	case "SERVER_PASSWORD":
+		generated = valheimDepotPassword
+	case "ADMIN_PASSWORD":
+		generated = zomboidDepotPassword
+	case "ARK_ADMIN_PASSWORD":
+		generated = arkDepotPassword
+	default:
+		return "", fmt.Errorf("unknown depot credential %s", key)
+	}
+	if strings.ContainsAny(value, "\x00\r\n") {
+		return "", fmt.Errorf("invalid depot credential %s", key)
+	}
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" || (key == "SERVER_PASSWORD" && utf8.RuneCountInString(trimmed) < 5) ||
+		strings.EqualFold(trimmed, "change-me") || strings.HasPrefix(trimmed, "{{secret:") {
+		return generated, nil
+	}
+	if key == "ARK_ADMIN_PASSWORD" && strings.IndexFunc(value, func(r rune) bool {
+		return !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-", r)
+	}) >= 0 {
+		return generated, nil
+	}
+	return shellEscape(value), nil
+}
+
+const depotPasswordFunction = `easywi_game_password() (
+    umask 077
+    directory=.easywi-credentials
+    file="$directory/$1"
+    mkdir -p -- "$directory" || exit 1
+    [[ ! -L "$directory" && -O "$directory" ]] || exit 1
+    if [[ ! -e "$file" && ! -L "$file" ]]; then
+        temp=$(mktemp "$directory/.password-XXXXXXXX") || exit 1
+        trap 'rm -f -- "$temp"' EXIT
+        password=$(od -An -N 18 -t x1 /dev/urandom | tr -d '[:space:]') || exit 1
+        [[ "$password" =~ ^[0-9a-f]{36}$ ]] || exit 1
+        printf '%s\n' "$password" > "$temp" || exit 1
+        if ! ln -T -- "$temp" "$file" 2>/dev/null && [[ ! -f "$file" ]]; then
+            exit 1
+        fi
+    fi
+    [[ -f "$file" && ! -L "$file" && -O "$file" ]] || exit 1
+    IFS= read -r password < "$file" || exit 1
+    [[ "$password" =~ ^[0-9a-f]{36}$ ]] || exit 1
+    printf '%s' "$password"
+)
+`
+
+func depotPasswordSetup(command string) string {
+	var assignments strings.Builder
+	if strings.Contains(command, valheimDepotPassword) {
+		assignments.WriteString("easywi_valheim_password=$(easywi_game_password valheim-password) || exit 1\n")
+	}
+	if strings.Contains(command, zomboidDepotPassword) {
+		assignments.WriteString("easywi_zomboid_password=$(easywi_game_password zomboid-admin-password) || exit 1\n")
+	}
+	if strings.Contains(command, arkDepotPassword) {
+		assignments.WriteString("easywi_ark_password=$(easywi_game_password ark-admin-password) || exit 1\n")
+	}
+	if assignments.Len() == 0 {
+		return ""
+	}
+	return depotPasswordFunction + assignments.String()
 }
 
 func shellQuoteAfter(text string, quote byte) byte {
@@ -126,7 +249,7 @@ func writeStartScriptInGameDir(scriptHome, gameDir, startCommand string) (string
 	// Write the command directly — do NOT use "bash -lc <double-quoted-string>"
 	// because the outer bash would expand $1/$2/$3 etc. from any shell function
 	// bodies in the command before the inner shell ever sees them.
-	content := fmt.Sprintf("#!/bin/bash\ncd -- %s || exit 1\n%s\n", shellEscape(gameDir), startCommand)
+	content := fmt.Sprintf("#!/bin/bash\ncd -- %s || exit 1\n%s%s\n", shellEscape(gameDir), depotPasswordSetup(startCommand), startCommand)
 	if err := publishInstanceFile(scriptHome, scriptName, strings.NewReader(content), 0750); err != nil {
 		return "", fmt.Errorf("write start script: %w", err)
 	}
@@ -147,6 +270,7 @@ func maskSensitiveValues(input string, values map[string]string) string {
 		if !isSensitiveKey(key) {
 			continue
 		}
+		masked = strings.ReplaceAll(masked, shellEscape(value), "****")
 		masked = strings.ReplaceAll(masked, value, "****")
 	}
 	return masked

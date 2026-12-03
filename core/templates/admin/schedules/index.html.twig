@@ -66,18 +66,22 @@
                                 <td class="pm-backup-meta"><p>{{ t('admin_schedules_last_job',locale) }}: <code>{{ schedule.last_job_id ?: '—' }}</code></p><p class="pm-schedule-meta">{{ t('admin_schedules_error',locale) }}: {{ schedule.last_error ?: '—' }}</p></td>
                                 <td>
                                     <div class="flex flex-wrap gap-2">
-                                        <form method="post" action="{{ path('admin_schedules_run_now') }}">
-                                            <input type="hidden" name="type" value="{{ schedule.type }}">
-                                            <input type="hidden" name="source" value="{{ schedule.source }}">
-                                            <input type="hidden" name="id" value="{{ schedule.id }}">
-                                            <button class="ui-button ui-button--primary ui-button--sm" type="submit">{{ t('admin_schedules_run_now', locale) }}</button>
-                                        </form>
-                                        <form method="post" action="{{ path('admin_schedules_toggle') }}">
-                                            <input type="hidden" name="source" value="{{ schedule.source }}">
-                                            <input type="hidden" name="id" value="{{ schedule.id }}">
-                                            <input type="hidden" name="enabled" value="{{ schedule.enabled ? '0' : '1' }}">
-                                            <button class="ui-button ui-button--ghost ui-button--sm" type="submit">{{ t(schedule.enabled ? 'admin_schedules_disable' : 'admin_schedules_enable', locale) }}</button>
-                                        </form>
+                                        {% if schedule.payload.manual_controls ?? true %}
+                                            <form method="post" action="{{ path('admin_schedules_run_now') }}">
+                                                <input type="hidden" name="type" value="{{ schedule.type }}">
+                                                <input type="hidden" name="source" value="{{ schedule.source }}">
+                                                <input type="hidden" name="id" value="{{ schedule.id }}">
+                                                {% if schedule.type == 'gameserver.depot.refresh' %}<input type="hidden" name="_token" value="{{ csrf_token('admin_schedules_gameserver_depot') }}">{% endif %}
+                                                <button class="ui-button ui-button--primary ui-button--sm" type="submit">{{ t('admin_schedules_run_now', locale) }}</button>
+                                            </form>
+                                            <form method="post" action="{{ path('admin_schedules_toggle') }}">
+                                                <input type="hidden" name="source" value="{{ schedule.source }}">
+                                                <input type="hidden" name="id" value="{{ schedule.id }}">
+                                                <input type="hidden" name="enabled" value="{{ schedule.enabled ? '0' : '1' }}">
+                                                {% if schedule.type == 'gameserver.depot.refresh' %}<input type="hidden" name="_token" value="{{ csrf_token('admin_schedules_gameserver_depot') }}">{% endif %}
+                                                <button class="ui-button ui-button--ghost ui-button--sm" type="submit">{{ t(schedule.enabled ? 'admin_schedules_disable' : 'admin_schedules_enable', locale) }}</button>
+                                            </form>
+                                        {% endif %}
                                         <a class="ui-button ui-button--ghost ui-button--sm" href="{{ path('admin_schedules_history', {source: schedule.source, id: schedule.id}) }}">{{ t('admin_schedules_history', locale) }}</a>
                                         <a class="ui-button ui-button--ghost ui-button--sm" href="{{ path('admin_schedules_logs', {source: schedule.source, id: schedule.id}) }}">{{ t('admin_schedules_logs_link', locale) }}</a>
                                     </div>

@@ -8,6 +8,7 @@ use App\Module\Core\Domain\Entity\Agent;
 use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Enum\InstanceStatus;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
 use Doctrine\Persistence\ManagerRegistry;
@@ -86,6 +87,19 @@ final class InstanceRepository extends ServiceEntityRepository implements Instan
         return EntityQueryResult::all($this->createQueryBuilder('i')
             ->where('i.addonAutoUpdate = true')->andWhere('i.status = :stopped')->andWhere('i.id > :afterId')
             ->setParameter('stopped', InstanceStatus::Stopped->value)->setParameter('afterId', $afterId)
+            ->orderBy('i.id', 'ASC')->setMaxResults($limit)->getQuery(), Instance::class);
+    }
+
+    #[\Override]
+    public function findSharedDepotCheckCandidates(array $nodeIds, int $afterId, int $limit): array
+    {
+        return EntityQueryResult::all($this->createQueryBuilder('i')
+            ->where('i.storageMode = :shared')->setParameter('shared', GameserverStorageMode::Shared->value)
+            ->andWhere('IDENTITY(i.node) IN (:nodes)')->setParameter('nodes', $nodeIds)
+            ->andWhere('i.status IN (:installed)')->setParameter('installed', [InstanceStatus::Running->value, InstanceStatus::Stopped->value])
+            ->andWhere('i.lockedVersion IS NULL AND i.lockedBuildId IS NULL')
+            ->andWhere('(i.installedBuildId IS NOT NULL OR i.currentBuildId IS NOT NULL)')
+            ->andWhere('i.id > :afterId')->setParameter('afterId', $afterId)
             ->orderBy('i.id', 'ASC')->setMaxResults($limit)->getQuery(), Instance::class);
     }
 }

@@ -1,7 +1,7 @@
 {% set locale = page_locale() %}
 <div id="ticket-messages" class="tkt-thread">
     {% for message in messages %}
-        {% set isStaff = message.author.type in ['admin', 'superadmin', 'reseller'] %}
+        {% set isStaff = message.author.type in ['admin', 'superadmin', 'admin_staff', 'reseller'] %}
         <div class="tkt-msg {{ isStaff ? 'tkt-msg--admin' : '' }}">
             <div class="tkt-avatar {{ isStaff ? 'tkt-avatar--admin' : 'tkt-avatar--customer' }}"
                 title="{{ isStaff ? t('customer_ticket_reply_support', locale) : t('customer_ticket_reply_you', locale) }}">

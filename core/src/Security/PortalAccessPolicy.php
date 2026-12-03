@@ -11,6 +11,18 @@ final class PortalAccessPolicy
 {
     public function isAllowed(User $actor, string $path): bool
     {
+        $staffShop = $path === '/staff/shop' || str_starts_with($path, '/staff/shop/');
+        if ($actor->getType() === UserType::ShopStaff) {
+            return $staffShop || $path === '/account/security' || str_starts_with($path, '/account/security/');
+        }
+        if ($staffShop) {
+            return false;
+        }
+        if ($actor->getType() === UserType::AdminStaff) {
+            // AdminStaff uses the route-based guard and receives no path-based privileges.
+            return false;
+        }
+
         if ($this->isAdminPath($path)) {
             return $actor->isAdmin();
         }

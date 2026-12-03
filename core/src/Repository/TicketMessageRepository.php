@@ -37,7 +37,7 @@ final class TicketMessageRepository extends ServiceEntityRepository
     /**
      * @return TicketMessage[]
      */
-    public function findPublicByTicket(Ticket $ticket): array
+    public function findPublicByTicket(Ticket $ticket, ?int $limit = null, int $offset = 0): array
     {
         return EntityQueryResult::all($this->createQueryBuilder('message')
             ->addSelect('author')
@@ -46,6 +46,9 @@ final class TicketMessageRepository extends ServiceEntityRepository
             ->andWhere('message.internal = false')
             ->setParameter('ticket', QueryParameter::entityId($ticket->getId(), \App\Module\Core\Domain\Entity\Ticket::class))
             ->orderBy('message.createdAt', 'ASC')
+            ->addOrderBy('message.id', 'ASC')
+            ->setMaxResults($limit)
+            ->setFirstResult($offset)
             ->getQuery(), \App\Module\Core\Domain\Entity\TicketMessage::class);
     }
 

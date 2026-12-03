@@ -1,2 +1,2 @@
 {% include 'customer/notifications/_item.html.twig' with { notification: notification } %}
-{% include 'customer/notifications/_badge.html.twig' with { count: unreadCount, oob: true } %}
+{% include 'components/notifications/_unread_badge.html.twig' with { count: unreadCount, oob: true } only %}

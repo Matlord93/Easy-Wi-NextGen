@@ -9,6 +9,7 @@ use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Core\Domain\Enum\InstanceUpdatePolicy;
 use App\Module\Core\Domain\Event\ResourceEventSource;
 use App\Module\Core\Domain\Event\ResourceEventSourceTrait;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Repository\InstanceRepository;
 use Doctrine\Common\Collections\ArrayCollection;
 use Doctrine\Common\Collections\Collection;
@@ -63,6 +64,12 @@ class Instance implements ResourceEventSource
 
     #[ORM\Column(type: 'bigint')]
     private int $diskUsedBytes = 0;
+
+    #[ORM\Column(type: 'bigint', nullable: true)]
+    private ?int $diskExclusiveBytes = null;
+
+    #[ORM\Column(options: ['default' => false])]
+    private bool $diskMeasuredWithReflink = false;
 
     #[ORM\Column(enumType: InstanceDiskState::class)]
     private InstanceDiskState $diskState = InstanceDiskState::Ok;
@@ -178,6 +185,9 @@ class Instance implements ResourceEventSource
 
     #[ORM\Column(options: ['default' => false])]
     private bool $sharedStorageEnabled = false;
+
+    #[ORM\Column(length: 16, enumType: GameserverStorageMode::class, options: ['default' => 'auto'])]
+    private GameserverStorageMode $storageMode = GameserverStorageMode::Auto;
 
     #[ORM\Column]
     private \DateTimeImmutable $createdAt;
@@ -301,6 +311,28 @@ class Instance implements ResourceEventSource
     public function setDiskUsedBytes(int $diskUsedBytes): void
     {
         $this->diskUsedBytes = max(0, $diskUsedBytes);
+        $this->touch();
+    }
+
+    public function getDiskExclusiveBytes(): ?int
+    {
+        return $this->diskExclusiveBytes;
+    }
+
+    public function setDiskExclusiveBytes(?int $diskExclusiveBytes): void
+    {
+        $this->diskExclusiveBytes = $diskExclusiveBytes;
+        $this->touch();
+    }
+
+    public function isDiskMeasuredWithReflink(): bool
+    {
+        return $this->diskMeasuredWithReflink;
+    }
+
+    public function setDiskMeasuredWithReflink(bool $diskMeasuredWithReflink): void
+    {
+        $this->diskMeasuredWithReflink = $diskMeasuredWithReflink;
         $this->touch();
     }
 
@@ -861,6 +893,17 @@ class Instance implements ResourceEventSource
     public function isSharedStorageEnabled(): bool
     {
         return $this->sharedStorageEnabled;
+    }
+
+    public function getStorageMode(): GameserverStorageMode
+    {
+        return $this->storageMode;
+    }
+
+    public function setStorageMode(GameserverStorageMode $mode): void
+    {
+        $this->storageMode = $mode;
+        $this->touch();
     }
 
     public function setSharedStorageEnabled(bool $sharedStorageEnabled): void

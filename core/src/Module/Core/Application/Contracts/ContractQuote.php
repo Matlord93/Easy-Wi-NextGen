@@ -9,11 +9,15 @@ use App\Module\Core\Application\Billing\PaymentSettings;
 use App\Module\Core\Domain\Entity\ShopProduct;
 use App\Module\Core\Domain\Entity\Template;
 use App\Module\Core\Domain\Enum\ShopProductKind;
+use App\Module\Gameserver\Application\GameserverDepotCache;
+use App\Module\Gameserver\Application\GameserverInstallDirectory;
 use App\Module\Gameserver\Application\GameserverMemoryBudget;
 use App\Module\Gameserver\Application\GameserverSwitchCompatibility;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Repository\ShopCouponRepository;
 use App\Repository\ShopProductVariantRepository;
 use App\Repository\TemplateRepository;
+use Symfony\Contracts\Translation\TranslatorInterface;
 
 final readonly class ContractQuote
 {
@@ -23,6 +27,9 @@ final readonly class ContractQuote
         private PaymentSettings $settings,
         private \App\Repository\SiteRepository $sites,
         private TemplateRepository $templates,
+        private GameserverInstallDirectory $installDirectories,
+        private GameserverDepotCache $depotCache,
+        private TranslatorInterface $translator,
     ) {
     }
 
@@ -124,14 +131,59 @@ final readonly class ContractQuote
         $gameTemplates = $this->gameTemplates($product);
         $templateId = $product->getGameTemplate()?->getId() ?? 0;
         if (ShopProductKind::Gameserver === $product->getKind()) {
+            $quote = array_replace($quote, $this->gameserverStorage($product, $gameTemplates));
             $quote['game_slots'] = $variant?->getSlots() ?? $product->getGameserverSlots();
             if (isset($input['game_template_id'])) {
                 $templateId = self::selectGameTemplateId($gameTemplates, $input['game_template_id']);
             }
         }
-        $quote = array_replace($quote, self::gameResourcesForTemplates($gameTemplates, $ram * 1024));
+        $quote = array_replace($quote, self::gameResourcesForTemplates($gameTemplates, $ram * 1024, $product->getGameserverStorageMode()));
 
         return array_replace($quote, ['domain_action' => $action, 'authinfo_hash' => hash('sha256', $authinfo), 'product_id' => $product->getId() ?? 0, 'kind' => $product->getKind()->value, 'name' => $product->getName(), 'variant' => $variant?->getName() ?? '', 'variant_id' => $variantId, 'billing_mode' => $mode, 'base_monthly_cents' => $price, 'monthly_cents' => 0 === $term ? $period - $discount : $price, 'period_cents' => $period - $discount, 'discount_cents' => $discount, 'coupon' => $couponCode, 'currency' => $this->settings->publicSettings()['currency'], 'term_months' => $term, 'slots' => $variant?->getSlots() ?? (int) ($options['slots'] ?? 32), 'hostname' => $hostname, 'ssh_keys' => $keys, 'cpu' => $cpu, 'ram' => $ram, 'disk' => $disk, 'cpu_percent' => $cpu * 100, 'ram_mib' => $ram * 1024, 'disk_mib' => $disk * 1024, 'template_id' => $templateId, 'node_id' => $product->getProvisioningNode()?->getId() ?? '']);
+    }
+
+    /**
+     * @param list<Template> $templates
+     * @return array{gameserver_storage_mode: string, instance_base_dir?: string}
+     */
+    public function gameserverStorage(ShopProduct $product, array $templates): array
+    {
+        $mode = $product->getGameserverStorageMode();
+        if ($mode !== GameserverStorageMode::Shared) {
+            return ['gameserver_storage_mode' => $mode->value];
+        }
+        $sizeError = $this->newSharedOfferSizeError($product, $templates);
+        if ($sizeError !== null) {
+            throw new \DomainException($sizeError);
+        }
+
+        $node = $product->getProvisioningNode();
+        if ($node === null || $templates === []) {
+            throw new \DomainException('Der gewählte Speicher ist zurzeit nicht verfügbar.');
+        }
+        $baseDir = $this->installDirectories->resolve($node, (string) ($product->getProvisioningOptions()['instance_base_dir'] ?? ''));
+        foreach ($templates as $template) {
+            if (!$this->depotCache->supportsNewSharedStorage($node, $template, $baseDir)) {
+                throw new \DomainException('Der gewählte Speicher ist zurzeit nicht verfügbar.');
+            }
+        }
+
+        return ['gameserver_storage_mode' => $mode->value, 'instance_base_dir' => $baseDir];
+    }
+
+    /** @param list<Template> $templates */
+    public function newSharedOfferSizeError(ShopProduct $product, array $templates): ?string
+    {
+        if ($product->getKind() !== ShopProductKind::Gameserver || $product->getGameserverStorageMode() !== GameserverStorageMode::Shared) {
+            return null;
+        }
+        foreach ($templates as $template) {
+            if (!GameserverDepotCache::allowsNewSharedStorage($template)) {
+                return $this->translator->trans('workspace_shop_gameserver_storage_size_unavailable', ['%game%' => $template->getDisplayName()], 'panel_modules');
+            }
+        }
+
+        return null;
     }
 
     /** @return non-empty-list<'postpaid'|'wallet'|'monthly_prepaid'> */
@@ -187,17 +239,20 @@ final readonly class ContractQuote
         throw new \InvalidArgumentException('Dieses Spiel ist für dieses Angebot nicht freigegeben.');
     }
 
-    /** @return array{runtime_ram_mib: int, port_count: int, game_template_ids?: string} */
-    public function gameResources(ShopProduct $product, int $bookedRamMiB): array
+    /**
+     * @param list<Template>|null $templates
+     * @return array{runtime_ram_mib: int, port_count: int, game_template_ids?: string}
+     */
+    public function gameResources(ShopProduct $product, int $bookedRamMiB, ?array $templates = null): array
     {
-        return self::gameResourcesForTemplates($this->gameTemplates($product), $bookedRamMiB);
+        return self::gameResourcesForTemplates($templates ?? $this->gameTemplates($product), $bookedRamMiB, $product->getGameserverStorageMode());
     }
 
     /**
      * @param list<Template> $templates
      * @return array{runtime_ram_mib: int, port_count: int, game_template_ids?: string}
      */
-    private static function gameResourcesForTemplates(array $templates, int $bookedRamMiB): array
+    private static function gameResourcesForTemplates(array $templates, int $bookedRamMiB, GameserverStorageMode $storageMode): array
     {
         $runtimeRam = $bookedRamMiB;
         $portCount = 0;
@@ -208,7 +263,7 @@ final readonly class ContractQuote
                 $ids[] = $id;
             }
             $runtimeRam = max($runtimeRam, GameserverMemoryBudget::runtimeMiB($bookedRamMiB, JsonMap::strings($template->getInstallResolver())['type'] ?? ''));
-            $portCount = max($portCount, GameserverSwitchCompatibility::requiredPortCount($template));
+            $portCount = max($portCount, GameserverSwitchCompatibility::requiredPortCount($template, $storageMode));
         }
 
         $resources = ['runtime_ram_mib' => $runtimeRam, 'port_count' => $portCount];

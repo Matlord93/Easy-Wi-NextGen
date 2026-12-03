@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Module\Core\Application;
 
+use App\Module\Core\Domain\Enum\ActivityLogMode;
 use App\Module\Gameserver\Application\ConsoleCommandSettings;
 
 /**
@@ -16,6 +17,8 @@ interface AppSettingsServiceInterface extends ConsoleCommandSettings, \Symfony\C
      * @return Settings
      */
     public function getSettings(): array;
+
+    public function getActivityLogMode(): ActivityLogMode;
 
     /**
      * @param array<string, mixed> $input

@@ -7,13 +7,14 @@ namespace App\Module\Gameserver\Application;
 use App\Module\Core\Domain\Entity\Instance;
 use App\Infrastructure\Config\JsonArray;
 use App\Infrastructure\Config\ScalarValue;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Module\Ports\Infrastructure\Repository\PortBlockFinderInterface;
 use App\Repository\MinecraftVersionCatalogRepositoryInterface;
 use App\Repository\SharedStorageTemplateLocatorInterface;
 
 /**
  * @psalm-type SharedPath = array{source:string,target:string,mode:string,readonly:bool,exclude:list<string>}
- * @psalm-type JobPayload = array{ports: array<array-key,int>, port_reservations:list<array{role:string,protocol:string,port:int}>, env_vars:list<array{key:string,value:string}>, secrets:list<array{key:string,placeholder:string}>, shared_paths?:list<SharedPath>, ...<string,string>}
+ * @psalm-type JobPayload = array{ports: array<array-key,int>, port_reservations:list<array{role:string,protocol:string,port:int}>, env_vars:list<array{key:string,value:string}>, secrets:list<array{key:string,placeholder:string}>, shared_paths?:list<SharedPath>, game_depot_cache?:array{steam_app_id?:string,source?:string,platforms:non-empty-list<'linux'|'windows'>,require_reflink?:true}, ...<string,string>}
  */
 final class InstanceJobPayloadBuilder
 {
@@ -28,6 +29,7 @@ final class InstanceJobPayloadBuilder
         ?MinecraftCatalogService $minecraftCatalogService = null,
         ?MinecraftJavaVersionResolver $minecraftJavaVersionResolver = null,
         ?JavaBinaryConfig $javaBinaryConfig = null,
+        private readonly GameserverDepotCache $depotCache = new GameserverDepotCache(),
     ) {
         $this->managedCatalogAvailable = $minecraftCatalogService !== null;
         $this->minecraftCatalogService = $minecraftCatalogService ?? new MinecraftCatalogService(new class () implements MinecraftVersionCatalogRepositoryInterface {
@@ -78,10 +80,14 @@ final class InstanceJobPayloadBuilder
     /**
      * @return JobPayload
      */
-    public function buildSniperInstallPayload(Instance $instance, bool $useSharedStorage = false, ?string $targetVersion = null): array
+    public function buildSniperInstallPayload(Instance $instance, bool $useSharedStorage = false, ?string $targetVersion = null, bool $allowDepotCache = false): array
     {
         $payload = $this->buildBasePayload($instance, targetVersion: $targetVersion);
-        if ($useSharedStorage) {
+        if ($allowDepotCache && ($recipe = $this->depotCache->recipeFor($instance, $payload['env_vars'], $targetVersion)) !== null) {
+            $payload[GameserverDepotCache::PAYLOAD_KEY] = $recipe;
+        } elseif ($allowDepotCache && $instance->getStorageMode() === GameserverStorageMode::Shared) {
+            throw new \RuntimeException('GAMESERVER_SHARED_STORAGE_UNAVAILABLE');
+        } elseif ($useSharedStorage && $instance->getStorageMode() === GameserverStorageMode::Auto) {
             $template = $instance->getTemplate();
             $sharedTemplate = $template->supportsSharedStorage()
                 ? $template
@@ -105,6 +111,14 @@ final class InstanceJobPayloadBuilder
     {
         $payload = $this->buildBasePayload($instance, true, $targetVersion, $targetBuildId);
 
+        if ($instance->getStorageMode() === GameserverStorageMode::Shared) {
+            $recipe = $targetBuildId === null ? $this->depotCache->recipeFor($instance, $payload['env_vars'], $targetVersion) : null;
+            if ($recipe === null) {
+                throw new \DomainException('GAMESERVER_SHARED_STORAGE_UNAVAILABLE');
+            }
+            $payload[GameserverDepotCache::PAYLOAD_KEY] = $recipe;
+        }
+
         if ($targetBuildId !== null) {
             $payload['target_build_id'] = $targetBuildId;
         }
@@ -116,12 +130,48 @@ final class InstanceJobPayloadBuilder
     }
 
     /**
+     * @return array{base_dir:string, install_path:string, template_id:string, game_key:string, steam_app_id:string, gameserver_storage_mode:'shared',
+     *     agent_id:string, node_id:string, customer_id:string, instance_id:string, installed_build_id:string|null,
+     *     game_depot_cache:array{steam_app_id?:string,source?:string,platforms:non-empty-list<'linux'|'windows'>,require_reflink?:true}}|null
+     */
+    public function buildDepotRefreshPayload(Instance $instance): ?array
+    {
+        if ($instance->getStorageMode() !== GameserverStorageMode::Shared
+            || ($instanceId = $instance->getId()) === null || ($customerId = $instance->getCustomer()->getId()) === null
+            || ($templateId = $instance->getTemplate()->getId()) === null || ($baseDir = $instance->getInstanceBaseDir()) === null
+            || ($installPath = $instance->getInstallPath()) === null
+            || ($recipe = $this->depotCache->recipeFor($instance, $this->buildEnvVars($instance, null, null))) === null) {
+            return null;
+        }
+
+        $agentId = $instance->getNode()->getId();
+
+        return [
+            'agent_id' => $agentId,
+            'node_id' => $agentId,
+            'customer_id' => (string) $customerId,
+            'instance_id' => (string) $instanceId,
+            'template_id' => (string) $templateId,
+            'game_key' => $instance->getTemplate()->getGameKey(),
+            'steam_app_id' => (string) $instance->getTemplate()->getSteamAppId(),
+            'install_path' => $installPath,
+            'base_dir' => $baseDir,
+            'installed_build_id' => $instance->getInstalledBuildId(),
+            'gameserver_storage_mode' => 'shared',
+            'game_depot_cache' => $recipe,
+        ];
+    }
+
+    /**
      * @return JobPayload&array{config_files:list<array{path:string,content_base64:string}>}
      */
     public function buildRuntimePayload(Instance $instance): array
     {
         $payload = $this->buildBasePayload($instance, false);
         $payload['config_files'] = $this->buildConfigOverridePayload($instance);
+        if ($instance->getStorageMode() === GameserverStorageMode::Shared && SatisfactoryPorts::usesManagedPorts($instance)) {
+            $payload['satisfactory_shared_stop_policy'] = 'true';
+        }
 
         return $payload;
     }
@@ -135,6 +185,7 @@ final class InstanceJobPayloadBuilder
         $lockedVersion = $instance->getLockedVersion();
         $installVersion = $targetVersion ?? $lockedVersion;
         $installBuild = $targetBuild ?? ($targetVersion === null || $targetVersion === $lockedVersion ? $instance->getLockedBuildId() : null);
+        $portPayload = $this->buildPortPayload($instance);
         $payload = [
             'instance_id' => (string) ($instance->getId() ?? ''),
             'customer_id' => (string) $instance->getCustomer()->getId(),
@@ -152,11 +203,16 @@ final class InstanceJobPayloadBuilder
             'disk_limit' => (string) $instance->getDiskLimit(),
             'install_command' => $this->templateInstallResolver->resolveInstallCommand($instance, $targetVersion, $targetBuild),
             'update_command' => $this->templateInstallResolver->resolveUpdateCommand($instance),
-            'start_params' => \App\Module\Gameserver\Application\Configuration\GameSetupProfiles::startupParameters($instance),
-            'required_ports' => implode(',', array_column(MinecraftPortPlan::forInstance($instance), 'name')),
+            'start_params' => \App\Module\Gameserver\Application\Configuration\GameSetupProfiles::startupParameters($instance, $portPayload['port_reservations']),
             'env_vars' => $this->buildEnvVars($instance, $installVersion, $installBuild),
             'secrets' => $this->buildSecretPlaceholders($instance),
-        ];
+        ] + WineSharedConfiguration::payload($instance);
+        $payload += $this->depotCache->dedicatedArchivePayload(
+            $instance,
+            $payload['env_vars'],
+            pinned: $install && ($installVersion !== null || $installBuild !== null),
+            runtime: !$install,
+        );
         $payload['shared_runtime_mode'] = $this->resolveSharedRuntimeMode($template->getGameKey(), $template->getSharedPaths());
 
         if (($value = $instance->getInstanceBaseDir()) !== null) {
@@ -166,9 +222,21 @@ final class InstanceJobPayloadBuilder
             $payload['install_path'] = $value;
         }
 
-        $payload = array_merge($payload, $this->buildPortPayload($instance));
+        $payload = array_merge($payload, $portPayload);
         if (SevenDaysToDiePorts::usesDefaultConfig($template)) {
             $payload['seven_days_to_die_managed_ports'] = 'true';
+        }
+        if (FiveMSharedConfiguration::usesManagedStartup($instance)) {
+            $payload['five_m_managed_config'] = 'true';
+        }
+        if (WindroseSharedConfiguration::usesManagedStartup($instance)) {
+            $payload['windrose_managed_config'] = 'true';
+        } elseif (WindroseSharedConfiguration::usesWineStartup($instance)) {
+            $payload['windrose_wine_managed_config'] = 'true';
+        }
+        if (BohemiaSharedConfiguration::usesManagedStartup($instance)) {
+            $payload['bohemia_shared_config'] = 'true';
+            $payload['bohemia_player_limit'] = (string) $instance->getCurrentSlots();
         }
 
         $payload['autostart'] = 'false';
@@ -311,21 +379,14 @@ final class InstanceJobPayloadBuilder
     }
 
     /**
-     * @return array{ports:array<array-key,int>,port_reservations:list<array{role:string,protocol:string,port:int}>}
+     * @return array{required_ports:string,ports:array<array-key,int>,port_reservations:list<array{role:string,protocol:string,port:int}>}
      */
     private function buildPortPayload(Instance $instance): array
     {
-        $portBlock = $this->portBlockRepository->findByInstance($instance);
-        if ($portBlock === null) {
-            return [
-                'ports' => [],
-                'port_reservations' => [],
-            ];
-        }
-
-        $requiredPorts = MinecraftPortPlan::forInstance($instance);
+        $blockPorts = $this->portBlockRepository->findByInstance($instance)?->getPorts();
+        $requiredPorts = MinecraftPortPlan::forInstance($instance, $blockPorts === null ? null : count($blockPorts));
         // The block can reserve additional ports for other games on this server.
-        $ports = array_slice($portBlock->getPorts(), 0, count($requiredPorts));
+        $ports = array_slice($blockPorts ?? [], 0, count($requiredPorts));
         $reservations = [];
         foreach ($requiredPorts as $index => $definition) {
             if (!isset($ports[$index])) {
@@ -339,9 +400,19 @@ final class InstanceJobPayloadBuilder
             ];
         }
 
+        $template = $instance->getTemplate();
+        $reservations = MinecraftPortPlan::withBedrockSignaling($template, $reservations);
+        $reservations = MinecraftPortPlan::withHl2dmRcon($template, $reservations);
+        $reservations = SevenDaysToDiePorts::withTcpServices($template, $reservations, $instance->getStorageMode());
+        $reservations = SquadSharedConfiguration::withAdditionalProtocols($instance, $reservations);
+        $reservations = ConanEnhancedSharedConfiguration::withModDownloadPort($instance, $reservations);
+        $reservations = FiveMSharedConfiguration::withTcpEndpoint($instance, $reservations);
+        $reservations = WindroseSharedConfiguration::withTcpGamePort($instance, $reservations);
+
         return [
+            'required_ports' => implode(',', array_column($requiredPorts, 'name')),
             'ports' => $ports,
-            'port_reservations' => SevenDaysToDiePorts::withTcpServices($instance->getTemplate(), MinecraftPortPlan::withBedrockSignaling($instance->getTemplate(), $reservations)),
+            'port_reservations' => ArkSharedConfiguration::withPeerPort($instance, SatisfactoryPorts::withTcpServices($instance, $reservations)),
         ];
     }
 

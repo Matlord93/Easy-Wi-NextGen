@@ -4,6 +4,14 @@ declare(strict_types=1);
 
 namespace App\Module\Core\Application;
 
+use App\Module\Core\Domain\Entity\Template;
+use App\Module\Gameserver\Application\ArkSharedConfiguration;
+use App\Module\Gameserver\Application\BohemiaSharedConfiguration;
+use App\Module\Gameserver\Application\ConanEnhancedSharedConfiguration;
+use App\Module\Gameserver\Application\Configuration\SourceServerSetup;
+use App\Module\Gameserver\Application\HytaleSharedConfiguration;
+use App\Module\Gameserver\Application\WindroseSharedConfiguration;
+
 /**
  * @psalm-type TemplateSeed = array{
  *     game_key: string,
@@ -31,6 +39,104 @@ namespace App\Module\Core\Application;
  */
 final class GameTemplateSeedCatalog
 {
+    /**
+     * Select only official depot-only recipes whose persisted install behavior is unchanged.
+     *
+     * @return array{steam_app_id: int, platforms: non-empty-list<'linux'|'windows'>}|null
+     */
+    public function trustedDepotCacheRecipe(Template $template, bool $requireCanonicalStart = false): ?array
+    {
+        $steamAppId = $template->getSteamAppId();
+        if ($steamAppId === null || $template->getSniperProfile() !== 'steam'
+            || $template->getInstallResolver() !== [] || !in_array('linux', $template->getSupportedOs(), true)) {
+            return null;
+        }
+
+        $gameKey = $template->getGameKey();
+        if (in_array($gameKey, ['v_rising', 'enshrouded'], true)) {
+            return $requireCanonicalStart && $this->matchesOfficialArchiveTemplate($template)
+                ? ['steam_app_id' => $steamAppId, 'platforms' => ['windows']]
+                : null;
+        }
+        if (in_array($gameKey, ['dayz', 'arma3'], true)) {
+            return null;
+        }
+        if ($requireCanonicalStart && in_array($gameKey, ['satisfactory', 'valheim', 'project_zomboid'], true)) {
+            $requiredPorts = $template->getRequiredPorts();
+            if (count($requiredPorts) !== 2 || array_column($requiredPorts, 'name') !== ['game', 'query']) {
+                return null;
+            }
+            if ($gameKey !== 'satisfactory' && array_column($requiredPorts, 'protocol') !== ['udp', 'udp']) {
+                return null;
+            }
+        }
+        if ($requireCanonicalStart && in_array($gameKey, ['ark', 'seven_days_to_die', 'squad'], true)) {
+            $requiredPorts = $template->getRequiredPorts();
+            if (array_column($requiredPorts, 'name') !== ['game', 'query', 'rcon']
+                || array_column($requiredPorts, 'protocol') !== ['udp', 'udp', 'tcp']) {
+                return null;
+            }
+        }
+        if ($requireCanonicalStart && $gameKey === 'conan_exiles' && !ConanEnhancedSharedConfiguration::matchesStockRuntime($template)) {
+            return null;
+        }
+        if ($requireCanonicalStart && $gameKey === 'ark' && !ArkSharedConfiguration::matchesStockRuntime($template)) {
+            return null;
+        }
+        // The native L4D2 seed downloads Windows content before the Linux depot.
+        $platforms = $gameKey === 'l4d2' ? ['windows', 'linux'] : ['linux'];
+        $depotCommands = [];
+        foreach ($platforms as $platform) {
+            $platformOption = $gameKey === 'l4d2' ? ' +@sSteamCmdForcePlatformType '.$platform : '';
+            $depotCommands[] = 'steamcmd +force_install_dir {{INSTANCE_DIR}} +login {{STEAM_LOGIN}}'.$platformOption.' +app_update '.$steamAppId.' +quit';
+        }
+        $updateCommand = implode(' && ', $depotCommands);
+        $installCommand = str_replace(' +quit', ' validate +quit', $updateCommand);
+        if ($template->getInstallCommand() !== $installCommand || $template->getUpdateCommand() !== $updateCommand) {
+            return null;
+        }
+
+        foreach ($this->listTemplates() as $seed) {
+            if ($seed['game_key'] === $gameKey && $seed['steam_app_id'] === $steamAppId
+                && $seed['sniper_profile'] === 'steam' && $seed['install_resolver'] === []
+                && in_array('linux', $seed['supported_os'] ?? ['linux'], true)
+                && $seed['install_command'] === $installCommand && $seed['update_command'] === $updateCommand
+                && (!$requireCanonicalStart || in_array($gameKey, ['ark', 'conan_exiles'], true)
+                    || trim($seed['start_params']) === trim($template->getStartParams()))) {
+                return ['steam_app_id' => $steamAppId, 'platforms' => $platforms];
+            }
+        }
+
+        return null;
+    }
+
+    public function matchesOfficialArchiveTemplate(Template $template): bool
+    {
+        if ($template->getInstallResolver() !== [] || !in_array('linux', $template->getSupportedOs(), true)) {
+            return false;
+        }
+        if ($template->getGameKey() === 'windrose') {
+            return WindroseSharedConfiguration::matchesStockRuntime($template)
+                && WindroseSharedConfiguration::matchesStockSteamCommands($template);
+        }
+        $ports = $template->getRequiredPorts();
+        foreach ($this->listTemplates() as $seed) {
+            if ($seed['game_key'] === $template->getGameKey()
+                && $seed['steam_app_id'] === $template->getSteamAppId()
+                && $seed['sniper_profile'] === $template->getSniperProfile()
+                && $seed['install_command'] === $template->getInstallCommand()
+                && $seed['update_command'] === $template->getUpdateCommand()
+                && (trim($seed['start_params']) === trim($template->getStartParams())
+                    || BohemiaSharedConfiguration::matchesStockRuntime($template))
+                && array_column($seed['required_ports'], 'name') === array_column($ports, 'name')
+                && array_column($seed['required_ports'], 'protocol') === array_column($ports, 'protocol')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /**
      * @return list<TemplateSeed>
      */
@@ -158,7 +264,7 @@ final class GameTemplateSeedCatalog
                     ['name' => 'query', 'label' => 'Query', 'protocol' => 'udp'],
                     ['name' => 'rcon', 'label' => 'RCON', 'protocol' => 'tcp'],
                 ],
-                '{{INSTANCE_DIR}}/ShooterGameServer TheIsland?SessionName={{SERVER_NAME}}?Port={{PORT_GAME}}?QueryPort={{PORT_QUERY}}?RCONPort={{PORT_RCON}}?MaxPlayers=70?listen -log',
+                ArkSharedConfiguration::NATIVE_START,
                 [
                     ['key' => 'SERVER_NAME', 'value' => 'Easy-Wi ARK'],
                     ['key' => 'ADMIN_PASSWORD', 'value' => 'change-me'],
@@ -341,7 +447,7 @@ final class GameTemplateSeedCatalog
                     ['name' => 'game', 'label' => 'Game', 'protocol' => 'udp'],
                     ['name' => 'query', 'label' => 'Query', 'protocol' => 'udp'],
                 ],
-                '{{INSTANCE_DIR}}/DayZServer_x64 -config=serverDZ.cfg -port={{PORT_GAME}}',
+                '{{INSTANCE_DIR}}/DayZServer -config=serverDZ.cfg -port={{PORT_GAME}}',
                 [
                     ['key' => 'SERVER_NAME', 'value' => 'Easy-Wi DayZ'],
                 ],
@@ -651,7 +757,7 @@ final class GameTemplateSeedCatalog
                     ['name' => 'game', 'label' => 'Game', 'protocol' => 'udp'],
                     ['name' => 'query', 'label' => 'Query', 'protocol' => 'udp'],
                 ],
-                '{{INSTANCE_DIR}}/ConanSandboxServer -log -Port={{PORT_GAME}} -QueryPort={{PORT_QUERY}}',
+                ConanEnhancedSharedConfiguration::NATIVE_START,
                 [
                     ['key' => 'SERVER_NAME', 'value' => 'Easy-Wi Conan Exiles'],
                 ],
@@ -715,7 +821,7 @@ final class GameTemplateSeedCatalog
                     [
                         'path' => 'server.cfg',
                         'description' => 'Server configuration',
-                        'contents' => "hostname=\"{{SERVER_NAME}}\"\nmaxPlayers=40;\n",
+                        'contents' => "hostname=\"{{SERVER_NAME}}\";\nmaxPlayers=40;\n",
                     ],
                 ],
                 [
@@ -984,7 +1090,7 @@ final class GameTemplateSeedCatalog
                     ['name' => 'query', 'label' => 'Query', 'protocol' => 'udp'],
                     ['name' => 'rcon', 'label' => 'RCON', 'protocol' => 'tcp'],
                 ],
-                '{{INSTANCE_DIR}}/srcds_run -game hl2mp -port {{PORT_GAME}} +sv_queryport {{PORT_QUERY}} +rcon_port {{PORT_RCON}} +map dm_lockdown +maxplayers {{MAX_PLAYERS}} +hostname "{{SERVER_NAME}}" +rcon_password "{{RCON_PASSWORD}}" +sv_password "{{SERVER_PASSWORD}}" -authkey {{AUTHKEY}} +host_workshop_map {{WORKSHOP_MAP}}',
+                SourceServerSetup::HL2DM_LINUX_START,
                 [
                     ['key' => 'SERVER_NAME', 'value' => 'Easy-Wi HL2DM'],
                     ['key' => 'MAX_PLAYERS', 'value' => '24'],
@@ -1368,9 +1474,9 @@ final class GameTemplateSeedCatalog
                 null,
                 null,
                 [
-                    ['name' => 'game', 'label' => 'Game', 'protocol' => 'tcp'],
+                    ['name' => 'game', 'label' => 'Game (QUIC)', 'protocol' => 'udp'],
                 ],
-                'java $( (({{USE_AOT_CACHE}})) && printf %s "-XX:AOTCache=Server/HytaleServer.aot" ) -Xms128M $( (({{SERVER_MEMORY}})) && printf %s "-Xmx{{SERVER_MEMORY}}M" ) -jar Server/HytaleServer.jar $( (({{HYTALE_ALLOW_OP}})) && printf %s "--allow-op" ) $( (({{HYTALE_ACCEPT_EARLY_PLUGINS}})) && printf %s "--accept-early-plugins" ) $( (({{DISABLE_SENTRY}})) && printf %s "--disable-sentry" ) --auth-mode {{HYTALE_AUTH_MODE}} --assets Assets.zip --bind 0.0.0.0:{{PORT_GAME}}',
+                HytaleSharedConfiguration::STOCK_START,
                 [
                     ['key' => 'SERVER_MEMORY', 'value' => '2048'],
                     ['key' => 'USE_AOT_CACHE', 'value' => '1'],
@@ -1385,9 +1491,11 @@ final class GameTemplateSeedCatalog
                 [],
                 [],
                 $fastdl,
-                'cd {{INSTANCE_DIR}} && curl -L -o hytale-downloader.zip https://downloader.hytale.com/hytale-downloader.zip && unzip -o hytale-downloader.zip -d hytale-downloader && rm -f hytale-downloader.zip && mv hytale-downloader/hytale-downloader-linux-amd64 hytale-downloader/hytale-downloader-linux && chmod 555 hytale-downloader/hytale-downloader-linux && ./hytale-downloader/hytale-downloader-linux install --patchline {{HYTALE_PATCHLINE}} && latest_zip=$(ls -1t *.zip | head -n1) && unzip -o "$latest_zip" && rm -f "$latest_zip"',
-                'cd {{INSTANCE_DIR}} && ./hytale-downloader/hytale-downloader-linux install --patchline {{HYTALE_PATCHLINE}} && latest_zip=$(ls -1t *.zip | head -n1) && unzip -o "$latest_zip" && rm -f "$latest_zip"',
+                self::hytaleDownloadCommand(true),
+                self::hytaleDownloadCommand(false),
                 [],
+                [],
+                ['linux'],
             ),
             $this->template(
                 'ark_windows',
@@ -1539,12 +1647,14 @@ final class GameTemplateSeedCatalog
                     ['name' => 'game_tcp', 'label' => 'Game (TCP)', 'protocol' => 'tcp'],
                 ],
                 '{{INSTANCE_DIR}}/run.sh +exec server.cfg',
-                [],
+                [
+                    ['key' => 'MAX_PLAYERS', 'value' => '16'],
+                ],
                 [
                     [
                         'path' => 'server.cfg',
                         'description' => 'Base FXServer configuration',
-                        'contents' => "endpoint_add_tcp \"0.0.0.0:{{PORT_GAME_TCP}}\"\nendpoint_add_udp \"0.0.0.0:{{PORT_GAME_UDP}}\"\nsv_hostname \"Easy-Wi FiveM\"\n",
+                        'contents' => "endpoint_add_tcp \"0.0.0.0:{{PORT_GAME_TCP}}\"\nendpoint_add_udp \"0.0.0.0:{{PORT_GAME_UDP}}\"\nsv_hostname \"Easy-Wi FiveM\"\nsv_maxclients {{MAX_PLAYERS}}\nsv_licenseKey \"\"\n",
                     ],
                 ],
                 [],
@@ -1563,30 +1673,34 @@ final class GameTemplateSeedCatalog
                     ['name' => 'game', 'label' => 'Game', 'protocol' => 'udp'],
                     ['name' => 'beacon', 'label' => 'Beacon (Invite)', 'protocol' => 'udp'],
                 ],
-                "cd {{INSTANCE_DIR}} && xvfb-run --auto-servernum --server-args='-screen 0 1024x768x24' env WINE_NO_STRICT_PROT=1 taskset -c 0-11 wine R5/Binaries/Win64/WindroseServer-Win64-Shipping.exe -nullrhi -log",
+                WindroseSharedConfiguration::WINE_START,
                 [
                     ['key' => 'MAX_PLAYERS', 'value' => '8'],
                 ],
                 [
                     [
                         'path' => 'R5/ServerDescription.json',
-                        'description' => 'Windrose server configuration (generated after first start)',
-                        'contents' => "{
-  \"ServerName\": \"Easy-Wi Windrose\",
-  \"MaxPlayerCount\": {{MAX_PLAYERS}},
-  \"IsPasswordProtected\": false,
-  \"Password\": \"\",
-  \"UseDirectConnection\": true,
-  \"DirectConnectionServerPort\": {{PORT_GAME}},
-  \"BeaconPort\": {{PORT_BEACON}}
+                        'description' => 'Windrose server configuration',
+                        'contents' => <<<'JSON'
+{
+  "Version": 1,
+  "ServerDescription_Persistent": {
+    "ServerName": "Easy-Wi Windrose",
+    "MaxPlayerCount": {{MAX_PLAYERS}},
+    "IsPasswordProtected": false,
+    "Password": "",
+    "UseDirectConnection": true,
+    "DirectConnectionServerPort": {{PORT_GAME}},
+    "CanLaunchMultipleServerInstances": true
+  }
 }
-",
+JSON,
                     ],
                 ],
                 [],
                 $fastdl,
-                'bash -lc "set -e; steamcmd +force_install_dir {{INSTANCE_DIR}} +login {{STEAM_LOGIN}} +app_update 4129620 validate +quit; cd {{INSTANCE_DIR}}; export WINEPREFIX=\"{{INSTANCE_DIR}}/.wine\" WINEARCH=win64 WINEDEBUG=-all; if [ ! -d \"$WINEPREFIX\" ]; then wineboot --init >/dev/null 2>&1 || true; wineserver -w >/dev/null 2>&1 || true; fi; if [ ! -f R5/ServerDescription.json ]; then timeout 30s xvfb-run --auto-servernum --server-args=\"-screen 0 1024x768x24\" env WINE_NO_STRICT_PROT=1 taskset -c 0-11 wine R5/Binaries/Win64/WindroseServer-Win64-Shipping.exe -nullrhi -log >/dev/null 2>&1 || true; fi"',
-                'steamcmd +force_install_dir {{INSTANCE_DIR}} +login {{STEAM_LOGIN}} +app_update 4129620 +quit',
+                WindroseSharedConfiguration::WINE_INSTALL,
+                WindroseSharedConfiguration::WINE_UPDATE,
                 [],
                 [],
                 ['linux'],
@@ -1717,6 +1831,22 @@ final class GameTemplateSeedCatalog
         unset($sourceTemplate);
 
         return $templates;
+    }
+
+    private static function hytaleDownloadCommand(bool $install): string
+    {
+        $command = 'set -eu; cd -- {{arg:INSTANCE_DIR}}; umask 077; tmp=$(mktemp -d .hytale-download-XXXXXXXX);'
+            .' trap \'rm -rf -- "$tmp"\' 0;';
+        if ($install) {
+            $command .= ' curl -fsSL --proto \'=https\' --proto-redir \'=https\' -o "$tmp/downloader.zip" https://downloader.hytale.com/hytale-downloader.zip;'
+                .' mkdir -p hytale-downloader;'
+                .' unzip -p "$tmp/downloader.zip" hytale-downloader-linux-amd64 > "$tmp/downloader";'
+                .' install -m 700 "$tmp/downloader" hytale-downloader/hytale-downloader-linux;';
+        }
+
+        return $command.' ./hytale-downloader/hytale-downloader-linux -patchline {{arg:HYTALE_PATCHLINE}} -download-path "$PWD/$tmp/game.zip"'
+            .' -credentials-path "$PWD/.hytale-downloader-credentials.json" -skip-update-check;'
+            .' unzip -o "$tmp/game.zip"; test -s Server/HytaleServer.jar; test -s Assets.zip';
     }
 
     /**

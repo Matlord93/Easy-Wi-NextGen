@@ -158,6 +158,8 @@ services:
       - '../src/Kernel.php'
       # Voice owns TS3/TS6. Ignore obsolete classes left by an overlay update.
       - '../src/Module/Teamspeak/'
+      # The core event subscriber owns API errors, including on installations updated in place.
+      - '../src/Module/Core/UI/Exception/'
 
   App\Module\Core\Application\Scheduler\ScheduleHandlerRegistry:
     arguments:
@@ -488,3 +490,8 @@ services:
     arguments:
       $httpClient: '@http_client'
       $githubToken: '%app.core_update_token%'
+
+  App\Module\Core\Application\Webhook\OutboundWebhookTransport:
+    arguments:
+      # Use an unlogged transport because callback URLs can contain credentials.
+      $client: null

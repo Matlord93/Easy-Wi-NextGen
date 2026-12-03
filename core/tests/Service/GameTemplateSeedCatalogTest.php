@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Tests\Service;
 
 use App\Module\Core\Application\GameTemplateSeedCatalog;
+use App\Module\Core\Domain\Entity\Template;
 use PHPUnit\Framework\TestCase;
 
 final class GameTemplateSeedCatalogTest extends TestCase
@@ -24,6 +25,66 @@ final class GameTemplateSeedCatalogTest extends TestCase
                 $this->templates[$key] = $tpl;
             }
         }
+    }
+
+    public function testSelectsNativeSourceDepotRecipesWithTheirPlatformOrder(): void
+    {
+        $cs2 = $this->createDepotTemplate('cs2');
+        $cs2->setStartParams($cs2->getStartParams().' +exec custom.cfg');
+        self::assertSame(['steam_app_id' => 730, 'platforms' => ['linux']], $this->catalog->trustedDepotCacheRecipe($cs2));
+        self::assertSame(
+            ['steam_app_id' => 222860, 'platforms' => ['windows', 'linux']],
+            $this->catalog->trustedDepotCacheRecipe($this->createDepotTemplate('l4d2')),
+        );
+    }
+
+    public function testSkipsCustomInstallersAndUnsupportedTemplates(): void
+    {
+        foreach (['cs2_windows', 'windrose', 'fivem', 'hytale', 'minecraft_vanilla_all'] as $gameKey) {
+            self::assertNull($this->catalog->trustedDepotCacheRecipe($this->createDepotTemplate($gameKey)));
+        }
+
+        $cs2 = $this->createDepotTemplate('cs2');
+        $cs2->setGameKey('unrecognized_custom');
+        self::assertNull($this->catalog->trustedDepotCacheRecipe($cs2));
+
+        $cs2 = $this->createDepotTemplate('cs2');
+        $cs2->setInstallCommand(str_replace('{{STEAM_LOGIN}}', 'operator', $cs2->getInstallCommand()));
+        self::assertNull($this->catalog->trustedDepotCacheRecipe($cs2));
+
+        $cs2 = $this->createDepotTemplate('cs2');
+        $cs2->setUpdateCommand($cs2->getUpdateCommand().' && echo custom');
+        self::assertNull($this->catalog->trustedDepotCacheRecipe($cs2));
+    }
+
+    private function createDepotTemplate(string $gameKey): Template
+    {
+        foreach ($this->catalog->listTemplates() as $seed) {
+            if ($seed['game_key'] !== $gameKey) {
+                continue;
+            }
+
+            return new Template(
+                gameKey: $gameKey,
+                displayName: $seed['display_name'],
+                description: null,
+                steamAppId: $seed['steam_app_id'],
+                sniperProfile: $seed['sniper_profile'],
+                requiredPorts: [],
+                startParams: $seed['start_params'],
+                envVars: [],
+                configFiles: [],
+                pluginPaths: [],
+                fastdlSettings: [],
+                installCommand: $seed['install_command'],
+                updateCommand: $seed['update_command'],
+                installResolver: $seed['install_resolver'],
+                allowedSwitchFlags: [],
+                supportedOs: $seed['supported_os'] ?? (str_ends_with($gameKey, '_windows') ? ['windows'] : ['linux']),
+            );
+        }
+
+        self::fail('Unknown template '.$gameKey);
     }
 
     // -------------------------------------------------------------------------
@@ -157,16 +218,14 @@ final class GameTemplateSeedCatalogTest extends TestCase
         self::assertContains('MAX_PLAYERS', $keys, 'Bedrock env_vars should include MAX_PLAYERS');
     }
 
-    public function testWindroseLinuxInstallCommandKeepsEscapedBashQuotes(): void
+    public function testWindroseLinuxInstallAndUpdateSelectTheWindowsSteamDepot(): void
     {
         $command = (string) ($this->templates['windrose']['install_command'] ?? '');
+        $update = (string) ($this->templates['windrose']['update_command'] ?? '');
 
-        self::assertStringStartsWith('bash -lc "set -e;', $command);
-        self::assertStringEndsWith('fi"', $command);
-        self::assertStringContainsString('WINEARCH=win64', $command);
-        self::assertStringContainsString('WINEPREFIX=\"{{INSTANCE_DIR}}/.wine\"', $command);
-        self::assertStringContainsString('--server-args=\"-screen 0 1024x768x24\"', $command);
-        self::assertStringNotContainsString("bash -lc 'set -e;", $command);
+        $steamCommand = 'steamcmd +@sSteamCmdForcePlatformType windows +force_install_dir {{INSTANCE_DIR}} +login {{STEAM_LOGIN}} +app_update 4129620';
+        self::assertSame($steamCommand.' validate +quit', $command);
+        self::assertSame($steamCommand.' +quit', $update);
     }
 
     // -------------------------------------------------------------------------

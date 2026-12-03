@@ -128,7 +128,7 @@
                 </div>
 
                 {# Version lock #}
-                <div style="border:1px solid var(--ng-border);border-radius:8px;background:var(--ng-surface-soft);padding:0.75rem">
+                <div id="gs-version-lock-card" style="border:1px solid var(--ng-border);border-radius:8px;background:var(--ng-surface-soft);padding:0.75rem" hidden>
                     <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem">
                         <span style="font-size:0.75rem;font-weight:600;color:var(--ng-text)">{{ t('customer_instance_version_lock', page_locale()) }}</span>
                         <span id="gs-version-lock-status" style="font-size:0.625rem;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;color:var(--ng-text-muted)">{{ t('disabled', page_locale()) }}</span>

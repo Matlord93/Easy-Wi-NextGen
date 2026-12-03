@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Module\Core\Application;
 
+use App\Module\Core\Application\Contracts\ContractQuote;
 use App\Module\Core\Application\Billing\BillingSettings;
 use App\Module\Core\Application\Billing\InvoiceArchiveManager;
 use App\Module\Core\Application\Billing\InvoiceDocumentService;
@@ -28,7 +29,7 @@ use Symfony\Component\HttpFoundation\Request;
 
 final readonly class ShopCheckoutService
 {
-    public function __construct(private EntityManagerInterface $em, private ShopProductVariantRepository $variants, private ShopCouponRepository $coupons, private ShopOrderRepository $orders, private PaymentSettings $payments, private BillingSettings $billing, private InvoiceLayoutRenderer $layouts, private InvoiceDocumentService $documents, private InvoiceArchiveManager $archives, private AuditLoggerInterface $audit)
+    public function __construct(private EntityManagerInterface $em, private ShopProductVariantRepository $variants, private ShopCouponRepository $coupons, private ShopOrderRepository $orders, private PaymentSettings $payments, private BillingSettings $billing, private InvoiceLayoutRenderer $layouts, private InvoiceDocumentService $documents, private InvoiceArchiveManager $archives, private AuditLoggerInterface $audit, private ContractQuote $contractQuote)
     {
     }
 
@@ -66,7 +67,7 @@ final readonly class ShopCheckoutService
             }
         }
 
-        return ['name' => $product->getName(), 'variant' => $variant?->getName() ?? '', 'variant_id' => $variantId, 'months' => $months, 'monthly_cents' => $price, 'subtotal_cents' => $subtotal, 'discount_cents' => $discount, 'total_cents' => $subtotal - $discount, 'coupon' => $code, 'currency' => $this->payments->publicSettings()['currency'], 'subscription' => $subscription,
+        return $this->contractQuote->gameserverStorage($product, [$product->getTemplate()]) + ['name' => $product->getName(), 'variant' => $variant?->getName() ?? '', 'variant_id' => $variantId, 'months' => $months, 'monthly_cents' => $price, 'subtotal_cents' => $subtotal, 'discount_cents' => $discount, 'total_cents' => $subtotal - $discount, 'coupon' => $code, 'currency' => $this->payments->publicSettings()['currency'], 'subscription' => $subscription,
             'cpu' => $cpu, 'ram' => $ram, 'disk' => $disk, 'cpu_percent' => $cpu * 100, 'ram_mib' => $ram * 1024, 'disk_mib' => $disk * 1024, 'game_slots' => $variant?->getSlots() ?? $product->getGameserverSlots(), 'template_id' => $product->getTemplate()->getId() ?? 0, 'node_id' => $product->getNode()->getId()];
     }
 

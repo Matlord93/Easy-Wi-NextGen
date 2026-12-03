@@ -1,0 +1,65 @@
+{% extends 'admin/base.html.twig' %}
+
+{% set pageTitle = titleKey|trans({}, 'permission_groups') %}
+
+{% block content %}
+    <div class="pm-workspace">
+        <header class="pm-page-head">
+            <h1>{{ pageTitle }}</h1>
+        </header>
+
+        <section class="ng-data-card">
+            <div class="ng-data-card__body--flush">
+                <div class="cust-ws-table-wrap">
+                    <table class="cust-table" aria-label="{{ pageTitle }}" data-staff-inventory="{{ route }}">
+                        <thead>
+                            <tr>
+                                {% for label in columns %}
+                                    <th scope="col">{{ label|trans({}, 'permission_groups') }}</th>
+                                {% endfor %}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for row in rows %}
+                                <tr>
+                                    {% for field, cell in row %}
+                                        <td>
+                                            {% if field == 'enabled' and cell is not null %}
+                                                {{ (cell ? 'inventory.enabled' : 'inventory.disabled')|trans({}, 'permission_groups') }}
+                                            {% elseif field in ['status', 'kind', 'deployment', 'invoice_status', 'order_status', 'contract_status', 'backup_status', 'resource_type'] and cell is not null %}
+                                                {% set key = 'inventory.' ~ field ~ '.' ~ cell %}
+                                                {% set label = key|trans({}, 'permission_groups') %}
+                                                {{ label == key ? 'inventory.unknown'|trans({}, 'permission_groups') : label }}
+                                            {% elseif field ends with '_cents' and cell is not null %}
+                                                {% set german = page_locale() == 'de' %}
+                                                {{ (cell / 100)|number_format(2, german ? ',' : '.', german ? '.' : ',') }}
+                                            {% elseif field == 'due_date' and cell is not null %}
+                                                {{ cell|slice(0, 10) }}
+                                            {% elseif field == 'size_bytes' %}
+                                                {% include 'components/panel/_bytes.html.twig' with {bytes: cell} only %}
+                                            {% else %}
+                                                {{ cell ?? '—' }}
+                                            {% endif %}
+                                        </td>
+                                    {% endfor %}
+                                </tr>
+                            {% else %}
+                                <tr><td colspan="{{ columns|length }}">{{ 'inventory.empty'|trans({}, 'permission_groups') }}</td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            {% if previousOffset is not null or nextOffset is not null %}
+                <nav class="pm-page-head__actions p-4" aria-label="{{ pageTitle }}">
+                    {% if previousOffset is not null %}
+                        <a class="ui-button ui-button--ghost" rel="prev" href="{{ path(route, {limit: limit, offset: previousOffset}) }}">{{ t('back', page_locale()) }}</a>
+                    {% endif %}
+                    {% if nextOffset is not null %}
+                        <a class="ui-button ui-button--ghost" rel="next" href="{{ path(route, {limit: limit, offset: nextOffset}) }}">{{ t('next', page_locale()) }}</a>
+                    {% endif %}
+                </nav>
+            {% endif %}
+        </section>
+    </div>
+{% endblock %}

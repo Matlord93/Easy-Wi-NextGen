@@ -12,6 +12,7 @@ use App\Module\AgentOrchestrator\Domain\Entity\AgentJob;
 use App\Module\Voice\Application\Ts6\Ts6VirtualServerService;
 use App\Module\Core\Application\VirtualServerDtoFactory;
 use App\Module\Core\Domain\Entity\User;
+use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Core\Dto\Ts6\AdminCreateVirtualServerDto;
 use App\Module\Core\Form\Ts6AdminCreateVirtualServerType;
 use App\Repository\AgentJobRepository;
@@ -51,9 +52,15 @@ final class AdminTs6ServerController
     }
 
     #[Route(path: '', name: 'admin_ts6_servers_index', methods: ['GET'])]
-    public function index(Request $request): Response
+    public function index(Request $request, StaffTeamspeakInventory $staffInventory): Response
     {
-        $this->requireAdmin($request);
+        $actor = RequestActor::panelAdmin($request);
+        if ($actor === null) {
+            throw new UnauthorizedHttpException('session', $this->translator->trans('error_unauthorized'));
+        }
+        if ($actor->getType() === UserType::AdminStaff) {
+            return $staffInventory->render($request, 6);
+        }
 
         $nodes = $this->nodeRepository->findBy([], ['name' => 'ASC']);
         $this->queueVirtualServerSync($nodes);

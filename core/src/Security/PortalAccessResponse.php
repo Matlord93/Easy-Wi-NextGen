@@ -6,6 +6,7 @@ namespace App\Security;
 
 use App\Infrastructure\Config\ScalarValue;
 use App\Module\Core\Application\PortalLocale;
+use App\Module\Core\Application\TraceContext;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -15,7 +16,7 @@ use Twig\Environment;
 
 final readonly class PortalAccessResponse
 {
-    public function __construct(private TranslatorInterface $translator, private Environment $twig)
+    public function __construct(private TranslatorInterface $translator, private Environment $twig, private TraceContext $traceContext)
     {
     }
 
@@ -58,7 +59,14 @@ final readonly class PortalAccessResponse
         $title = $this->translator->trans('portal_problem_'.$code.'_title', [], 'portal', $locale);
         $message = $this->translator->trans('portal_problem_'.$code.'_message', [], 'portal', $locale);
         $action = null === $destination ? null : $this->translator->trans('portal_problem_'.$code.'_action', [], 'portal', $locale);
-        $responseHeaders = ['Cache-Control' => 'private, no-store', 'X-EasyWi-Problem' => $code];
+        $requestId = $this->traceContext->requestId($request);
+        $correlationId = $this->traceContext->correlationId($request);
+        $responseHeaders = [
+            'Cache-Control' => 'private, no-store',
+            'X-EasyWi-Problem' => $code,
+            TraceContext::REQUEST_HEADER => $requestId,
+            TraceContext::CORRELATION_HEADER => $correlationId,
+        ];
         foreach (['Allow', 'Retry-After'] as $header) {
             $value = ScalarValue::text($headers[$header] ?? $headers[strtolower($header)] ?? null);
             if ('' !== $value) {
@@ -72,6 +80,8 @@ final readonly class PortalAccessResponse
                 'code' => strtoupper($code),
                 'action' => $action,
                 'action_url' => $destination,
+                'request_id' => $requestId,
+                'correlation_id' => $correlationId,
             ], $status, $responseHeaders);
         }
 
@@ -81,6 +91,7 @@ final readonly class PortalAccessResponse
             'message' => $message,
             'action' => $action,
             'destination' => $destination,
+            'request_id' => $requestId,
         ]), $status, $responseHeaders);
     }
 

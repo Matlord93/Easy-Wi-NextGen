@@ -3,9 +3,12 @@ info:
   title: EasyWI Mail Control Plane API
   version: 1.0.0
   description: |
-    Unified API contract for Panel (Admin/Customer) and Agent mail control-plane endpoints.
+    Mail control-plane contract covering implemented operations and planned extensions.
+    Operations marked x-easywi-availability: planned are proposed additions.
+    The Panel currently uses its customer mailbox, alias and webspace APIs, the
+    agent job queue for mail mutations, and /api/v1/agent/mail/logs-batch for log ingest.
 
-    Security baseline:
+    Security design for planned operations:
     - mTLS between trusted control-plane peers.
     - Short-lived JWT bearer tokens.
     - Replay protection via nonce/timestamp/idempotency strategy.
@@ -39,7 +42,8 @@ paths:
       summary: Mail platform overview metrics
       operationId: getAdminMailOverview
       security:
-        - bearerJwt: []
+        - panelSessionToken: []
+        - panelAdminCookie: []
       parameters:
         - $ref: '#/components/parameters/FromParam'
         - $ref: '#/components/parameters/ToParam'
@@ -51,7 +55,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AdminOverviewResponse'
         default:
-          $ref: '#/components/responses/ErrorResponse'
+          $ref: '#/components/responses/AdminPanelErrorResponse'
 
   /api/v1/admin/mail/queue:
     get:
@@ -59,7 +63,8 @@ paths:
       summary: Queue depth/deferred time series
       operationId: getAdminMailQueue
       security:
-        - bearerJwt: []
+        - panelSessionToken: []
+        - panelAdminCookie: []
       parameters:
         - $ref: '#/components/parameters/FromParam'
         - $ref: '#/components/parameters/ToParam'
@@ -78,13 +83,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/AdminQueueResponse'
         default:
-          $ref: '#/components/responses/ErrorResponse'
+          $ref: '#/components/responses/AdminPanelErrorResponse'
 
   /api/v1/admin/mail/queue/flush:
     post:
       tags: [Admin Mail]
       summary: Flush deferred queue
       operationId: postAdminMailQueueFlush
+      x-easywi-availability: planned
       security:
         - bearerJwt: []
       parameters:
@@ -114,6 +120,7 @@ paths:
       tags: [Admin Mail]
       summary: Restart a mail service on managed nodes
       operationId: postAdminMailServiceRestart
+      x-easywi-availability: planned
       security:
         - bearerJwt: []
       parameters:
@@ -148,6 +155,7 @@ paths:
       tags: [Customer Mail]
       summary: Create customer mail domain
       operationId: postCustomerMailDomain
+      x-easywi-availability: planned
       security:
         - bearerJwt: []
       parameters:
@@ -173,6 +181,7 @@ paths:
       tags: [Customer Mail]
       summary: Create customer mailbox user
       operationId: postCustomerMailUser
+      x-easywi-availability: planned
       security:
         - bearerJwt: []
       parameters:
@@ -198,6 +207,7 @@ paths:
       tags: [Customer Mail]
       summary: Create forwarding rule
       operationId: postCustomerMailForwarding
+      x-easywi-availability: planned
       security:
         - bearerJwt: []
       parameters:
@@ -223,6 +233,7 @@ paths:
       tags: [Customer Mail]
       summary: Rotate DKIM selector/key metadata for a domain
       operationId: postCustomerRotateDkim
+      x-easywi-availability: planned
       security:
         - bearerJwt: []
       parameters:
@@ -266,6 +277,7 @@ paths:
       tags: [Agent Mail]
       summary: Apply deterministic mail configuration snapshot on node
       operationId: postAgentMailApply
+      x-easywi-availability: planned
       security:
         - mutualTLS: []
           bearerJwt: []
@@ -313,6 +325,7 @@ paths:
       tags: [Agent Mail]
       summary: Execute DNS/TLS checks for one domain
       operationId: postAgentMailCheckDns
+      x-easywi-availability: planned
       security:
         - mutualTLS: []
           bearerJwt: []
@@ -368,6 +381,7 @@ paths:
       tags: [Agent Mail]
       summary: Agent mail subsystem health
       operationId: getAgentMailHealth
+      x-easywi-availability: planned
       security:
         - mutualTLS: []
           bearerJwt: []
@@ -391,6 +405,7 @@ paths:
       tags: [Agent Mail]
       summary: Batch ingest structured mail logs
       operationId: postAgentMailLogs
+      x-easywi-availability: planned
       security:
         - mutualTLS: []
           bearerJwt: []
@@ -434,14 +449,11 @@ paths:
       tags: [Agent Mail]
       summary: Structured mail metrics snapshot
       operationId: getAgentMailMetrics
+      servers:
+        - url: https://agent.example.com
+          description: Internal Agent service with TLS provided by the deployment.
       security:
-        - mutualTLS: []
-          bearerJwt: []
-      parameters:
-        - $ref: '#/components/parameters/AgentIdHeader'
-        - $ref: '#/components/parameters/TimestampHeader'
-        - $ref: '#/components/parameters/NonceHeader'
-        - $ref: '#/components/parameters/SignatureHeader'
+        - agentServiceSecret: []
       responses:
         '200':
           description: Metrics snapshot
@@ -450,10 +462,23 @@ paths:
               schema:
                 $ref: '#/components/schemas/MetricsSnapshot'
         default:
-          $ref: '#/components/responses/ErrorResponse'
+          $ref: '#/components/responses/AgentServiceErrorResponse'
 
 components:
   securitySchemes:
+    panelSessionToken:
+      type: http
+      scheme: bearer
+      description: Opaque admin session token returned by the Panel login API.
+    panelAdminCookie:
+      type: apiKey
+      in: cookie
+      name: easywi_session
+      description: Admin browser session.
+    agentServiceSecret:
+      type: http
+      scheme: bearer
+      description: Agent service credential configured for communication between the Panel and Agent.
     mutualTLS:
       type: mutualTLS
       description: |
@@ -519,8 +544,30 @@ components:
         format: date-time
 
   responses:
+    AdminPanelErrorResponse:
+      description: Controller error or an exception rendered by the Panel.
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - type: object
+                required: [error]
+                properties:
+                  error: { type: string }
+              - $ref: './error-envelope.schema.yaml'
+    AgentServiceErrorResponse:
+      description: Agent service error.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ok, error_code, message]
+            properties:
+              ok: { type: boolean, enum: [false] }
+              error_code: { type: string }
+              message: { type: string }
     ErrorResponse:
-      description: Standard error envelope
+      description: Error envelope proposed for planned operations.
       content:
         application/json:
           schema:

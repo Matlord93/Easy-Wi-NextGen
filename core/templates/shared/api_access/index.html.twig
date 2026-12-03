@@ -1,0 +1,83 @@
+{% extends apiAccessAdmin ? 'admin/base.html.twig' : 'customer/base.html.twig' %}
+{% block content %}
+{% set locale = page_locale() %}
+{% set routePrefix = apiAccessAdmin ? 'admin_api_access' : 'customer_api_access' %}
+<h1>{{ t('api_access_title', locale) }}</h1>
+<p>{{ t('api_access_intro', locale) }}</p>
+{% if apiAccessError %}<p class="ng-alert ng-alert--danger" role="alert">{{ t(apiAccessError, locale) }}</p>{% endif %}
+{% if apiAccessRaw %}
+<section class="cust-panel"><div class="cust-panel__body">
+    <p class="ng-alert ng-alert--warning">{{ t('api_access_copy_once', locale) }}</p>
+    <label class="form-label" for="api-access-new-token">{{ t('api_access_new_token', locale) }}</label>
+    <input class="form-input" id="api-access-new-token" readonly value="{{ apiAccessRaw }}" autocomplete="off" spellcheck="false">
+</div></section>
+{% endif %}
+<section class="cust-panel"><div class="cust-panel__body">
+    <h2>{{ t('api_access_create', locale) }}</h2>
+    <form method="post" action="{{ path(routePrefix ~ '_create') }}" class="pm-form">
+        <input type="hidden" name="_token" value="{{ csrf_token('api-access-' ~ apiAccessOwner.id) }}">
+        <label>{{ t('api_access_name', locale) }}<input class="form-input" type="text" name="name" required maxlength="190" autocomplete="off"></label>
+        <fieldset><legend>{{ t('api_access_scopes', locale) }}</legend>
+        {% for scope, label in apiAccessScopes %}
+            <label style="display:block"><input type="checkbox" name="scopes[]" value="{{ scope }}"> {{ t(label, locale) }} <code>{{ scope }}</code></label>
+            {% for operation in apiAccessOperations[scope] %}
+                {% set operationPath = path(operation.route, operation.parameters)|replace({
+                    '/123/': '/{id}/',
+                    'AGENT_ID': '{agent_id}',
+                    '0123456789abcdef0123456789abcdef': '{job_id}'
+                }) %}
+                {% if operationPath ends with '/123' %}
+                    {% set operationPath = operationPath|slice(0, -3) ~ '{id}' %}
+                {% endif %}
+                <p><code>{{ operation.method }} {{ operationPath }}</code></p>
+            {% endfor %}
+        {% else %}<p>{{ t('api_access_no_scopes', locale) }}</p>{% endfor %}
+        </fieldset>
+        <label>{{ t('api_access_expiry', locale) }}<select class="form-input" name="expires_days">{% for days in [7,30,90,365] %}<option value="{{ days }}"{% if days == 30 %} selected{% endif %}>{{ days }} {{ t('api_access_days', locale) }}</option>{% endfor %}</select></label>
+        <button type="submit" class="ui-button ui-button--primary"{% if apiAccessScopes is empty %} disabled{% endif %}>{{ t('api_access_create', locale) }}</button>
+    </form>
+</div></section>
+<section class="cust-panel"><div class="cust-panel__body">
+<h2>{{ t('api_access_existing', locale) }}</h2>
+{% for token in apiAccessTokens %}
+<article style="padding:.75rem 0;border-bottom:1px solid var(--ng-border)">
+    <strong>{{ token.name }}</strong> · <code>{{ token.tokenPrefix }}…</code>
+    <p>{{ token.scopes|join(', ') }}</p>
+    {% if token.revoked %}
+        {% set tokenStatus = 'api_access_revoked' %}
+    {% elseif token.expired %}
+        {% set tokenStatus = 'api_access_expired' %}
+    {% elseif not token.hasCurrentCredentials() %}
+        {% set tokenStatus = 'api_access_invalidated' %}
+    {% else %}
+        {% set tokenStatus = 'api_access_active' %}
+    {% endif %}
+    <p>{{ t('api_access_expiry', locale) }}: {{ token.expiresAt ? token.expiresAt|date('Y-m-d H:i') : '—' }} · {{ t(tokenStatus, locale) }}</p>
+    <dl class="pm-keyvalues">
+        <div>
+            <dt>{{ t('api_access_last_used', locale) }}</dt>
+            <dd>{% if token.lastUsedAt %}<time datetime="{{ token.lastUsedAt|date('c') }}">{{ token.lastUsedAt|date('Y-m-d H:i') }}</time>{% else %}—{% endif %}</dd>
+        </div>
+        <div>
+            <dt>{{ t('api_access_last_rotated', locale) }}</dt>
+            <dd>{% if token.rotatedAt %}<time datetime="{{ token.rotatedAt|date('c') }}">{{ token.rotatedAt|date('Y-m-d H:i') }}</time>{% else %}—{% endif %}</dd>
+        </div>
+    </dl>
+    {% if tokenStatus == 'api_access_active' %}
+        <details class="pm-row-details">
+            <summary>{{ t('api_access_rotate', locale) }}</summary>
+            <p id="api-access-rotate-hint-{{ token.id }}">{{ t('api_access_rotate_hint', locale) }}</p>
+            <form method="post" action="{{ path(routePrefix ~ '_rotate', {id: token.id}) }}">
+                <input type="hidden" name="_token" value="{{ csrf_token('api-access-rotate-' ~ token.id ~ '-' ~ token.tokenPrefix) }}">
+                <button class="ui-button ui-button--danger" type="submit" aria-describedby="api-access-rotate-hint-{{ token.id }}">{{ t('api_access_confirm_rotate', locale) }}</button>
+            </form>
+        </details>
+    {% endif %}
+    {% if not token.revoked %}<form method="post" action="{{ path(routePrefix ~ '_revoke', {id: token.id}) }}">
+        <input type="hidden" name="_token" value="{{ csrf_token('api-access-' ~ apiAccessOwner.id) }}">
+        <button class="ui-button ui-button--danger" type="submit">{{ t('api_access_revoke', locale) }}</button>
+    </form>{% endif %}
+</article>
+{% else %}<p>{{ t('api_access_none', locale) }}</p>{% endfor %}
+</div></section>
+{% endblock %}

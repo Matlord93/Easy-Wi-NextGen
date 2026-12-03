@@ -7,6 +7,7 @@ namespace App\Module\PanelAdmin\UI\Controller\Admin;
 use App\Infrastructure\Http\RequestActor;
 
 use App\Module\Core\Application\AuditLoggerInterface;
+use App\Module\Core\Application\NotificationPreferences;
 use App\Module\Core\Application\NotificationService;
 use App\Module\Core\Domain\Entity\Notification;
 use App\Module\Core\Domain\Entity\User;
@@ -15,7 +16,10 @@ use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\Security\Csrf\CsrfToken;
+use Symfony\Component\Security\Csrf\CsrfTokenManagerInterface;
 use Twig\Environment;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
@@ -29,6 +33,8 @@ final class AdminNotificationController
         private readonly EntityManagerInterface $entityManager,
         private readonly Environment $twig,
         private readonly TranslatorInterface $translator,
+        private readonly NotificationPreferences $preferences,
+        private readonly CsrfTokenManagerInterface $csrf,
     ) {
     }
 
@@ -45,6 +51,8 @@ final class AdminNotificationController
         return new Response($this->twig->render('admin/notifications/index.html.twig', [
             'activeNav' => 'notifications',
             'notifications' => $this->normalizeNotifications($notifications),
+            'preferences' => $this->preferences->view($actor),
+            'preferences_saved' => 'saved' === $request->query->getString('preferences'),
         ]));
     }
 
@@ -55,6 +63,7 @@ final class AdminNotificationController
         if ($notification->getRecipient()->getId() !== $actor->getId()) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }
+        $this->requireCsrf($request, 'notifications-inbox');
 
         if (!$notification->isRead()) {
             $notification->markRead();
@@ -65,8 +74,13 @@ final class AdminNotificationController
             $this->entityManager->flush();
         }
 
-        return new Response($this->twig->render('admin/notifications/_item.html.twig', [
+        if ($request->headers->get('HX-Request') !== 'true') {
+            return new RedirectResponse('/admin/notifications', Response::HTTP_SEE_OTHER);
+        }
+
+        return new Response($this->twig->render('admin/notifications/_item_with_badge.html.twig', [
             'notification' => $this->normalizeNotification($notification),
+            'unreadCount' => $this->notificationRepository->findUnreadCount($actor),
         ]));
     }
 
@@ -74,6 +88,7 @@ final class AdminNotificationController
     public function markAllRead(Request $request): Response
     {
         $actor = $this->requireAdmin($request);
+        $this->requireCsrf($request, 'notifications-inbox');
         $updated = $this->notificationRepository->markAllReadForRecipient($actor);
 
         if ($updated > 0) {
@@ -81,16 +96,34 @@ final class AdminNotificationController
                 'recipient_id' => $actor->getId(),
                 'count' => $updated,
             ]);
+            $this->entityManager->flush();
         }
 
-        return new RedirectResponse('/admin/notifications');
+        return new RedirectResponse('/admin/notifications', Response::HTTP_SEE_OTHER);
+    }
+
+    #[Route(path: '/preferences', name: 'admin_notifications_preferences', methods: ['POST'])]
+    public function savePreferences(Request $request): Response
+    {
+        $admin = $this->requireAdmin($request);
+        $this->requireCsrf($request, 'notifications-preferences');
+        $this->preferences->save($admin, $request->request->all('in_app'), false);
+
+        return new RedirectResponse('/admin/notifications?preferences=saved#notification-preferences', Response::HTTP_SEE_OTHER);
+    }
+
+    private function requireCsrf(Request $request, string $id): void
+    {
+        if (!$this->csrf->isTokenValid(new CsrfToken($id, $request->request->getString('_token')))) {
+            throw new AccessDeniedHttpException('Invalid CSRF token.');
+        }
     }
 
     private function requireAdmin(Request $request): User
     {
         $actor = RequestActor::user($request);
         if (!$actor instanceof User || !$actor->isAdmin()) {
-            throw new \Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException('Forbidden.');
+            throw new AccessDeniedHttpException('Forbidden.');
         }
 
         return $actor;

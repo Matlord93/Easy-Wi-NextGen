@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Module\Nodes\UI\Controller\Admin;
 
+use App\Infrastructure\Http\ApiReadPage;
 use App\Infrastructure\Http\RequestActor;
 
 use App\Module\AgentOrchestrator\Domain\Entity\AgentJob;
@@ -17,6 +18,7 @@ use App\Module\Nodes\Application\Kvm\KvmPanelService;
 use App\Module\Nodes\Application\VmPasswordDelivery;
 use App\Module\Nodes\Application\VmRootPassword;
 use App\Module\Nodes\Domain\Entity\KvmGuestAssignment;
+use App\Module\PanelAdmin\UI\StaffInventoryView;
 use App\Repository\AgentJobRepository;
 use App\Repository\AgentRepositoryInterface;
 use Doctrine\ORM\EntityManagerInterface;
@@ -43,11 +45,41 @@ final class AdminKvmController extends AbstractController
     }
 
     #[Route('', name: 'admin_kvm', methods: ['GET'])]
-    public function index(Request $request): Response
+    public function index(Request $request, StaffInventoryView $inventoryView): Response
     {
-        $this->actor($request);
+        $actor = RequestActor::panelAdmin($request);
+        if ($actor === null) {
+            throw new AccessDeniedHttpException();
+        }
+        if ($actor->getType() === UserType::AdminStaff) {
+            return $this->staffInventory($request, $inventoryView);
+        }
 
         return $this->render('admin/kvm/index.html.twig', ['nodes' => $this->agents->findBy([], ['name' => 'ASC']), 'activeNav' => 'kvm'], new Response(headers: ['Cache-Control' => 'private, no-store']));
+    }
+
+    private function staffInventory(Request $request, StaffInventoryView $inventoryView): Response
+    {
+        $page = ApiReadPage::fromRequest($request);
+        /** @var list<array<string, mixed>> $rows */
+        $rows = $this->em->getRepository(KvmGuestAssignment::class)->createQueryBuilder('assignment')
+            ->select(
+                'assignment.vmUuid AS vm_uuid',
+                'COALESCE(node.name, node.id) AS host',
+                'assignment.assignedAt AS assigned_at',
+            )
+            ->join('assignment.node', 'node')
+            ->orderBy('assignment.id', 'DESC')
+            ->setFirstResult($page->offset)
+            ->setMaxResults($page->limit + 1)
+            ->getQuery()
+            ->getScalarResult();
+
+        return $inventoryView->render('admin_kvm', 'kvm', 'inventory.title.kvm_assignments', [
+            'vm_uuid' => 'inventory.column.vm_uuid',
+            'host' => 'inventory.column.host',
+            'assigned_at' => 'inventory.column.assigned_at',
+        ], $rows, $page);
     }
 
     #[Route('/nodes/{id}', name: 'admin_kvm_node', methods: ['GET'])]

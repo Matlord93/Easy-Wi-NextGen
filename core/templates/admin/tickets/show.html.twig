@@ -25,18 +25,21 @@
 } %}
 
 {% block content %}
+{% set canReply = admin_group_can('admin_ticket_messages_create', 'POST') %}
+{% set canNote = admin_group_can('admin_ticket_internal_notes_create', 'POST') %}
+{% set canChangeStatus = admin_group_can('admin_ticket_status_update', 'POST') %}
 <div class="pm-workspace">
     <header class="pm-page-head"><div><h1>{{ ticket.subject }}</h1><p>#{{ ticket.id }} · {{ ticket.customer.email }} · {{ t('ticket_ui_created_lower',locale) }} {{ ticket.created_at|date('d.m.Y H:i') }} · {{ t('ticket_ui_last_activity_lower',locale) }} {{ ticket.last_message_at|date('d.m.Y H:i') }}</p></div><a class="ui-button ui-button--ghost" href="/admin/tickets">{{ t('ticket_ui_overview',locale) }}</a></header>
-    <div class="pm-ticket-context">{% include 'components/tickets/_status_badge.html.twig' with {ticket:ticket,statusLabels:statusLabels} %}{% include 'components/tickets/_priority_badge.html.twig' with {ticket:ticket,priorityLabels:priorityLabels} %}<span class="ui-badge ui-badge--neutral">{{ categoryLabels[ticket.category]|default(ticket.category) }}</span><a href="#ticket-messages">{{ t('ticket_ui_conversation',locale) }}</a><a href="#ticket-reply">{{ t('ticket_ui_reply',locale) }}</a><a href="#ticket-info">{{ t('ticket_ui_ticket_data',locale) }}</a></div>
+    <div class="pm-ticket-context">{% include 'components/tickets/_status_badge.html.twig' with {ticket:ticket,statusLabels:statusLabels} %}{% include 'components/tickets/_priority_badge.html.twig' with {ticket:ticket,priorityLabels:priorityLabels} %}<span class="ui-badge ui-badge--neutral">{{ categoryLabels[ticket.category]|default(ticket.category) }}</span><a href="#ticket-messages">{{ t('ticket_ui_conversation',locale) }}</a>{% if canReply %}<a href="#ticket-reply">{{ t('ticket_ui_reply',locale) }}</a>{% endif %}<a href="#ticket-info">{{ t('ticket_ui_ticket_data',locale) }}</a></div>
     <div class="pm-ticket-detail-grid">
         <main class="ng-card pm-ticket-conversation">
             {% include 'admin/tickets/_messages.html.twig' with {ticket:ticket,messages:messages,statusLabels:statusLabels} %}
-            <div id="ticket-reply">{% include 'admin/tickets/_message_form.html.twig' with {ticket:ticket,quickReplies:quickReplies,adminSignature:adminSignature,locale:locale} %}</div>
+            {% if canReply or canNote %}<div id="ticket-reply">{% include 'admin/tickets/_message_form.html.twig' with {ticket:ticket,quickReplies:quickReplies,adminSignature:adminSignature,locale:locale} %}</div>{% endif %}
         </main>
     <aside id="ticket-info" class="pm-ticket-sidebar">
 
         {# Metadata form #}
-        <div class="ng-card" style="overflow:hidden;">
+        {% if admin_group_can('admin_ticket_metadata_update', 'POST') %}<div class="ng-card" style="overflow:hidden;">
             <div style="padding:16px 20px;border-bottom:1px solid var(--ng-border);">
                 <h2 style="margin:0;font-size:14px;font-weight:700;color:var(--ng-text);">{{ t('ticket_ui_ticket_info', locale) }}</h2>
                 <p style="margin:3px 0 0;font-size:12px;color:var(--ng-text-muted);">{{ t('ticket_ui_ticket_info_intro', locale) }}</p>
@@ -72,28 +75,28 @@
                 </div>
                 <button type="submit" class="ui-button ui-button--primary" style="width:100%;">{{ t('ticket_ui_save_changes', locale) }}</button>
             </form>
-        </div>
+        </div>{% endif %}
 
         {# Quick actions #}
-        <div class="ng-card" style="overflow:hidden;">
+        {% if canChangeStatus or canReply or canNote %}<div class="ng-card" style="overflow:hidden;">
             <div style="padding:14px 20px;border-bottom:1px solid var(--ng-border);">
                 <h3 style="margin:0;font-size:13px;font-weight:700;color:var(--ng-text);">{{ t('ticket_ui_quick_actions', locale) }}</h3>
             </div>
             <div style="padding:14px 20px;display:flex;flex-direction:column;gap:8px;">
-                <form method="post" action="/admin/tickets/{{ ticket.id }}/status">
+                {% if canChangeStatus %}<form method="post" action="/admin/tickets/{{ ticket.id }}/status">
                     <input type="hidden" name="_token" value="{{ csrf_token('admin_ticket_status_' ~ ticket.id) }}">
                     <input type="hidden" name="status" value="resolved">
                     <button type="submit" class="tkt-sidebar-btn tkt-sidebar-btn--success">{{ t('ticket_ui_mark_resolved', locale) }}</button>
-                </form>
-                <a href="#ticket-reply" class="tkt-sidebar-btn tkt-sidebar-btn--primary">{{ t('ticket_ui_reply_customer', locale) }}</a>
-                <a href="#ticket-internal-note" class="tkt-sidebar-btn tkt-sidebar-btn--warning">{{ t('ticket_ui_add_internal_note', locale) }}</a>
-                <form method="post" action="/admin/tickets/{{ ticket.id }}/status">
+                </form>{% endif %}
+                {% if canReply %}<a href="#ticket-reply" class="tkt-sidebar-btn tkt-sidebar-btn--primary">{{ t('ticket_ui_reply_customer', locale) }}</a>{% endif %}
+                {% if canNote %}<a href="#ticket-internal-note" class="tkt-sidebar-btn tkt-sidebar-btn--warning">{{ t('ticket_ui_add_internal_note', locale) }}</a>{% endif %}
+                {% if canChangeStatus %}<form method="post" action="/admin/tickets/{{ ticket.id }}/status">
                     <input type="hidden" name="_token" value="{{ csrf_token('admin_ticket_status_' ~ ticket.id) }}">
                     <input type="hidden" name="status" value="closed">
                     <button type="submit" class="tkt-sidebar-btn">{{ t('ticket_ui_close_ticket', locale) }}</button>
-                </form>
+                </form>{% endif %}
             </div>
-        </div>
+        </div>{% endif %}
 
         {# Ticket details #}
         <div class="ng-card" style="overflow:hidden;">

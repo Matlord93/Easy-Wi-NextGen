@@ -10,7 +10,11 @@ use App\Module\Core\Application\SetupChecker;
 use App\Module\Core\Domain\Entity\Agent;
 use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Core\Domain\Enum\InstanceStatus;
+use App\Module\Gameserver\Application\Configuration\GameSetupProfiles;
 use App\Module\Gameserver\Application\Configuration\SourceServerSetup;
+use App\Module\Gameserver\Application\Configuration\ValheimServerSetup;
+use App\Module\Gameserver\Application\Configuration\VRisingWineConfiguration;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Module\Ports\Application\PortLeaseManagerInterface;
 use App\Module\Ports\Infrastructure\Repository\PortBlockRepositoryInterface;
 use App\Module\Ports\Infrastructure\Repository\PortPoolRepositoryInterface;
@@ -29,6 +33,7 @@ final class InstanceInstallService
         private readonly EntityManagerInterface $entityManager,
         private readonly ?InstanceJobPayloadBuilder $managedPayloadBuilder = null,
         private readonly ?MinecraftPortReservations $minecraftReservations = null,
+        private readonly GameserverDepotCache $depotCache = new GameserverDepotCache(),
     ) {
     }
 
@@ -71,10 +76,19 @@ final class InstanceInstallService
                 'error_code' => 'TEMPLATE_OS_MISMATCH',
             ];
         }
+        if (!$this->hasBookedStorage($instance)) {
+            return ['is_ready' => false, 'error_code' => 'GAMESERVER_SHARED_STORAGE_UNAVAILABLE'];
+        }
 
         return [
             'is_ready' => true,
         ];
+    }
+
+    public function hasBookedStorage(Instance $instance): bool
+    {
+        return $instance->getStorageMode() !== GameserverStorageMode::Shared
+            || $this->depotCache->supportsSharedStorage($instance->getNode(), $instance->getTemplate(), $instance->getInstanceBaseDir() ?? '', $instance->getInstallPath());
     }
 
     /**
@@ -140,6 +154,12 @@ final class InstanceInstallService
             ];
         }
 
+        $envVars = $this->buildEnvVars($instance);
+        $recipe = $this->depotCache->recipeFor($instance, $envVars);
+        if ($recipe === null && $instance->getStorageMode() === GameserverStorageMode::Shared) {
+            return ['ok' => false, 'error_code' => 'GAMESERVER_SHARED_STORAGE_UNAVAILABLE'];
+        }
+
         try {
             $portAllocation = $this->allocateDefaultPorts($instance);
         } catch (\RuntimeException) {
@@ -165,7 +185,10 @@ final class InstanceInstallService
             ];
         }
 
-        $startParams = trim(SourceServerSetup::parameters($instance));
+        $startParams = ValheimServerSetup::parameters($instance, SourceServerSetup::parameters($instance));
+        $wineStartParams = VRisingWineConfiguration::startupParameters($instance, $startParams);
+        $useVRisingWine = $wineStartParams !== $startParams;
+        $startParams = trim(GameSetupProfiles::sharedDepotStartupParameters($instance, $wineStartParams, $portAllocation['reservations']));
         if ('' === $startParams) {
             return [
                 'ok' => false,
@@ -178,10 +201,14 @@ final class InstanceInstallService
             'start_params' => $startParams,
             'ports' => $portAllocation['ports'],
             'port_reservations' => $portAllocation['reservations'],
-            'env_vars' => $this->buildEnvVars($instance),
+            'env_vars' => $envVars,
             'secrets' => $this->buildSecretPlaceholders($instance),
             'port_block_id' => $portAllocation['port_block_id'],
-        ];
+        ] + WineSharedConfiguration::payload($instance) + $this->depotCache->dedicatedArchivePayload(
+            $instance,
+            $envVars,
+            $instance->getLockedVersion() !== null || $instance->getLockedBuildId() !== null,
+        );
         if (null !== ($installPath = $instance->getInstallPath())) {
             $payload['install_path'] = $installPath;
         }
@@ -192,6 +219,18 @@ final class InstanceInstallService
         if (SevenDaysToDiePorts::usesDefaultConfig($instance->getTemplate())) {
             $payload['game_key'] = $instance->getTemplate()->getGameKey();
             $payload['seven_days_to_die_managed_ports'] = 'true';
+        }
+        if (FiveMSharedConfiguration::usesManagedStartup($instance)) {
+            $payload['five_m_managed_config'] = 'true';
+        }
+        if (WindroseSharedConfiguration::usesManagedStartup($instance)) {
+            $payload['windrose_managed_config'] = 'true';
+        } elseif (WindroseSharedConfiguration::usesWineStartup($instance)) {
+            $payload['windrose_wine_managed_config'] = 'true';
+        }
+        if (BohemiaSharedConfiguration::usesManagedStartup($instance)) {
+            $payload['bohemia_shared_config'] = 'true';
+            $payload['bohemia_player_limit'] = (string) $instance->getCurrentSlots();
         }
 
         if (null !== $this->managedPayloadBuilder && str_starts_with((string) ($instance->getTemplate()->getInstallResolver()['type'] ?? ''), 'minecraft') || (null !== $this->managedPayloadBuilder && ($instance->getTemplate()->getInstallResolver()['type'] ?? '') === 'papermc_paper')) {
@@ -204,7 +243,13 @@ final class InstanceInstallService
             }
         }
 
-        if ($useSharedStorage) {
+        if ($recipe !== null || $useVRisingWine || WindroseSharedConfiguration::usesWineStartup($instance)) {
+            $payload['game_key'] = $instance->getTemplate()->getGameKey();
+            $payload['steam_app_id'] = (string) $instance->getTemplate()->getSteamAppId();
+        }
+        if ($recipe !== null) {
+            $payload[GameserverDepotCache::PAYLOAD_KEY] = $recipe;
+        } elseif ($useSharedStorage && $instance->getStorageMode() === GameserverStorageMode::Auto) {
             $template = $instance->getTemplate();
             $sharedTemplate = $template->supportsSharedStorage()
                 ? $template
@@ -238,12 +283,15 @@ final class InstanceInstallService
      */
     private function allocateDefaultPorts(Instance $instance): array
     {
-        $requiredPorts = MinecraftPortPlan::forInstance($instance);
-        $requiredCount = count($requiredPorts);
-
         $portBlock = null;
         if (null !== $instance->getPortBlockId()) {
             $portBlock = $this->portBlockRepository->find($instance->getPortBlockId());
+        }
+
+        $requiredPorts = MinecraftPortPlan::forInstance($instance, $portBlock === null ? null : count($portBlock->getPorts()));
+        $requiredCount = count($requiredPorts);
+        if (SatisfactoryPorts::usesManagedPorts($instance) && array_column($requiredPorts, 'name') !== ['game', 'query']) {
+            throw new \RuntimeException('Shared Satisfactory requires the game and reliable port slots.');
         }
 
         if (null === $portBlock && $requiredCount > 0) {
@@ -288,9 +336,19 @@ final class InstanceInstallService
             $this->entityManager->persist($instance);
         }
 
+        $template = $instance->getTemplate();
+        $reservations = $this->buildPortReservations($ports, $requiredPorts);
+        $reservations = MinecraftPortPlan::withBedrockSignaling($template, $reservations);
+        $reservations = MinecraftPortPlan::withHl2dmRcon($template, $reservations);
+        $reservations = SevenDaysToDiePorts::withTcpServices($template, $reservations, $instance->getStorageMode());
+        $reservations = SquadSharedConfiguration::withAdditionalProtocols($instance, $reservations);
+        $reservations = ConanEnhancedSharedConfiguration::withModDownloadPort($instance, $reservations);
+        $reservations = FiveMSharedConfiguration::withTcpEndpoint($instance, $reservations);
+        $reservations = WindroseSharedConfiguration::withTcpGamePort($instance, $reservations);
+
         return [
             'ports' => array_slice($ports, 0, $requiredCount),
-            'reservations' => SevenDaysToDiePorts::withTcpServices($instance->getTemplate(), MinecraftPortPlan::withBedrockSignaling($instance->getTemplate(), $this->buildPortReservations($ports, $requiredPorts))),
+            'reservations' => ArkSharedConfiguration::withPeerPort($instance, SatisfactoryPorts::withTcpServices($instance, $reservations)),
             'port_block_id' => $portBlock->getId(),
         ];
     }

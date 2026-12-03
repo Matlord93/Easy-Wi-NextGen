@@ -1,0 +1,21 @@
+{% extends 'staff/shop/base.html.twig' %}
+{% block content %}
+    {% set locale = page_locale() %}
+    <header class="pm-page-head"><div><h1>{{ product.name }}</h1><p>{{ t('shop_staff_manage', locale) }}</p></div></header>
+    {% if saved %}<p role="status" class="ui-alert ui-alert--success">{{ t('shop_staff_product_saved', locale) }}</p>{% endif %}
+    {% if error %}<p role="alert" class="ui-alert ui-alert--danger">{{ error }}</p>{% endif %}
+    <form method="post" class="ng-form shop-editor">
+        <input type="hidden" name="_token" value="{{ csrf_token(tokenId) }}">
+        <div class="shop-fields">
+            <label class="shop-field-wide">{{ t('name', locale) }}<input class="form-input" name="name" value="{{ form.name }}" maxlength="160" required></label>
+            <label class="shop-field-wide">{{ t('description', locale) }}<textarea class="form-input" name="description" maxlength="10000" rows="4">{{ form.description }}</textarea></label>
+            <label>{{ t(product.kind.value == 'domain' ? 'shop_staff_domain_period' : 'shop_staff_month_period', locale) }} ({{ currency }})
+                <input class="form-input" name="price" value="{{ form.price }}" inputmode="decimal" required>
+            </label>
+        </div>
+        <div class="shop-editor-actions">
+            <a class="ui-button" href="{{ path('shop_staff_catalog') }}">{{ t('cancel', locale) }}</a>
+            <button type="submit" class="ui-button ui-button--primary">{{ t('save', locale) }}</button>
+        </div>
+    </form>
+{% endblock %}

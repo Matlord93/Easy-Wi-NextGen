@@ -337,6 +337,75 @@ final class RentalContractWorkflowTest extends KernelTestCase
         self::assertStringStartsWith('/srv/other-games/gs', $instance->getInstallPath());
     }
 
+    public function testSharedGameserverCheckoutRequiresTheSelectedReflinkDirectoryAndKeepsThatMode(): void
+    {
+        $template = $this->product->getTemplate();
+        $template->setGameKey('cs2');
+        $template->setSteamAppId(730);
+        $template->setSniperProfile('steam');
+        $template->setRequiredPorts([['name' => 'game', 'protocol' => 'udp']]);
+        $template->setInstallCommand('steamcmd +force_install_dir {{INSTANCE_DIR}} +login {{STEAM_LOGIN}} +app_update 730 validate +quit');
+        $template->setUpdateCommand('steamcmd +force_install_dir {{INSTANCE_DIR}} +login {{STEAM_LOGIN}} +app_update 730 +quit');
+        $node = $this->product->getNode();
+        $node->setJobConcurrency(2);
+        $node->setMetadata(['os' => 'linux', 'gameserver_depot_cache' => true, 'instance_base_dirs' => ['/srv/games', '/srv/other-games'],
+            'gameserver_depot_reflink_dirs' => ['/srv/games']]);
+        $agent = $this->createStub(AgentGameServerClientInterface::class);
+        $agent->method('checkFreePortsForNode')->willReturnCallback(static fn (Agent $node, array $checks): array => array_map(static fn (array $check): array => $check + ['free' => true], $checks));
+        self::getContainer()->set(NodePortAvailability::class, new NodePortAvailability($agent));
+        $this->em->persist(new PortPool($node, 'Shared game ports', 'shared', 27000, 27010));
+        $this->product->configureKind(ShopProductKind::Gameserver, ['instance_base_dir' => '/srv/other-games', 'gameserver_storage_mode' => 'shared']);
+        $this->em->flush();
+
+        try {
+            $this->order();
+            self::fail('A shared product must reject a directory without tested reflink support.');
+        } catch (\DomainException $error) {
+            self::assertSame('Der gewählte Speicher ist zurzeit nicht verfügbar.', $error->getMessage());
+        }
+        self::assertSame(0, $this->em->getRepository(ShopContract::class)->count([]));
+
+        $this->product->configureKind(ShopProductKind::Gameserver, ['instance_base_dir' => '/srv/games', 'gameserver_storage_mode' => 'shared']);
+        $this->em->flush();
+        $contract = $this->order();
+        self::assertSame('shared', $contract->getConfiguration()['gameserver_storage_mode']);
+        $instance = $contract->getOrder()->getInstance();
+        self::assertNotNull($instance);
+        self::assertSame('shared', $instance->getStorageMode()->value);
+
+        $otherCustomer = new User('second-shared-rental@example.test', UserType::Customer);
+        $otherCustomer->setPasswordHash('unused');
+        $this->em->persist($otherCustomer);
+        $this->em->flush();
+        $input = ['billing_mode' => 'postpaid'];
+        $otherContract = $this->service->order($otherCustomer, $this->product, $input, bin2hex(random_bytes(16)), ContractQuote::digest($this->quotes->build($this->product, $input, true)));
+        $otherInstance = $otherContract->getOrder()->getInstance();
+        self::assertNotNull($otherInstance);
+        self::assertNotSame($instance->getInstallPath(), $otherInstance->getInstallPath());
+
+        $this->product->configureKind(ShopProductKind::Gameserver, ['gameserver_storage_mode' => 'dedicated']);
+        $this->em->flush();
+        $this->service->run(new \DateTimeImmutable(), Request::create('/shop'));
+        $job = $this->em->find(Job::class, $contract->getJobId());
+        self::assertNotNull($job);
+        self::assertTrue($job->getPayload()['game_depot_cache']['require_reflink']);
+
+        $agentApi = self::getContainer()->get(AgentApiController::class);
+        $dispatch = (new \ReflectionMethod($agentApi, 'buildJobsResponse'))->getClosure($agentApi);
+        $response = $this->em->getConnection()->transactional(static fn () => $dispatch($node));
+        $jobs = json_decode((string) $response->getContent(), true, 512, JSON_THROW_ON_ERROR)['jobs'];
+        $dispatched = array_column(array_column($jobs, 'payload'), null, 'customer_id');
+        self::assertCount(2, $dispatched);
+        $first = $dispatched[$this->customer->getId()];
+        $second = $dispatched[$otherCustomer->getId()];
+        self::assertSame($instance->getInstallPath(), $first['install_path']);
+        self::assertSame($otherInstance->getInstallPath(), $second['install_path']);
+        self::assertSame($first['game_depot_cache'], $second['game_depot_cache']);
+        self::assertNotEmpty($first['ports']);
+        self::assertNotEmpty($second['ports']);
+        self::assertSame([], array_intersect($first['ports'], $second['ports']));
+    }
+
     public static function gameserverSlotTariffs(): iterable
     {
         yield 'legacy product' => [null, null, false, 16];

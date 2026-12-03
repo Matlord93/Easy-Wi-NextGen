@@ -1,0 +1,38 @@
+title: Webhooks
+intro: Report selected agent jobs with signed HTTPS requests.
+settings: Configure delivery
+enabled: Enable webhook
+destination: HTTPS destination URL
+destination_hint: The destination must be publicly reachable over HTTPS on port 443.
+destination_saved: A destination is saved. Leave this blank to keep it. It must be publicly reachable over HTTPS on port 443.
+secret: Shared signing secret
+secret_hint: Generate a random secret of at least 32 characters and configure it on the receiver too.
+secret_saved: A secret is saved. Leave this blank to keep it.
+events: Events
+'job.succeeded': Job succeeded
+'job.failed': Job failed
+'job.cancelled': Job cancelled
+save: Save settings
+saved: Webhook settings saved.
+webhook_invalid_url: Enter a public HTTPS URL with no user credentials in the host or alternate port.
+webhook_invalid_secret: The signing secret must contain between 32 and 256 characters and no control characters.
+webhook_setup_required: Configure a destination and secret and select at least one event.
+webhook_invalid_token: The form session has expired. Reload the page and try again.
+webhook_encryption_failed: The webhook credentials could not be encrypted. Check the panel encryption key.
+deliveries: Recent deliveries
+empty: No webhook deliveries have been recorded.
+column_time: Queued
+column_event: Event
+column_job: Job
+column_status: Status
+column_attempts: Attempts
+column_result: Result
+status_pending: Pending
+status_delivered: Delivered
+status_failed: Failed
+status_skipped: Discarded
+outcome_delivered: Accepted by destination
+outcome_transport_error: Destination unreachable or connection blocked
+outcome_invalid_destination: Invalid destination
+outcome_attempts_exhausted: Maximum attempts reached
+outcome_settings_changed: Settings changed or delivery disabled

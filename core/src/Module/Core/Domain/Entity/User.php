@@ -164,7 +164,12 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
 
     public function setType(UserType $type): void
     {
+        if ($this->type === $type->value) {
+            return;
+        }
+
         $this->type = $type->value;
+        $this->bumpCredentialsVersion();
     }
 
     /** @return list<string> */
@@ -174,11 +179,13 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
         $roles = match ($this->getType()) {
             UserType::Admin => ['ROLE_ADMIN'],
             UserType::Superadmin => ['ROLE_SUPERADMIN', 'ROLE_ADMIN'],
+            UserType::AdminStaff => ['ROLE_ADMIN_STAFF'],
             UserType::Reseller => ['ROLE_RESELLER', 'ROLE_USER'],
+            UserType::ShopStaff => ['ROLE_SHOP_STAFF'],
             UserType::Customer => ['ROLE_USER'],
         };
 
-        if ($this->memberAccessEnabled && !$this->isAdmin()) {
+        if ($this->isMemberAccessEnabled() && !$this->isAdmin()) {
             $roles[] = 'ROLE_MEMBER';
         }
 
@@ -191,7 +198,7 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
 
     public function isMemberAccessEnabled(): bool
     {
-        return $this->memberAccessEnabled;
+        return $this->memberAccessEnabled && !in_array($this->getType(), [UserType::ShopStaff, UserType::AdminStaff], true);
     }
 
     public function setMemberAccessEnabled(bool $memberAccessEnabled): void
@@ -201,7 +208,7 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
 
     public function isCustomerAccessEnabled(): bool
     {
-        return $this->customerAccessEnabled;
+        return $this->customerAccessEnabled && !in_array($this->getType(), [UserType::ShopStaff, UserType::AdminStaff], true);
     }
 
     public function setCustomerAccessEnabled(bool $customerAccessEnabled): void

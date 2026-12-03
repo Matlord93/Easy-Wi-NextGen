@@ -6,6 +6,7 @@ namespace App\Module\PanelCustomer\UI\Controller\Api;
 
 use App\Infrastructure\Config\ScalarValue;
 use App\Infrastructure\Http\RequestActor;
+use App\Infrastructure\Http\ApiReadPage;
 
 use App\Module\Core\Application\AuditLoggerInterface;
 use App\Module\Core\Application\EncryptionServiceInterface;
@@ -46,6 +47,18 @@ final class MailboxApiController
     public function list(Request $request): JsonResponse
     {
         $actor = $this->requireUser($request);
+        $page = ApiReadPage::forToken($request);
+        if ($page !== null) {
+            if (!$actor->isCustomer()) {
+                return new JsonResponse(['error' => $this->translator->trans('error_forbidden')], JsonResponse::HTTP_FORBIDDEN);
+            }
+            $mailboxes = $this->mailboxRepository->findBy(['customer' => $actor], ['id' => 'DESC'], $page->limit + 1, $page->offset);
+
+            return new JsonResponse([
+                'mailboxes' => array_map(fn (Mailbox $mailbox): array => $this->normalizeMailbox($mailbox), array_slice($mailboxes, 0, $page->limit)),
+                'next_offset' => $page->nextOffset(count($mailboxes)),
+            ]);
+        }
 
         $mailboxes = $actor->isAdmin()
             ? $this->mailboxRepository->findBy([], ['updatedAt' => 'DESC'])

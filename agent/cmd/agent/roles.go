@@ -2,10 +2,13 @@ package main
 
 import (
 	"bufio"
+	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -138,16 +141,66 @@ func canonicalRoleName(role string) string {
 }
 
 func collectMetadata(cfg config.Config) map[string]any {
+	depotCacheSupported := gameDepotCacheSupported()
 	metadata := map[string]any{
-		"ts6_supported":                detectTS6Support(),
-		"rental_backup_delete_version": 1,
-		"kvm_managed":                  kvmCapabilities(),
-		"platform_family":              runtime.GOOS,
-		"minecraft_managed_install":    runtime.GOOS == "linux",
-		"instance_runtime_limits":      runtime.GOOS == "linux",
-		"gameserver_runtime_status":    runtime.GOOS == "linux",
-		"gameserver_game_switch":       runtime.GOOS == "linux",
-		"os":                           runtime.GOOS,
+		"ts6_supported":                 detectTS6Support(),
+		"rental_backup_delete_version":  1,
+		"kvm_managed":                   kvmCapabilities(),
+		"platform_family":               runtime.GOOS,
+		"minecraft_managed_install":     runtime.GOOS == "linux",
+		"instance_runtime_limits":       runtime.GOOS == "linux",
+		"gameserver_runtime_status":     runtime.GOOS == "linux",
+		"gameserver_query_satisfactory": true,
+		"gameserver_game_switch":        runtime.GOOS == "linux",
+		"gameserver_depot_cache":        depotCacheSupported,
+		"gameserver_depot_source1":      depotCacheSupported,
+		"gameserver_depot_native":       depotCacheSupported,
+		"os":                            runtime.GOOS,
+	}
+	if runtime.GOOS == "linux" {
+		metadata["gameserver_storage_diagnostics"] = true
+		metadata["gameserver_storage_diagnostics_dirs"] = gameStorageDiagnosticDirectories(cfg.FileBaseDirs)
+	}
+	if archives := availableStandaloneOfficialArchives(); len(archives) != 0 {
+		metadata["gameserver_official_archive_install"] = archives
+	}
+	if depotCacheSupported {
+		apps := []string{"258550", "2394010", "1690800"}
+		if runtime.GOARCH == "amd64" {
+			apps = append(apps, "380870", "376030", "294420", "403240", "443030", "terraria")
+			if commandExists("xz") {
+				apps = append(apps, "factorio", "fivem")
+			}
+			if hasValheimDepotRuntime() {
+				apps = append(apps, "896660")
+			}
+			if wineSharedDepotRuntimeAvailable() {
+				apps = append(apps, "1829350", "2278520")
+			}
+		}
+		dirs := append([]string{defaultInstanceBaseDir()}, cfg.FileBaseDirs...)
+		verified, rejected := classifyGameDepotDirectories(dirs, advertiseGameDepotReflink)
+		registered := make(map[string][]string)
+		if runtime.GOARCH == "amd64" {
+			for _, path := range verified {
+				for _, game := range registeredGameDepotsForPool(path) {
+					registered[game] = append(registered[game], path)
+					if !slices.Contains(apps, game) {
+						apps = append(apps, game)
+					}
+				}
+			}
+		}
+		metadata["gameserver_depot_native_apps"] = apps
+		if len(verified) != 0 {
+			metadata["gameserver_depot_reflink_dirs"] = verified
+		}
+		if len(rejected) != 0 {
+			metadata["gameserver_depot_non_reflink_dirs"] = rejected
+		}
+		if len(registered) != 0 {
+			metadata["gameserver_depot_registered_dirs"] = registered
+		}
 	}
 	bindIPs := normalizeBindIPs(cfg.BindIPAddresses)
 	if len(bindIPs) == 0 {
@@ -183,6 +236,48 @@ func collectMetadata(cfg config.Config) map[string]any {
 		return nil
 	}
 	return metadata
+}
+
+func classifyGameDepotDirectories(dirs []string, probe func(string) bool) (verified, rejected []string) {
+	seen := make(map[string]bool)
+	for _, path := range dirs {
+		path = filepath.Clean(path)
+		if !filepath.IsAbs(path) || seen[path] {
+			continue
+		}
+		seen[path] = true
+		if probe(path) {
+			verified = append(verified, path)
+		} else {
+			rejected = append(rejected, path)
+		}
+	}
+	return verified, rejected
+}
+
+func hasValheimDepotRuntime() bool {
+	version, err := exec.Command("getconf", "GNU_LIBC_VERSION").Output()
+	if err != nil {
+		return false
+	}
+	var major, minor int
+	if _, err := fmt.Sscanf(string(version), "glibc %d.%d", &major, &minor); err != nil || major < 2 || (major == 2 && minor < 29) {
+		return false
+	}
+	libraries, err := exec.Command("ldconfig", "-p").Output()
+	if err != nil {
+		return false
+	}
+	var atomic, pulse bool
+	for line := range strings.SplitSeq(string(libraries), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || !strings.Contains(line, "x86-64") {
+			continue
+		}
+		atomic = atomic || fields[0] == "libatomic.so.1"
+		pulse = pulse || fields[0] == "libpulse.so.0"
+	}
+	return atomic && pulse
 }
 
 func windowsCapabilities() []string {

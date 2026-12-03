@@ -1,0 +1,8 @@
+{% set locale = page_locale() %}
+{%- if entry.actor is not null -%}
+    {{ entry.actor }}
+{%- elseif entry.agentSource -%}
+    {{ entry.agentId is not null ? t('admin_audit_logs_agent_with_id', locale)|replace({'%id%': entry.agentId}) : t('admin_audit_logs_agent_actor', locale) }}
+{%- else -%}
+    {{ t('admin_audit_logs_system_actor', locale) }}
+{%- endif -%}

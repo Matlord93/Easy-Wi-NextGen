@@ -416,7 +416,10 @@ class Agent
             // Heartbeats report capabilities; they must not erase panel settings
             // or replace disk measurements accepted through the job-result API.
             $retainedMetadata = $this->metadata ?? [];
-            foreach (['ts6_supported', 'kvm_managed', 'platform_family', 'minecraft_managed_install', 'instance_runtime_limits', 'gameserver_runtime_status', 'gameserver_game_switch', 'os',
+            foreach (['ts6_supported', 'kvm_managed', 'platform_family', 'minecraft_managed_install', 'instance_runtime_limits', 'gameserver_runtime_status', 'gameserver_game_switch',
+                'gameserver_query_satisfactory', 'gameserver_depot_cache', 'gameserver_depot_source1', 'gameserver_depot_native', 'gameserver_depot_native_apps', 'gameserver_depot_reflink_dirs',
+                'gameserver_depot_non_reflink_dirs', 'gameserver_depot_registered_dirs', 'gameserver_official_archive_install',
+                'gameserver_storage_diagnostics', 'gameserver_storage_diagnostics_dirs', 'os',
                 'bind_ip_addresses', 'php_versions', 'hostname', 'os_release', 'agent_service_port',
                 'agent_service_scheme', 'capabilities', 'ipv6_address', 'ipv6_addresses'] as $reportedKey) {
                 // Native capability snapshots still replace their old values, including omissions.
@@ -435,11 +438,19 @@ class Agent
                 $this->lastHeartbeatIpv6 = $ipv6 !== '' ? $ipv6 : null;
             }
         } elseif (isset($this->metadata['instance_runtime_limits']) || isset($this->metadata['gameserver_runtime_status'])
-            || isset($this->metadata['gameserver_game_switch'])) {
+            || isset($this->metadata['gameserver_game_switch']) || isset($this->metadata['gameserver_query_satisfactory']) || isset($this->metadata['gameserver_depot_cache'])
+            || isset($this->metadata['gameserver_depot_source1']) || isset($this->metadata['gameserver_depot_native'])
+            || isset($this->metadata['gameserver_depot_native_apps']) || isset($this->metadata['gameserver_depot_reflink_dirs'])
+            || isset($this->metadata['gameserver_depot_non_reflink_dirs']) || isset($this->metadata['gameserver_depot_registered_dirs'])
+            || isset($this->metadata['gameserver_official_archive_install'])
+            || isset($this->metadata['gameserver_storage_diagnostics']) || isset($this->metadata['gameserver_storage_diagnostics_dirs'])) {
             // An older agent may omit metadata altogether. Do not retain support
             // for newer runtime operations after a downgrade.
             $retainedMetadata = $this->metadata ?? [];
-            unset($retainedMetadata['instance_runtime_limits'], $retainedMetadata['gameserver_runtime_status'], $retainedMetadata['gameserver_game_switch']);
+            unset($retainedMetadata['instance_runtime_limits'], $retainedMetadata['gameserver_runtime_status'], $retainedMetadata['gameserver_game_switch'], $retainedMetadata['gameserver_query_satisfactory'],
+                $retainedMetadata['gameserver_depot_cache'], $retainedMetadata['gameserver_depot_source1'], $retainedMetadata['gameserver_depot_native'],
+                $retainedMetadata['gameserver_depot_native_apps'], $retainedMetadata['gameserver_depot_reflink_dirs'], $retainedMetadata['gameserver_depot_non_reflink_dirs'], $retainedMetadata['gameserver_depot_registered_dirs'],
+                $retainedMetadata['gameserver_official_archive_install'], $retainedMetadata['gameserver_storage_diagnostics'], $retainedMetadata['gameserver_storage_diagnostics_dirs']);
             $this->setMetadata($retainedMetadata);
         }
 

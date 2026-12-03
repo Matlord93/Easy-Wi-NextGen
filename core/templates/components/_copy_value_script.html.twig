@@ -1,0 +1,31 @@
+<script>
+    (function () {
+        var copyText = function (value) {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                return navigator.clipboard.writeText(value).then(function () { return true; });
+            }
+            var ta = document.createElement('textarea');
+            ta.value = value;
+            ta.style.cssText = 'position:fixed;opacity:0';
+            document.body.appendChild(ta);
+            ta.focus(); ta.select();
+            var ok = document.execCommand('copy');
+            ta.remove();
+            return Promise.resolve(ok);
+        };
+
+        document.addEventListener('click', function (e) {
+            var btn = e.target.closest('[data-copy-value]');
+            if (!btn) return;
+            var val = btn.dataset.copyValue;
+            if (!val) return;
+            var orig = btn.dataset.copyOriginal || btn.textContent.trim();
+            btn.dataset.copyOriginal = orig;
+            copyText(val).then(function (ok) {
+                if (!ok) return;
+                btn.textContent = '{{ t('customer_copy_success', page_locale())|e('js') }}';
+                setTimeout(function () { btn.textContent = orig; }, 1200);
+            });
+        });
+    })();
+</script>

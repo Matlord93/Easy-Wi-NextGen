@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Module\Core\Application;
 
+use App\Infrastructure\Config\ScalarValue;
 use App\Module\Core\Domain\Entity\Agent;
 use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Core\Domain\Entity\Job;
@@ -17,6 +18,7 @@ use App\Module\Core\Domain\Enum\ShopOrderStatus;
 use App\Module\Core\Domain\Enum\ShopOrderType;
 use App\Module\Gameserver\Application\GameServerInstallPathManager;
 use App\Module\Gameserver\Application\InstanceInstallService;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 
@@ -86,6 +88,7 @@ final readonly class ShopProvisioningService
                 }
                 $instance = new Instance($order->getCustomer(), $template, $node, (int) $config['cpu_percent'], (int) $config['ram_mib'], (int) $config['disk_mib'], null, InstanceStatus::PendingSetup, InstanceUpdatePolicy::Manual, initialSlots: (int) ($config['game_slots'] ?? Instance::DEFAULT_SLOTS));
                 $instance->setInstanceBaseDir($this->directories->resolve($node, (string) ($config['instance_base_dir'] ?? '')));
+                $instance->setStorageMode(GameserverStorageMode::fromConfiguration(ScalarValue::text($config['gameserver_storage_mode'] ?? null)));
                 $this->em->persist($instance);
                 $order->setInstance($instance);
                 $this->em->flush();

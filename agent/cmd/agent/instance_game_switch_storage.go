@@ -176,14 +176,15 @@ func verifyGameSwitchRemovals(profileRoot string, paths []string) error {
 	return verifyGameSwitchMountpoints(bufio.NewScanner(f), profileRoot, paths)
 }
 
+var mountInfoPathDecoder = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+
 func verifyGameSwitchMountpoints(scanner *bufio.Scanner, profileRoot string, paths []string) error {
-	decode := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
 		if len(fields) < 5 || !filepath.IsAbs(fields[4]) {
 			return errors.New("invalid filesystem mount information")
 		}
-		mountpoint := filepath.Clean(decode.Replace(fields[4]))
+		mountpoint := filepath.Clean(mountInfoPathDecoder.Replace(fields[4]))
 		if mountpoint == profileRoot {
 			return fmt.Errorf("gameserver profile directory %q is a mount point", profileRoot)
 		}

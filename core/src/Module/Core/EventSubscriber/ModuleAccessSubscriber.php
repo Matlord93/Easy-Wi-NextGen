@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace App\Module\Core\EventSubscriber;
 
+use App\Infrastructure\Http\RequestActor;
 use App\Module\Core\Application\ModuleRegistry;
 use App\Module\Core\Attribute\RequiresModule;
+use App\Module\Core\Domain\Enum\UserType;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpKernel\Event\ControllerEvent;
@@ -43,8 +45,14 @@ final class ModuleAccessSubscriber implements EventSubscriberInterface
             && !str_starts_with($event->getRequest()->attributes->getString('_route'), 'public_cookie_consent_')
             && !$this->moduleRegistry->isEnabled('cms')) {
             if ('public_cms_home' === $event->getRequest()->attributes->get('_route')) {
-                $actor = \App\Infrastructure\Http\RequestActor::user($event->getRequest());
-                $target = null === $actor ? '/login' : ($actor->isAdmin() ? '/admin' : (\App\Module\Core\Domain\Enum\UserType::Reseller === $actor->getType() ? '/reseller' : ($actor->isCustomerAccessEnabled() ? '/customer' : '/marketplace')));
+                $actor = RequestActor::user($event->getRequest());
+                $target = $actor === null ? '/login' : match ($actor->getType()) {
+                    UserType::Admin, UserType::Superadmin => '/admin',
+                    UserType::AdminStaff => '/admin/staff',
+                    UserType::Reseller => '/reseller',
+                    UserType::ShopStaff => '/staff/shop',
+                    UserType::Customer => $actor->isCustomerAccessEnabled() ? '/customer' : '/marketplace',
+                };
                 $event->setController(static fn (): RedirectResponse => new RedirectResponse($target));
 
                 return;

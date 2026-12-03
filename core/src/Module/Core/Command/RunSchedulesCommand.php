@@ -21,6 +21,7 @@ use App\Module\Core\Domain\Enum\InstanceScheduleAction;
 use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Core\Domain\Enum\InstanceUpdatePolicy;
 use App\Module\Gameserver\Application\InstanceJobPayloadBuilder;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Repository\BackupScheduleRepository;
 use App\Repository\BackupTargetRepository;
 use App\Repository\InstanceRepositoryInterface;
@@ -149,7 +150,8 @@ final class RunSchedulesCommand extends Command implements SignalableCommandInte
                 $instance = $schedule->getInstance();
                 $action = $schedule->getAction();
 
-            if ($action === InstanceScheduleAction::Update && $instance->getUpdatePolicy() !== InstanceUpdatePolicy::Auto) {
+            if ($action === InstanceScheduleAction::Update
+                && ($instance->getUpdatePolicy() !== InstanceUpdatePolicy::Auto || $instance->getStorageMode() === GameserverStorageMode::Shared)) {
                 continue;
             }
 

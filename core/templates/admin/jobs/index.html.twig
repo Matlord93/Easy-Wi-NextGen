@@ -3,7 +3,7 @@
 {% set locale = page_locale() %}
 {% block content %}
 <div class="pm-workspace">
-<header class="pm-page-head"><div><h1>{{ t('admin_jobs_title',locale) }}</h1><p>{{ t('admin_jobs_intro',locale) }}</p></div><a class="ui-button ui-button--primary" href="/admin/jobs/new">+ {{ t('admin_jobs_create',locale) }}</a></header>
+<header class="pm-page-head"><div><h1>{{ t('admin_jobs_title',locale) }}</h1><p>{{ t('admin_jobs_intro',locale) }}</p></div>{% if admin_group_can('admin_jobs_new', 'GET') and admin_group_can('admin_jobs_create', 'POST') %}<a class="ui-button ui-button--primary" href="/admin/jobs/new">+ {{ t('admin_jobs_create',locale) }}</a>{% endif %}</header>
 <div class="pm-stats pm-stats--four">
 {% include 'components/panel/_stat.html.twig' with {value:summary.total,label:t('admin_jobs_total',locale)} only %}
 {% include 'components/panel/_stat.html.twig' with {value:summary.running,label:t('admin_jobs_running',locale)} only %}

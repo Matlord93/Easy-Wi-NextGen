@@ -53,4 +53,14 @@ func TestWindrosePreflightSucceedsWithToolsAndExe(t *testing.T) {
 	if err := runWindrosePreflight(dir, map[string]any{"template_name": "Windrose Dedicated Server (Linux via Wine)"}, "wine R5/Binaries/Win64/WindroseServer-Win64-Shipping.exe"); err != nil {
 		t.Fatalf("expected success, got %v", err)
 	}
+
+	windrosePreflightLookPath = func(name string) (string, error) {
+		if name == "taskset" || name == "screen" {
+			return "", errors.New("missing")
+		}
+		return "/usr/bin/" + name, nil
+	}
+	if err := runWindrosePreflight(dir, map[string]any{"game_key": "windrose", "start_params": windroseWineStart}, windroseWineStart); err != nil {
+		t.Fatalf("stock start must work without taskset or screen: %v", err)
+	}
 }

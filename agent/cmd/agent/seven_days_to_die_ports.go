@@ -6,10 +6,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 )
 
-const sevenDaysConfig = "serverconfig.xml"
+const (
+	sevenDaysConfig             = "serverconfig.xml"
+	maxSevenDaysDepotConfigSize = 1 << 20
+)
 
 func ensureSevenDaysToDiePorts(instanceDir string, payload map[string]any) error {
 	if payloadValue(payload, "seven_days_to_die_managed_ports") != "true" || payloadValue(payload, "game_key", "game_type") != "seven_days_to_die" {
@@ -29,6 +34,16 @@ func ensureSevenDaysToDiePorts(instanceDir string, payload map[string]any) error
 		values[properties[i]] = strconv.Itoa(port)
 		used[port] = true
 	}
+	follower, hasFollower := reservations["PORT_GAME_FOLLOWER"]
+	sharedLayout := hasFollower || gameDepotRequiresReflink(payload)
+	if sharedLayout {
+		game, _ := strconv.Atoi(values["ServerPort"])
+		port, err := strconv.Atoi(follower)
+		if err != nil || port > 65535 || port != game+3 ||
+			values["WebDashboardPort"] != strconv.Itoa(game+1) || values["TelnetPort"] != strconv.Itoa(game+2) {
+			return fmt.Errorf("7 Days to Die needs four consecutive ports for this installation")
+		}
+	}
 
 	root, err := os.OpenRoot(instanceDir)
 	if err != nil {
@@ -47,19 +62,103 @@ func ensureSevenDaysToDiePorts(instanceDir string, payload map[string]any) error
 		return err
 	}
 	defer func() { _ = file.Close() }()
-	const maxConfigSize = 1 << 20
-	original, err := io.ReadAll(io.LimitReader(file, maxConfigSize+1))
+	original, err := readSevenDaysDepotConfigBytes(file)
 	if err != nil {
 		return err
 	}
-	if len(original) > maxConfigSize {
-		return fmt.Errorf("%s exceeds 1 MiB", sevenDaysConfig)
+	if sharedLayout {
+		if _, err := parseSevenDaysDepotConfig(original); err != nil {
+			return err
+		}
 	}
 	updated, err := setSevenDaysConfigPorts(original, properties, values)
 	if err != nil || bytes.Equal(original, updated) {
 		return err
 	}
 	return publishInstanceFile(instanceDir, sevenDaysConfig, bytes.NewReader(updated), info.Mode().Perm())
+}
+
+func readSevenDaysDepotConfigBytes(reader io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(reader, maxSevenDaysDepotConfigSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxSevenDaysDepotConfigSize {
+		return nil, fmt.Errorf("%s exceeds 1 MiB", sevenDaysConfig)
+	}
+	return data, nil
+}
+
+func parseSevenDaysDepotConfig(data []byte) (map[string]string, error) {
+	props := make(map[string]string)
+	decoder := xml.NewDecoder(bytes.NewReader(data))
+	var depth, roots int
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		switch element := token.(type) {
+		case xml.Directive:
+			return nil, fmt.Errorf("unexpected XML directive in %s", sevenDaysConfig)
+		case xml.StartElement:
+			depth++
+			if depth == 1 {
+				roots++
+				if roots != 1 || element.Name != (xml.Name{Local: "ServerSettings"}) {
+					return nil, fmt.Errorf("%s must have a ServerSettings root", sevenDaysConfig)
+				}
+			}
+			if depth != 2 || element.Name != (xml.Name{Local: "property"}) {
+				continue
+			}
+			var name, value string
+			var hasName, hasValue bool
+			for _, attr := range element.Attr {
+				switch attr.Name {
+				case xml.Name{Local: "name"}:
+					if hasName {
+						return nil, fmt.Errorf("duplicate name attribute in %s", sevenDaysConfig)
+					}
+					name, hasName = attr.Value, true
+				case xml.Name{Local: "value"}:
+					if hasValue {
+						return nil, fmt.Errorf("duplicate value attribute in %s", sevenDaysConfig)
+					}
+					value, hasValue = attr.Value, true
+				}
+			}
+			if strings.TrimSpace(name) == "" || !hasValue {
+				return nil, fmt.Errorf("invalid property in %s", sevenDaysConfig)
+			}
+			if _, duplicate := props[name]; duplicate {
+				return nil, fmt.Errorf("duplicate setting %q in %s", name, sevenDaysConfig)
+			}
+			switch strings.ToLower(name) {
+			case "userdatafolder", "savegamefolder":
+				if strings.TrimSpace(value) != "" {
+					return nil, fmt.Errorf("save files must use the instance data directory. Remove the %s override from %s", name, sevenDaysConfig)
+				}
+			case "adminfilename":
+				if trimmed := strings.TrimSpace(value); trimmed != "" && !filepath.IsLocal(strings.ReplaceAll(trimmed, "\\", "/")) {
+					return nil, fmt.Errorf("the admin file must use a relative path inside the instance data directory")
+				}
+			}
+			props[name] = value
+		case xml.EndElement:
+			depth--
+		}
+	}
+	if roots != 1 || depth != 0 {
+		return nil, fmt.Errorf("missing ServerSettings root in %s", sevenDaysConfig)
+	}
+	if _, ok := props["SandboxCode"]; !ok {
+		return nil, fmt.Errorf("convert the server settings to a SandboxCode before changing builds")
+	}
+	return props, nil
 }
 
 // Rewrite only the managed property elements so comments, additional settings

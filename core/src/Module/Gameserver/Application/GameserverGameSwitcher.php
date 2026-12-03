@@ -10,6 +10,7 @@ use App\Module\Core\Domain\Entity\Job;
 use App\Module\Core\Domain\Entity\Template;
 use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Core\Domain\Enum\JobStatus;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Repository\JobRepositoryInterface;
 use App\Repository\TemplateRepository;
 use Doctrine\ORM\EntityManagerInterface;
@@ -46,7 +47,8 @@ final readonly class GameserverGameSwitcher
         $games = [];
         foreach ($this->templates->findBy(['id' => $instance->getAllowedGameTemplateIds()], ['displayName' => 'ASC']) as $template) {
             $id = $template->getId();
-            if ($id !== null && ($id === $current->getId() || GameserverSwitchCompatibility::templatesCompatible($current, $template))) {
+            if ($id !== null && ($id === $current->getId() || (self::permitsNewTarget($instance, $template)
+                && GameserverSwitchCompatibility::templatesCompatible($current, $template)))) {
                 $games[] = ['id' => $id, 'name' => $template->getDisplayName(), 'current' => $id === $current->getId()];
             }
         }
@@ -64,6 +66,9 @@ final readonly class GameserverGameSwitcher
         }
         if ($instance->isSharedStorageEnabled()) {
             return 'customer_game_switch_shared_storage';
+        }
+        if ($instance->getStorageMode() === GameserverStorageMode::Shared && count($this->games($instance)) < 2) {
+            return 'customer_game_switch_no_shared_targets';
         }
         if (($instance->getNode()->getMetadata()['gameserver_game_switch'] ?? false) !== true) {
             return 'customer_game_switch_agent_required';
@@ -93,6 +98,9 @@ final readonly class GameserverGameSwitcher
                 || !GameserverSwitchCompatibility::templatesCompatible($instance->getTemplate(), $template)) {
                 throw new \DomainException('customer_game_switch_invalid_game');
             }
+            if (!self::permitsNewTarget($instance, $template)) {
+                throw new \DomainException('customer_game_switch_shared_size');
+            }
             if (($error = $this->availabilityError($instance)) !== null) {
                 throw new \DomainException($error);
             }
@@ -117,7 +125,7 @@ final readonly class GameserverGameSwitcher
             }
             $draft = $instance->draftForGame($template, $targetPath);
             $this->validateTarget($instance, $draft);
-            $payload = $this->payloads->buildSniperInstallPayload($draft);
+            $payload = $this->payloads->buildSniperInstallPayload($draft, allowDepotCache: true);
             $job = new Job(self::JOB_TYPE, array_replace($payload, [
                 'game_switch_root' => $root,
                 'game_switch_original_template_id' => (string) $originalId,
@@ -136,6 +144,11 @@ final readonly class GameserverGameSwitcher
         } finally {
             $lock->release();
         }
+    }
+
+    private static function permitsNewTarget(Instance $instance, Template $template): bool
+    {
+        return $instance->getStorageMode() !== GameserverStorageMode::Shared || GameserverDepotCache::allowsNewSharedStorage($template);
     }
 
     private static function pathFor(string $root, int $templateId): string

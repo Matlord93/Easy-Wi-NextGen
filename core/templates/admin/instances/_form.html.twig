@@ -55,7 +55,9 @@
                             data-minecraft-channel="{{ {'minecraft_vanilla':'vanilla','papermc_paper':'paper','minecraft_spigot':'spigot','minecraft_bungeecord':'bungeecord','minecraft_bedrock':'bedrock'}[template.installResolver.type|default('')]|default('') }}"
                             data-template-identity="{{ (template.displayName ~ '::' ~ template.gameKey)|lower|trim }}"
                             data-supported-os="{{ supportedOs|map(v => v|lower)|join(',') }}"
-                            data-shared-storage-supported="{{ ((template.supportsSharedStorage ?? false) or (template_shared_storage_support[template.id]|default(false))) ? '1' : '0' }}"
+                            {% if template_shared_directories[template.id]|default([]) is not empty %}
+                                data-shared-storage-directories="{{ template_shared_directories[template.id]|json_encode|e('html_attr') }}"
+                            {% endif %}
                             {{ template.id == form.template_id ? 'selected' : '' }}>
                         {{ template.displayName }} ({{ template.gameKey }})
                     </option>
@@ -70,7 +72,7 @@
                     {% set nodeMetadata = node.metadata ?? {} %}
                     {% set nodeStats = node.lastHeartbeatStats ?? {} %}
                     {% set nodeOs = (nodeMetadata.os ?? nodeStats.os ?? '')|lower %}
-                    <option value="{{ node.id }}" data-node-os="{{ nodeOs }}" {{ node.id == form.node_id ? 'selected' : '' }}>{{ node.name ?? node.id }}</option>
+                    <option value="{{ node.id }}" data-node-os="{{ nodeOs }}" data-node-default-directory="{{ node_default_directories[node.id] }}" {{ node.id == form.node_id ? 'selected' : '' }}>{{ node.name ?? node.id }}</option>
                 {% endfor %}
             </select>
         </div>
@@ -114,19 +116,18 @@
         {% for dir in form.instance_base_dirs %}<option value="{{ dir }}"></option>{% endfor %}
     </datalist>
 
-    <div class="form-field" data-shared-storage-row>
+    {% if template_shared_directories is not empty %}
+    <div class="form-field" data-shared-storage-row hidden>
         <label class="flex cursor-pointer items-center gap-2.5 rounded-lg border border-slate-700/50 bg-slate-900/40 px-3 py-2 text-sm text-slate-300">
-            <input name="use_shared_storage" type="checkbox" value="1" {{ form.use_shared_storage ? 'checked' : '' }} data-shared-storage-checkbox
+            <input name="gameserver_storage_mode" type="checkbox" value="shared" {{ form.gameserver_storage_mode == 'shared' ? 'checked' : '' }} data-shared-storage-checkbox disabled
                    class="rounded border-slate-500 bg-slate-800 text-indigo-500 focus:ring-indigo-500">
             {{ t('admin_instances_shared_storage_label', page_locale()) }}
         </label>
-        <p class="mt-2 text-xs text-slate-400" data-shared-storage-hint-supported hidden>
+        <p class="mt-2 text-xs text-slate-400">
             {{ t('admin_instances_shared_storage_hint_supported', page_locale()) }}
         </p>
-        <p class="mt-2 text-xs text-amber-400" data-shared-storage-hint-unsupported hidden>
-            {{ t('admin_instances_shared_storage_hint_unsupported', page_locale()) }}
-        </p>
     </div>
+    {% endif %}
 
     <details style="border:1px solid var(--color-border,#e2e8f0);border-radius:8px;padding:16px;">
         <summary style="cursor:pointer;font-size:.875rem;font-weight:600;">Erweiterte Werte (optional)</summary>
@@ -183,22 +184,12 @@
     const nodeSelect = form.querySelector('[data-node-select]');
     const templateSelect = form.querySelector('[data-template-select]');
     const baseDirInput = form.querySelector('[data-instance-base-dir]');
+    const sharedStorageRow = form.querySelector('[data-shared-storage-row]');
     const sharedStorageCheckbox = form.querySelector('[data-shared-storage-checkbox]');
-    const sharedHintSupported = form.querySelector('[data-shared-storage-hint-supported]');
-    const sharedHintUnsupported = form.querySelector('[data-shared-storage-hint-unsupported]');
+    const steamLogin = form.elements.namedItem('steam_login_mode');
     if (!(nodeSelect instanceof HTMLSelectElement) || !(templateSelect instanceof HTMLSelectElement) || !(baseDirInput instanceof HTMLInputElement)) {
         return;
     }
-
-    const deriveDefaultBaseDir = (nodeOs) => {
-        if (nodeOs === 'windows') {
-            return 'C:\\Gameserver';
-        }
-        if (nodeOs === 'linux') {
-            return '/home';
-        }
-        return '';
-    };
 
     const updateTemplates = () => {
         const selectedNode = nodeSelect.selectedOptions[0] ?? null;
@@ -244,27 +235,25 @@
     };
 
     const updateBaseDir = () => {
-        const selectedNode = nodeSelect.selectedOptions[0] ?? null;
-        const nodeOs = (selectedNode?.dataset.nodeOs || '').toLowerCase();
-        const defaultBaseDir = deriveDefaultBaseDir(nodeOs);
-        if (defaultBaseDir !== '') {
+        const defaultBaseDir = nodeSelect.selectedOptions[0]?.dataset.nodeDefaultDirectory;
+        if (defaultBaseDir) {
             baseDirInput.value = defaultBaseDir;
         }
     };
 
+    {% include 'admin/instances/_shared_storage_paths.js.twig' %}
+
     const updateSharedStorageState = () => {
-        if (!(sharedStorageCheckbox instanceof HTMLInputElement)) {
+        if (!(sharedStorageCheckbox instanceof HTMLInputElement) || !(sharedStorageRow instanceof HTMLElement)) {
             return;
         }
-        const selected = templateSelect.selectedOptions[0] ?? null;
-        const rawSupported = (selected?.dataset.sharedStorageSupported || '0').toString().trim().toLowerCase();
-        const supported = rawSupported === '1' || rawSupported === 'true' || rawSupported === 'yes';
+        const node = nodeSelect.selectedOptions[0];
+        const selection = templateSelect.selectedOptions[0];
+        const directories = JSON.parse(selection?.dataset.sharedStorageDirectories || '{}')[nodeSelect.value];
+        const path = baseDirInput.value.trim() || node?.dataset.nodeDefaultDirectory || '';
+        const supported = steamLogin?.value === 'anonymous' && supportsSharedStoragePath(path, directories);
+        sharedStorageRow.hidden = !supported;
         sharedStorageCheckbox.disabled = !supported;
-        if (!supported) {
-            sharedStorageCheckbox.checked = false;
-        }
-        if (sharedHintSupported) sharedHintSupported.hidden = !supported;
-        if (sharedHintUnsupported) sharedHintUnsupported.hidden = supported;
     };
 
     nodeSelect.addEventListener('change', () => {
@@ -273,6 +262,8 @@
         updateSharedStorageState();
     });
     templateSelect.addEventListener('change', updateSharedStorageState);
+    baseDirInput.addEventListener('input', updateSharedStorageState);
+    steamLogin?.addEventListener('change', updateSharedStorageState);
 
     updateTemplates();
     updateSharedStorageState();

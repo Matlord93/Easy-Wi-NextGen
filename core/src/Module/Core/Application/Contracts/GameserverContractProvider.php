@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Module\Core\Application\Contracts;
 
+use App\Infrastructure\Config\ScalarValue;
 use App\Module\Core\Application\DiskEnforcementService;
 use App\Module\Core\Domain\Entity\Agent;
 use App\Module\Core\Domain\Entity\Instance;
@@ -20,6 +21,7 @@ use App\Module\Gameserver\Application\GameserverRuntimeJobs;
 use App\Module\Gameserver\Application\GameserverSwitchCompatibility;
 use App\Module\Gameserver\Application\GameserverSwitchPortReservation;
 use App\Module\Gameserver\Application\InstanceInstallService;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Module\Ports\Application\PortCheckUnavailable;
 use App\Module\Ports\Domain\Entity\PortBlock;
 use Doctrine\ORM\EntityManagerInterface;
@@ -99,6 +101,9 @@ final readonly class GameserverContractProvider implements ContractResourceProvi
         }
         $instance = $this->createInstance($contract, $node, $template);
         $this->paths->ensureInstallPath($instance);
+        if (!$this->installer->hasBookedStorage($instance)) {
+            throw new \DomainException('Der gewählte Speicher ist zurzeit nicht verfügbar.');
+        }
         $this->reservePorts($contract, $instance);
     }
 
@@ -140,6 +145,7 @@ final readonly class GameserverContractProvider implements ContractResourceProvi
         $config = $contract->getConfiguration();
         $instance = new Instance($contract->getCustomer(), $template, $node, (int) $config['cpu_percent'], (int) $config['ram_mib'], (int) $config['disk_mib'], null, InstanceStatus::PendingSetup, InstanceUpdatePolicy::Manual, initialSlots: (int) ($config['game_slots'] ?? Instance::DEFAULT_SLOTS));
         $instance->setInstanceBaseDir($this->directories->resolve($node, (string) ($config['instance_base_dir'] ?? '')));
+        $instance->setStorageMode(GameserverStorageMode::fromConfiguration(ScalarValue::text($config['gameserver_storage_mode'] ?? null)));
         $allowed = GameserverSwitchCompatibility::parseTemplateIds($config['game_template_ids'] ?? null);
         $defaultTemplateId = $template->getId();
         if ($allowed !== [] && $defaultTemplateId !== null) {

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Module\PanelCustomer\UI\Controller\Api;
 
+use App\Infrastructure\Http\ApiReadPage;
 use App\Infrastructure\Http\RequestActor;
 
 use App\Module\Core\Application\AuditLoggerInterface;
@@ -45,6 +46,19 @@ final class MailAliasApiController
         $actor = RequestActor::user($request);
         if (!$actor instanceof User) {
             return new JsonResponse(['error' => $this->translator->trans('error_unauthorized')], JsonResponse::HTTP_UNAUTHORIZED);
+        }
+
+        $page = ApiReadPage::forToken($request);
+        if ($page !== null) {
+            if (!$actor->isCustomer() || !$actor->isCustomerAccessEnabled()) {
+                throw new \Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException();
+            }
+            $aliases = $this->aliasRepository->findBy(['customer' => $actor], ['id' => 'DESC'], $page->limit + 1, $page->offset);
+
+            return new JsonResponse([
+                'aliases' => array_map($this->normalizeAlias(...), array_slice($aliases, 0, $page->limit)),
+                'next_offset' => $page->nextOffset(count($aliases)),
+            ]);
         }
 
         $aliases = $actor->isAdmin()

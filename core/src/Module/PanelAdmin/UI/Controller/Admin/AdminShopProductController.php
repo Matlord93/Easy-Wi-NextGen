@@ -9,6 +9,7 @@ use App\Module\Core\Application\AuditLoggerInterface;
 use App\Module\Core\Application\SiteResolver;
 use App\Module\Core\Domain\Entity\ShopProduct;
 use App\Module\Core\Domain\Entity\User;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Repository\AgentRepositoryInterface;
 use App\Repository\ShopCategoryRepository;
 use App\Repository\ShopProductRepository;
@@ -177,6 +178,9 @@ final class AdminShopProductController
 
         if (\App\Module\Core\Domain\Enum\ShopProductKind::Gameserver !== $product->getKind()) {
             return new Response('Bitte dieses Produkt unter /admin/shop/rental-products bearbeiten.', 409);
+        }
+        if ($product->getGameserverStorageMode() === GameserverStorageMode::Shared) {
+            return new Response($this->translator->trans('workspace_shop_gameserver_storage_edit_current', [], 'panel_modules'), Response::HTTP_CONFLICT);
         }
 
         $formData = $this->parsePayload($request);

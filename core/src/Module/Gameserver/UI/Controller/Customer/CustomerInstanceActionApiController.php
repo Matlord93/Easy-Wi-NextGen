@@ -48,7 +48,7 @@ use App\Repository\GamePluginRepository;
 use App\Repository\InstanceRepositoryInterface;
 use App\Repository\JobLogRepository;
 use App\Repository\JobRepositoryInterface;
-use App\Repository\TemplateRepository;
+use App\Security\ApiTokenIdentity;
 use Cron\CronExpression;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -71,6 +71,12 @@ use Symfony\Contracts\Translation\TranslatorInterface;
 #[RequiresModule('game')]
 final class CustomerInstanceActionApiController
 {
+    private const array POWER_ACTION_BY_JOB_TYPE = [
+        'instance.start' => 'start',
+        'instance.stop' => 'stop',
+        'instance.restart' => 'restart',
+    ];
+
     public function __construct(
         private readonly InstanceRepositoryInterface $instanceRepository,
         private readonly BackupDefinitionRepository $backupDefinitionRepository,
@@ -87,7 +93,6 @@ final class CustomerInstanceActionApiController
         private readonly AppSettingsServiceInterface $appSettingsService,
         private readonly MinecraftCatalogService $minecraftCatalogService,
         private readonly InstanceJobPayloadBuilder $instanceJobPayloadBuilder,
-        private readonly TemplateRepository $templateRepository,
         #[Autowire(service: 'limiter.instance_console_commands')]
         private readonly RateLimiterFactory $consoleLimiter,
         private readonly \Doctrine\ORM\EntityManagerInterface $entityManager,
@@ -123,9 +128,9 @@ final class CustomerInstanceActionApiController
         return $this->queueAddonAction($request, $id, 'update');
     }
 
-    #[Route(path: '/api/instances/{id}/power', name: 'customer_instance_power_api', methods: ['POST'])]
-    #[Route(path: '/api/v1/customer/instances/{id}/power', name: 'customer_instance_power_api_v1', methods: ['POST'])]
-    #[Route(path: '/api/v1/integrations/gameservers/{id}/power', name: 'integration_gameserver_power_api_v1', methods: ['POST'])]
+    #[Route(path: '/api/instances/{id}/power', name: 'customer_instance_power_api', requirements: ['id' => '\\d+'], methods: ['POST'])]
+    #[Route(path: '/api/v1/customer/instances/{id}/power', name: 'customer_instance_power_api_v1', requirements: ['id' => '\\d+'], methods: ['POST'])]
+    #[Route(path: '/api/v1/integrations/gameservers/{id}/power', name: 'integration_gameserver_power_api_v1', requirements: ['id' => '\\d+'], methods: ['POST'])]
     public function power(Request $request, int $id): JsonResponse
     {
         try {
@@ -141,8 +146,8 @@ final class CustomerInstanceActionApiController
         }
 
         $payload = $this->parsePayload($request);
-        $action = strtolower(trim((string) ($payload['action'] ?? '')));
-        $allowed = ['start', 'stop', 'restart'];
+        $action = strtolower(trim(JsonMap::strings($payload)['action'] ?? ''));
+        $allowed = array_values(self::POWER_ACTION_BY_JOB_TYPE);
         if (!in_array($action, $allowed, true)) {
             return $this->apiError($request, 'INVALID_ACTION', 'Invalid action.', JsonResponse::HTTP_UNPROCESSABLE_ENTITY, [
                 'allowed_actions' => $allowed,
@@ -165,17 +170,20 @@ final class CustomerInstanceActionApiController
         }
 
         $jobType = 'instance.' . $action;
-        $existingJob = $this->jobRepository->findLatestActiveByTypesAndInstanceId([
-            'instance.start',
-            'instance.stop',
-            'instance.restart',
-        ], $instance->getId() ?? 0);
+        $existingJob = $this->jobRepository->findLatestActiveByTypesAndInstanceId(
+            array_keys(self::POWER_ACTION_BY_JOB_TYPE),
+            $instance->getId() ?? 0,
+        );
         if ($existingJob instanceof Job) {
-            if ($existingJob->getType() !== $jobType) {
-                return $this->apiError($request, 'POWER_ACTION_IN_PROGRESS', 'Another power action is already running.', JsonResponse::HTTP_CONFLICT, [
-                    'job_id' => $existingJob->getId(),
-                    'job_type' => $existingJob->getType(),
-                ]);
+            $context = $this->powerConflictContext($request, $existingJob, $id, $customer);
+            if ($existingJob->getType() !== $jobType || $context === []) {
+                return $this->apiError(
+                    $request,
+                    'POWER_ACTION_IN_PROGRESS',
+                    'Another power action is already running.',
+                    JsonResponse::HTTP_CONFLICT,
+                    $context,
+                );
             }
 
             $this->auditLogger->log($customer, 'instance.power.already_queued', [
@@ -208,11 +216,12 @@ final class CustomerInstanceActionApiController
             'sniper.update',
         ], $instance->getId() ?? 0);
         if ($blockingLifecycleJob instanceof Job) {
+            $context = $this->powerConflictContext($request, $blockingLifecycleJob, $id, $customer);
             $this->auditLogger->log($customer, 'instance.power.blocked', [
                 'instance_id' => $instance->getId(),
                 'action' => $action,
-                'blocking_job_id' => $blockingLifecycleJob->getId(),
-                'blocking_job_type' => $blockingLifecycleJob->getType(),
+                'blocking_job_id' => $context['job_id'] ?? null,
+                'blocking_job_type' => $context['job_type'] ?? null,
             ]);
 
             return $this->apiError(
@@ -220,10 +229,7 @@ final class CustomerInstanceActionApiController
                 'POWER_BLOCKED_BY_LIFECYCLE',
                 'Power action blocked while lifecycle operation is running.',
                 JsonResponse::HTTP_CONFLICT,
-                [
-                    'job_id' => $blockingLifecycleJob->getId(),
-                    'job_type' => $blockingLifecycleJob->getType(),
-                ],
+                $context,
             );
         }
 
@@ -276,6 +282,45 @@ final class CustomerInstanceActionApiController
             'transition' => true,
             'job_id' => $result['job_id'],
         ], JsonResponse::HTTP_ACCEPTED);
+    }
+
+    #[Route(
+        path: '/api/v1/customer/instances/{id}/power-jobs/{jobId}',
+        name: 'customer_instance_power_job_api_v1',
+        requirements: ['id' => '[1-9]\\d{0,9}', 'jobId' => '[a-f0-9]{32}'],
+        methods: ['GET'],
+    )]
+    public function showPowerJob(Request $request, int $id, string $jobId): JsonResponse
+    {
+        $customer = RequestActor::user($request);
+        if (!$customer instanceof User || !$customer->isCustomer() || !$customer->isCustomerAccessEnabled()) {
+            throw new AccessDeniedHttpException();
+        }
+
+        $instance = $this->instanceRepository->findOneBy(['id' => $id, 'customer' => $customer]);
+        $job = $instance === null ? null : $this->jobRepository->find($jobId);
+        $action = $job === null ? null : (self::POWER_ACTION_BY_JOB_TYPE[$job->getType()] ?? null);
+        if ($job === null || $action === null || !self::jobBelongsToCustomerInstance($job, $id, EntityIdentifier::require($customer->getId()))) {
+            return $this->apiError(
+                $request,
+                'POWER_JOB_NOT_FOUND',
+                $this->translator->trans('api_power_job_not_found', [], 'portal'),
+                JsonResponse::HTTP_NOT_FOUND,
+            );
+        }
+
+        $status = $job->getStatus();
+
+        return $this->apiOk($request, [
+            'job_id' => $job->getId(),
+            'instance_id' => $id,
+            'action' => $action,
+            'status' => $status->value,
+            'terminal' => $status->isTerminal(),
+            'progress' => $job->getProgress(),
+            'created_at' => $job->getCreatedAt()->format(DATE_ATOM),
+            'updated_at' => $job->getUpdatedAt()->format(DATE_ATOM),
+        ]);
     }
 
     #[Route(path: '/api/instances/{id}/status/fix', name: 'customer_instance_status_fix_api', methods: ['POST'])]
@@ -791,20 +836,11 @@ final class CustomerInstanceActionApiController
             $options[] = ['id' => $fallback, 'label' => $fallback, 'version' => $fallback];
         }
 
-        $supportsSharedStorage = $this->supportsSharedStorage($instance);
-
         return $this->apiOk($request, [
             'instance_id' => $instance->getId(),
             'minecraft_channel' => $channel,
             'warnings' => ['customer_instances_reinstall_warning_data_loss'],
             'options' => $options,
-            'shared_storage' => [
-                'supported' => $supportsSharedStorage,
-                'already_enabled' => $this->instanceUsesSharedStorage($instance),
-                'hint_key' => $supportsSharedStorage
-                    ? 'customer_instances_shared_storage_hint_supported'
-                    : 'customer_instances_shared_storage_hint_unsupported',
-            ],
         ]);
     }
 
@@ -828,6 +864,9 @@ final class CustomerInstanceActionApiController
 
         $tasks = [];
         foreach ($this->jobRepository->findLatestForInstance($id) as $job) {
+            if ($job->getType() === 'sniper.depot.refresh') {
+                continue;
+            }
             $tasks[] = [
                 'id' => $job->getId(),
                 'type' => $job->getType(),
@@ -857,7 +896,7 @@ final class CustomerInstanceActionApiController
         }
 
         $job = $this->jobRepository->find($taskId);
-        if (!$job instanceof Job) {
+        if (!$job instanceof Job || $job->getType() === 'sniper.depot.refresh') {
             return $this->apiError($request, 'NOT_FOUND', 'Task not found.', JsonResponse::HTTP_NOT_FOUND);
         }
 
@@ -907,7 +946,7 @@ final class CustomerInstanceActionApiController
         }
 
         $job = $this->jobRepository->find($taskId);
-        if (!$job instanceof Job) {
+        if (!$job instanceof Job || $job->getType() === 'sniper.depot.refresh') {
             return $this->apiError($request, 'NOT_FOUND', 'Task not found.', JsonResponse::HTTP_NOT_FOUND);
         }
 
@@ -1545,11 +1584,15 @@ final class CustomerInstanceActionApiController
             $targetVersion = $selectedVersion;
         }
 
-        $useSharedStorage = (bool) ($payload['use_shared_storage'] ?? false);
-        if ($useSharedStorage && !$this->supportsSharedStorage($instance)) {
-            return $this->apiError($request, 'INVALID_INPUT', 'Shared storage is not supported for this template.', JsonResponse::HTTP_UNPROCESSABLE_ENTITY);
+        try {
+            $jobPayload = $this->instanceJobPayloadBuilder->buildSniperInstallPayload($instance, $instance->isSharedStorageEnabled(), $targetVersion, allowDepotCache: true);
+        } catch (\RuntimeException $exception) {
+            if ($exception->getMessage() !== 'GAMESERVER_SHARED_STORAGE_UNAVAILABLE') {
+                throw $exception;
+            }
+
+            return $this->apiError($request, 'REINSTALL_UNAVAILABLE', $this->translator->trans('customer_instance_reinstall_unavailable', domain: 'portal'), JsonResponse::HTTP_CONFLICT);
         }
-        $jobPayload = $this->instanceJobPayloadBuilder->buildSniperInstallPayload($instance, $useSharedStorage, $targetVersion);
         $jobPayload['autostart'] = 'false';
 
         $message = new InstanceActionMessage('instance.reinstall', EntityIdentifier::require($customer->getId()), EntityIdentifier::require($instance->getId()), $jobPayload);
@@ -1560,15 +1603,35 @@ final class CustomerInstanceActionApiController
             return $this->apiError($request, 'INTERNAL_ERROR', 'Unable to queue reinstall job.', JsonResponse::HTTP_INTERNAL_SERVER_ERROR);
         }
 
-        $instance->setSharedStorageEnabled($useSharedStorage);
-        $this->entityManager->persist($instance);
-        $this->entityManager->flush();
-
         return $this->apiOk($request, [
             'job_id' => $result['job_id'],
             'job_type' => 'instance.reinstall',
             'status' => 'queued',
         ], JsonResponse::HTTP_ACCEPTED);
+    }
+
+    /** @return array{job_id: string, job_type: string}|array{} */
+    private function powerConflictContext(Request $request, Job $job, int $instanceId, User $customer): array
+    {
+        if (ApiTokenIdentity::fromRequest($request) !== null
+            && !self::jobBelongsToCustomerInstance($job, $instanceId, EntityIdentifier::require($customer->getId()))) {
+            return [];
+        }
+
+        return ['job_id' => $job->getId(), 'job_type' => $job->getType()];
+    }
+
+    private static function jobBelongsToCustomerInstance(Job $job, int $instanceId, int $customerId): bool
+    {
+        $payload = $job->getPayload();
+
+        return self::matchesId($payload['instance_id'] ?? null, $instanceId)
+            && self::matchesId($payload['customer_id'] ?? null, $customerId);
+    }
+
+    private static function matchesId(mixed $value, int $id): bool
+    {
+        return $value === $id || $value === (string) $id;
     }
 
     private function requireCustomer(Request $request): User
@@ -1610,20 +1673,6 @@ final class CustomerInstanceActionApiController
         }
 
         return JsonMap::fromValue($payload) ?? [];
-    }
-
-    private function instanceUsesSharedStorage(Instance $instance): bool
-    {
-        return $instance->isSharedStorageEnabled();
-    }
-
-    private function supportsSharedStorage(Instance $instance): bool
-    {
-        if ($instance->getTemplate()->supportsSharedStorage()) {
-            return true;
-        }
-
-        return $this->templateRepository->findSharedStorageVariantForIdentity($instance->getTemplate()) !== null;
     }
 
     private function dispatchJob(InstanceActionMessage $message, int $status = JsonResponse::HTTP_OK): JsonResponse

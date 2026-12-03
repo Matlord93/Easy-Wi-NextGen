@@ -33,12 +33,14 @@ use App\Module\Core\Domain\Enum\InstanceUpdatePolicy;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Core\UI\Api\ResponseEnvelopeFactory;
 use App\Module\Core\UI\Api\ResponseEnvelopeFactoryInterface;
+use App\Module\Gameserver\Application\Configuration\ValheimServerSetup;
 use App\Module\Gameserver\Application\OpnsenseEndpoints;
 use App\Module\Gameserver\Application\InstanceInstallService;
 use App\Module\Gameserver\Application\InstanceJobPayloadBuilder;
 use App\Module\Gameserver\Application\InstanceQueryService;
 use App\Module\Gameserver\Application\GameServerPathResolver;
 use App\Module\Gameserver\Application\MinecraftCatalogService;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Module\Gameserver\Infrastructure\Client\AgentGameServerClient;
 use App\Module\Gameserver\Infrastructure\Client\AgentGameServerClientInterface;
 use App\Module\Ports\Infrastructure\Repository\PortAllocationRepository;
@@ -52,7 +54,6 @@ use App\Repository\InstanceRepositoryInterface;
 use App\Repository\InstanceScheduleRepository;
 use App\Repository\JobRepositoryInterface;
 use App\Module\Gameserver\Application\GameserverGameSwitcher;
-use App\Repository\TemplateRepository;
 use Cron\CronExpression;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -95,7 +96,6 @@ final class CustomerInstanceController
         private readonly DiskEnforcementService $diskEnforcementService,
         private readonly DiskUsageFormatter $diskUsageFormatter,
         private readonly InstanceInstallService $instanceInstallService,
-        private readonly TemplateRepository $templateRepository,
         private readonly MinecraftCatalogService $minecraftCatalogService,
         private readonly EncryptionServiceInterface $encryptionService,
         private readonly AgentGameServerClientInterface $agentGameServerClient,
@@ -469,15 +469,7 @@ final class CustomerInstanceController
             return $this->renderInstanceCard($instance, null, $blocked);
         }
 
-        $useSharedStorage = $request->request->getBoolean('use_shared_storage', false);
-        if ($useSharedStorage && !$this->supportsSharedStorage($instance)) {
-            if ($this->prefersJsonResponse($request)) {
-                return new JsonResponse(['error' => 'Shared storage is not supported for this template.', 'error_code' => 'SHARED_STORAGE_NOT_SUPPORTED'], JsonResponse::HTTP_CONFLICT);
-            }
-            return $this->renderInstanceCard($instance, null, 'Shared storage is not supported for this template.');
-        }
-
-        $install = $this->instanceInstallService->prepareInstall($instance, $useSharedStorage);
+        $install = $this->instanceInstallService->prepareInstall($instance, $instance->isSharedStorageEnabled());
         if (!$install['ok']) {
             $installError = $this->resolveInstallErrorMessage($install['error_code'] ?? null);
             if ($this->prefersJsonResponse($request)) {
@@ -503,10 +495,12 @@ final class CustomerInstanceController
             $installPayload['install_path'] = $instance->getInstallPath();
         }
 
-        $job = new Job('sniper.install', array_merge($installPayload, $install['payload'] ?? []));
+        $installPayload = array_merge($installPayload, $install['payload'] ?? []);
+        $job = new Job('sniper.install', $installPayload);
         $this->entityManager->persist($job);
 
-        $instance->setSharedStorageEnabled($useSharedStorage);
+        $legacySharedStorage = ($installPayload['use_shared_storage'] ?? null) === 'true';
+        $instance->setSharedStorageEnabled($legacySharedStorage);
         $instance->setStatus(InstanceStatus::Provisioning);
         $this->entityManager->persist($instance);
 
@@ -514,7 +508,7 @@ final class CustomerInstanceController
             'instance_id' => $instance->getId(),
             'customer_id' => $customer->getId(),
             'job_id' => $job->getId(),
-            'use_shared_storage' => $useSharedStorage,
+            'use_shared_storage' => $legacySharedStorage,
         ]);
 
         $this->entityManager->flush();
@@ -558,26 +552,26 @@ final class CustomerInstanceController
             return $this->redirectToTab(EntityIdentifier::require($instance->getId()), 'reinstall', null, 'customer_instance_reinstall_error_blocked');
         }
 
-        $useSharedStorage = $request->request->getBoolean('use_shared_storage', false);
-        if ($useSharedStorage && !$this->supportsSharedStorage($instance)) {
-            return $this->redirectToTab(EntityIdentifier::require($instance->getId()), 'reinstall', null, 'customer_instances_shared_storage_not_supported');
-        }
+        try {
+            $payload = $this->instanceJobPayloadBuilder->buildSniperInstallPayload($instance, $instance->isSharedStorageEnabled(), allowDepotCache: true);
+        } catch (\RuntimeException $exception) {
+            if ($exception->getMessage() !== 'GAMESERVER_SHARED_STORAGE_UNAVAILABLE') {
+                throw $exception;
+            }
 
-        $payload = $this->instanceJobPayloadBuilder->buildSniperInstallPayload($instance, $useSharedStorage);
+            return $this->redirectToTab($id, 'reinstall', null, 'customer_instance_reinstall_unavailable');
+        }
         $payload['base_dir'] = $instance->getInstanceBaseDir() ?? $this->appSettingsService->getInstanceBaseDir();
         $payload['autostart'] = 'false';
 
         $job = new Job('instance.reinstall', $payload);
         $this->entityManager->persist($job);
 
-        $instance->setSharedStorageEnabled($useSharedStorage);
-        $this->entityManager->persist($instance);
-
         $this->auditLogger->log($customer, 'instance.reinstall.queued', [
             'instance_id' => $instance->getId(),
             'customer_id' => $customer->getId(),
             'job_id' => $job->getId(),
-            'use_shared_storage' => $useSharedStorage,
+            'use_shared_storage' => $instance->isSharedStorageEnabled(),
         ]);
 
         $this->entityManager->flush();
@@ -618,13 +612,21 @@ final class CustomerInstanceController
         $targetVersion = $instance->getLockedVersion();
 
         $jobType = 'sniper.update';
-        $updatePayload = $this->instanceJobPayloadBuilder->buildSniperUpdatePayload($instance, $targetBuildId, $targetVersion)
-            + $this->buildCs2MetamodPatchForUpdate($instance);
+        try {
+            $updatePayload = $this->instanceJobPayloadBuilder->buildSniperUpdatePayload($instance, $targetBuildId, $targetVersion)
+                + $this->buildCs2MetamodPatchForUpdate($instance);
+        } catch (\DomainException $exception) {
+            if ($exception->getMessage() !== 'GAMESERVER_SHARED_STORAGE_UNAVAILABLE') {
+                throw $exception;
+            }
+
+            return $this->renderInstanceCard($instance, null, $this->translator->trans('customer_instance_update_unavailable', domain: 'portal'));
+        }
 
         if ($instance->isSharedStorageEnabled()) {
             $sharedKey = $this->resolveSharedKeyForInstance($instance);
             if ($sharedKey === '') {
-                return $this->renderInstanceCard($instance, null, 'Shared update is unavailable: missing shared storage key context.');
+                return $this->renderInstanceCard($instance, null, $this->translator->trans('customer_instance_update_unavailable', domain: 'portal'));
             }
 
             $updatePayload['shared_key'] = $sharedKey;
@@ -722,6 +724,12 @@ final class CustomerInstanceController
             }
         }
 
+        if ($instance->getStorageMode() === GameserverStorageMode::Shared && ($lockedVersion !== '' || $lockedBuildId !== '')) {
+            return $detailMode
+                ? $this->redirectToTab(EntityIdentifier::require($instance->getId()), 'settings', null, 'customer_instance_settings_error')
+                : $this->renderInstanceCard($instance, null, $this->translator->trans('customer_instance_update_unavailable', domain: 'portal'));
+        }
+
         $instance->setUpdatePolicy($policy);
         $instance->setLockedBuildId($lockedBuildId !== '' ? $lockedBuildId : null);
         $instance->setLockedVersion($lockedVersion !== '' ? $lockedVersion : null);
@@ -779,6 +787,9 @@ final class CustomerInstanceController
 
         if ($instance->getPreviousBuildId() === null && $instance->getPreviousVersion() === null) {
             return $this->renderInstanceCard($instance, null, 'No previous build available for rollback.');
+        }
+        if ($instance->getStorageMode() === GameserverStorageMode::Shared) {
+            return $this->renderInstanceCard($instance, null, $this->translator->trans('customer_instance_update_unavailable', domain: 'portal'));
         }
 
         $blockMessage = $this->diskEnforcementService->guardInstanceAction($instance, new \DateTimeImmutable());
@@ -993,15 +1004,6 @@ final class CustomerInstanceController
         return $instance;
     }
 
-    private function supportsSharedStorage(Instance $instance): bool
-    {
-        if ($instance->getTemplate()->supportsSharedStorage()) {
-            return true;
-        }
-
-        return $this->templateRepository->findSharedStorageVariantForIdentity($instance->getTemplate()) !== null;
-    }
-
     private function resolveSharedKeyForInstance(Instance $instance): string
     {
         $id = ($instance->getId() ?? 0);
@@ -1079,7 +1081,7 @@ final class CustomerInstanceController
         $metricsRuntimeStatus = $this->inferRuntimeStatusFromMetrics($instanceMetric);
         $runtimeStatus = $runtimeState['status'] ?? $metricsRuntimeStatus;
         if ($runtimeStatus === InstanceStatus::Stopped->value && $metricsRuntimeStatus === InstanceStatus::Running->value
-            && !in_array($this->freshObservedRuntimeStatus($querySnapshot), ['offline', 'crashed'], true)) {
+            && !in_array($querySnapshot['runtime_status'] ?? null, ['offline', 'crashed'], true)) {
             $runtimeStatus = InstanceStatus::Running->value;
         }
         $displayStatus = $this->resolveDisplayStatus($instance, $runtimeStatus);
@@ -1128,7 +1130,6 @@ final class CustomerInstanceController
             'is_installed' => $instance->getCurrentBuildId() !== null
                 || $instance->getCurrentVersion() !== null
                 || $instance->getStartScriptPath() !== null,
-            'shared_storage_enabled' => $instance->isSharedStorageEnabled(),
             ...$this->diskUsageFormatter->describeInstance($instance),
             'disk_state' => $instance->getDiskState()->value,
             'current_slots' => $instance->getCurrentSlots(),
@@ -1255,7 +1256,7 @@ final class CustomerInstanceController
     private function resolveRuntimeState(Instance $instance, array $querySnapshot): array
     {
         $checkedAt = (new \DateTimeImmutable())->format(DATE_ATOM);
-        $observedRuntime = match ($this->freshObservedRuntimeStatus($querySnapshot)) {
+        $observedRuntime = match ($querySnapshot['runtime_status'] ?? null) {
             'running', 'lan' => InstanceStatus::Running->value,
             'offline', 'crashed' => InstanceStatus::Stopped->value,
             default => null,
@@ -1265,7 +1266,7 @@ final class CustomerInstanceController
         }
 
         $queryStatus = $this->normalizeQueryStatus($querySnapshot['status'] ?? null, $querySnapshot['result']['online'] ?? null);
-        $hasFreshQueryStatus = $queryStatus !== null && $this->hasFreshQueryRuntimeStatus($querySnapshot);
+        $hasFreshQueryStatus = $queryStatus === InstanceStatus::Running->value && $this->hasFreshQueryRuntimeStatus($querySnapshot);
 
         if ($hasFreshQueryStatus) {
             return [
@@ -1304,7 +1305,7 @@ final class CustomerInstanceController
             $runtimePayload['online'] ?? null,
         );
         if ($runtimeStatus === null) {
-            if ($queryStatus === InstanceStatus::Stopped->value || $instance->getStatus() === InstanceStatus::Stopped) {
+            if ($instance->getStatus() === InstanceStatus::Stopped) {
                 return [
                     'status' => InstanceStatus::Stopped->value,
                     'reason' => null,
@@ -1328,17 +1329,6 @@ final class CustomerInstanceController
             'checked_at' => $checkedAt,
         ];
     }
-
-    /** @param array<string, mixed> $querySnapshot */
-    private function freshObservedRuntimeStatus(array $querySnapshot): ?string
-    {
-        if (!isset($querySnapshot['runtime_status']) || !is_string($querySnapshot['runtime_status'])) {
-            return null;
-        }
-
-        return $this->hasFreshQueryRuntimeStatus($querySnapshot) ? $querySnapshot['runtime_status'] : null;
-    }
-
 
     /**
      * @param array<string, mixed> $querySnapshot
@@ -1761,6 +1751,9 @@ final class CustomerInstanceController
         $filtered = [];
 
         foreach ($jobs as $job) {
+            if ($job->getType() === 'sniper.depot.refresh') {
+                continue;
+            }
             $payload = $job->getPayload();
             if ((string) ($payload['instance_id'] ?? '') !== (string) $instance->getId()) {
                 continue;
@@ -2091,10 +2084,10 @@ final class CustomerInstanceController
             'customer_instance_restart_planner_error_timezone',
             'customer_instance_reinstall_error_confirm',
             'customer_instance_reinstall_error_blocked',
+            'customer_instance_reinstall_unavailable',
             'customer_instance_suspended',
             'customer_game_switch_busy',
-            'customer_instance_settings_error',
-            'customer_instances_shared_storage_not_supported' => $error,
+            'customer_instance_settings_error' => $error,
             default => null,
         };
     }
@@ -2410,7 +2403,7 @@ final class CustomerInstanceController
             'opnsense_managed' => $public !== null,
             'ipv6' => $ipv6Host,
             'ipv6_address' => $ipv6Address,
-            'quick_connect' => $address !== null ? sprintf('steam://connect/%s', $address) : null,
+            'quick_connect' => $address !== null && !ValheimServerSetup::usesCrossplay($instance) ? sprintf('steam://connect/%s', $address) : null,
             'port_block' => $portBlock === null ? null : [
                 'start' => $portBlock->getStartPort(),
                 'end' => $portBlock->getEndPort(),

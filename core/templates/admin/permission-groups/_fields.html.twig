@@ -1,0 +1,16 @@
+{% trans_default_domain 'permission_groups' %}
+<label>
+    {{ 'group_name'|trans }}
+    <input class="form-input" type="text" name="name" value="{{ name }}" maxlength="100" required>
+</label>
+<p>{{ 'permissions_hint'|trans }}</p>
+{% for category, permissions in availablePermissionGroups %}
+    <fieldset>
+        <legend>{{ ('permission_group.' ~ category)|trans }}</legend>
+        {% for permission in permissions %}
+            <label>
+                <span><input type="checkbox" name="permissions[]" value="{{ permission.value }}"{% if permission.value in selected %} checked{% endif %}> {{ ('permission.' ~ permission.value)|trans }}</span>
+            </label>
+        {% endfor %}
+    </fieldset>
+{% endfor %}

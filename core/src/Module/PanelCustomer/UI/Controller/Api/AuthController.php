@@ -9,6 +9,7 @@ use App\Module\Core\Application\AuditLoggerInterface;
 use App\Module\Core\Application\SecretsCryptoInterface;
 use App\Module\Core\Application\TwoFactorService;
 use App\Module\Core\Domain\Entity\UserSession;
+use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Setup\Application\InstallerService;
 use App\Repository\UserRepositoryInterface;
 use App\Security\IdentifierHasher;
@@ -112,6 +113,21 @@ final class AuthController
 
         if ($user->isEmailVerificationPending()) {
             return new JsonResponse(['error' => $this->translator->trans('registration_email_pending', [], 'portal'), 'code' => 'EMAIL_VERIFICATION_REQUIRED'], JsonResponse::HTTP_FORBIDDEN);
+        }
+        if ($user->getType() === UserType::AdminStaff) {
+            $this->auditLogger->log($user, 'auth.login_failed', [
+                'channel' => 'auth',
+                'ip_address' => $ipAddress,
+                'identifier_hash' => $identifierHash,
+                'context' => 'api_login',
+                'reason' => 'browser_login_required',
+            ]);
+            $this->entityManager->flush();
+
+            return new JsonResponse([
+                'error' => $this->translator->trans('admin_staff_browser_login_required', domain: 'portal'),
+                'code' => 'BROWSER_LOGIN_REQUIRED',
+            ], JsonResponse::HTTP_FORBIDDEN, ['Cache-Control' => 'private, no-store']);
         }
         $requiresTwoFactor = $this->twoFactorPolicy->isRequired($user);
         if ($requiresTwoFactor && !$user->isTotpEnabled()) {

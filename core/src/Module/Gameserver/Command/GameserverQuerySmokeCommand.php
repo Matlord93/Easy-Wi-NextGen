@@ -47,6 +47,15 @@ final class GameserverQuerySmokeCommand extends Command
         $engines = array_values(array_filter(array_map('trim', explode(',', $input->getOption('engines')))));
         $maxPerEngine = max(1, (int) $input->getOption('max-per-engine'));
         $selected = $this->selectInstances((string) $input->getOption('instances'), $engines, $maxPerEngine);
+        if ($selected === []) {
+            if ($json) {
+                $output->writeln('{"ok":false,"results":[],"error":"NO_MATCHING_INSTANCES"}');
+            } else {
+                $io->error('No gameservers match the selection.');
+            }
+
+            return Command::FAILURE;
+        }
 
         $report = [];
         $failed = false;

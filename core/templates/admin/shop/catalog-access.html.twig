@@ -1,0 +1,38 @@
+{% extends 'admin/shop/base.html.twig' %}
+{% block title %}{{ t('shop_staff_access_title', page_locale()) }}{% endblock %}
+{% block content %}
+    {% set locale = page_locale() %}
+    <div class="pm-workspace shop-workspace">
+        <header class="pm-page-head">
+            <div>
+                <h1>{{ t('shop_staff_access_title', locale) }}</h1>
+                <p>{{ site.host }}</p>
+            </div>
+            <a class="ui-button" href="{{ path('admin_users') }}">{{ t('admin_nav_users', locale) }}</a>
+        </header>
+        {% include 'admin/shop/_navigation.html.twig' %}
+        <p>{{ t('shop_staff_access_description', locale) }}</p>
+        {% if saved %}<p role="status" class="ui-alert ui-alert--success">{{ t('shop_staff_access_saved', locale) }}</p>{% endif %}
+        <section class="shop-product-list" aria-label="{{ t('shop_staff_access_title', locale) }}">
+            {% for user in staff %}
+                {% set assigned = permissions[user.id].value|default('none') %}
+                <form method="post" class="shop-product-row">
+                    <div><h2>{{ user.email }}</h2></div>
+                    <input type="hidden" name="_token" value="{{ csrf_token(tokenId) }}">
+                    <input type="hidden" name="user_id" value="{{ user.id }}">
+                    <div class="form-field">
+                        <label for="staff-permission-{{ user.id }}">{{ t('shop_staff_permission', locale) }}</label>
+                        <select id="staff-permission-{{ user.id }}" class="form-input" name="permission">
+                            {% for value, label in {'none': 'shop_staff_none', 'shop.read': 'shop_staff_read', 'shop.manage': 'shop_staff_manage'} %}
+                                <option value="{{ value }}" {{ assigned == value ? 'selected' : '' }}>{{ t(label, locale) }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <button class="ui-button ui-button--primary" type="submit">{{ t('save', locale) }}</button>
+                </form>
+            {% else %}
+                <p class="shop-empty">{{ t('shop_staff_no_accounts', locale) }}</p>
+            {% endfor %}
+        </section>
+    </div>
+{% endblock %}

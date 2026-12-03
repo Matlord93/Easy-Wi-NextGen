@@ -19,6 +19,7 @@ use App\Module\Core\Domain\Enum\InstanceScheduleAction;
 use App\Module\Core\Domain\Enum\InstanceUpdatePolicy;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Gameserver\Application\MinecraftCatalogService;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Module\Gameserver\Infrastructure\Repository\GameProfileRepository;
 use App\Repository\BackupDefinitionRepository;
 use App\Repository\ConfigSchemaRepository;
@@ -87,7 +88,7 @@ final class CustomerInstanceSettingsApiController
             'supports_slots' => $supportsSlots,
             'configs' => $this->resolveSettingsConfigsForInstance($instance),
             'automation' => $this->buildAutomationPayload($customer, $instance),
-            'capabilities' => $this->buildCapabilitiesPayload($supportsSlots),
+            'capabilities' => $this->buildCapabilitiesPayload($instance, $supportsSlots),
         ]);
     }
 
@@ -158,6 +159,9 @@ final class CustomerInstanceSettingsApiController
         $lockEnabled = $lockInput !== null
             ? (bool) ($lockInput['enabled'] ?? false)
             : ($instance->getLockedVersion() !== null || $instance->getLockedBuildId() !== null);
+        if ($lockInput !== null && $lockEnabled && $instance->getStorageMode() === GameserverStorageMode::Shared) {
+            return $this->apiError($request, 'CONFLICT', $this->translator->trans('customer_instance_version_lock_shared_unsupported', [], 'portal'), JsonResponse::HTTP_CONFLICT);
+        }
         if ($lockEnabled && (bool) ($updateInput['enabled'] ?? false)) {
             return $this->apiError($request, 'CONFLICT', 'Auto-update cannot be enabled while version lock is active.', JsonResponse::HTTP_CONFLICT);
         }
@@ -278,7 +282,7 @@ final class CustomerInstanceSettingsApiController
         return $this->apiOk($request, [
             'instance_id' => $instance->getId(),
             'automation' => $this->buildAutomationPayload($customer, $instance),
-            'capabilities' => $this->buildCapabilitiesPayload($supportsSlots),
+            'capabilities' => $this->buildCapabilitiesPayload($instance, $supportsSlots),
         ]);
     }
 
@@ -299,7 +303,7 @@ final class CustomerInstanceSettingsApiController
             'supports_auto_backup' => true,
             'supports_auto_restart' => true,
             'supports_auto_update' => true,
-            'supports_version_lock' => true,
+            'supports_version_lock' => $instance->getStorageMode() !== GameserverStorageMode::Shared,
             'supports_reinstall' => true,
             'supports_backup_download' => true,
         ]);
@@ -844,13 +848,13 @@ final class CustomerInstanceSettingsApiController
     /**
      * @return array<string, bool>
      */
-    private function buildCapabilitiesPayload(bool $supportsSlots): array
+    private function buildCapabilitiesPayload(Instance $instance, bool $supportsSlots): array
     {
         return [
             'supports_auto_backup' => true,
             'supports_auto_restart' => true,
             'supports_auto_update' => true,
-            'supports_version_lock' => true,
+            'supports_version_lock' => $instance->getStorageMode() !== GameserverStorageMode::Shared,
             'supports_slots' => $supportsSlots,
         ];
     }

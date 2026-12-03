@@ -1,0 +1,51 @@
+title: Gameserver-Speicher umziehen
+back: Zur Speicherprüfung
+identify:
+    title: Installationspfad und Datenträger ermitteln
+    pool: >-
+        Setze POOL auf den im Panel ausgewählten Gameserver-Pfad. Prüfe mit findmnt, welches Dateisystem und welches Gerät genau diesen Pfad tragen. Der Agent prüft Reflinks und den atomaren Verzeichnistausch mit kleinen temporären Dateien am ausgewählten Pfad.
+    software:
+        title: Linux-Software-RAID
+        body: >-
+            Prüfe den ermittelten md-Verbund mit mdadm --detail. Verwende den assemblierten Verbund oder das darauf liegende LVM- beziehungsweise LUKS-Volume. Einzelne Mitglieder gehören weiterhin zum RAID.
+    btrfs:
+        title: Btrfs mit mehreren Geräten
+        body: >-
+            Nutze btrfs filesystem show mit dem Poolpfad für die Mitglieder und btrfs filesystem usage für die Profile von Daten und Metadaten. Der Gerätename von findmnt kann nur eines der Mitglieder bezeichnen.
+    hardware:
+        title: Hardware-RAID
+        body: >-
+            Gleiche das vom Betriebssystem sichtbare logische Laufwerk mit Modell, Größe und Kennung in der Controller-Verwaltung oder beim Anbieter ab. Ein sichtbarer RAID-Controller allein belegt die Zuordnung zum Datenträger noch nicht.
+    kvm:
+        title: KVM- oder QEMU-Gast
+        body: >-
+            Der Agent sieht das virtuelle Laufwerk. Vergleiche seine Seriennummer oder Disk-ID im Anbieterpanel. Die physischen Laufwerke und ihren RAID-Verbund prüfst du am Hypervisor oder beim Anbieter.
+move:
+    title: Separaten Btrfs-Datenpool hinzufügen
+    backup: >-
+        Erstelle ein geprüftes Backup der Spielstände, der Konfiguration, von /etc/fstab und der Agent-Konfiguration. Plane ein Wartungsfenster. Stoppe vor der Kopie die betroffenen Gameserver geordnet und danach den Agenten.
+    verify: >-
+        Wähle eine separate leere Datenpartition oder ein leeres logisches Volume. Ersetze den Beispielpfad durch den stabilen Gerätenamen. Kontrolliere Größe, UUID, Mounts und Signaturen vor der Formatierung als Administrator. Brich ab, wenn du das Ziel nicht eindeutig zuordnen kannst.
+    format: >-
+        Führe mkfs.btrfs erst für das eindeutig geprüfte, leere Ziel aus. Das erstellt ein neues Dateisystem. Hänge das Ziel unter einem vorläufigen Pfad ein und notiere seine UUID.
+    copy: >-
+        Für einen neuen Pool kannst du die bisherigen Instanzen weiter auf ihrer Platte betreiben. Bei einem bisherigen Pool mit separaten Vollinstallationen kannst du die Daten kopieren. Prüfe zuerst, dass der Quellpfad auch im Rescue-Modus auf den richtigen Mount zeigt. Separat eingehängte Unterverzeichnisse gehören in die Planung. Die zweite rsync-Zeile ist die Prüfung im Trockenlauf.
+    shared: >-
+        Für bereits vorhandene Shared-Instanzen verwende die Spiel-Backups und neue Instanzen im Zielpool. Die Build-Belege des Agenten enthalten die Identität des bisherigen Verzeichnisses. Bewahre den alten Pool bis zur Abnahme der wiederhergestellten Instanzen auf.
+    mount: >-
+        Hänge das Testvolume aus. Sichere den früheren fstab-Eintrag. Trage die ermittelte Btrfs-UUID und den tatsächlichen Poolpfad in die fstab des installierten Systems ein. Hänge den Zielpool danach ein und kontrolliere ihn mit findmnt. Depot und Instanz müssen im selben Mount liegen.
+    agent: >-
+        Ergänze einen neuen Pfad beim Node im Panel und in file_base_dirs in /etc/easywi/agent.conf. Starte easywi-agent.service, wiederhole die Speicherprüfung und prüfe eine Testinstanz. Falls du zurückwechseln musst, stoppe die Dienste, sichere neue Spielstände und stelle den vorherigen Mount und die Konfiguration wieder her.
+rescue:
+    title: Separates ext4-Datenvolume im Rescue-Modus konvertieren
+    applies: >-
+        Diese Variante setzt ein separates ext4-Datenvolume, ein externes Backup, freien Platz, einen kompatiblen btrfs-convert und die Rescue-Freigabe des Anbieters voraus. Liegt der Gameserver-Pfad auf dem Root-Dateisystem, verwende den separaten Datenpool oder plane Bootloader und Initramfs für das konkrete System gesondert.
+    device: >-
+        Gleiche im Rescue-Modus die notierte UUID und Größe ab. Aktiviere bei Bedarf den passenden md-Verbund, LVM oder LUKS. Setze DATA_DEV auf das endgültige Gerät mit dem ext4-Dateisystem. Hänge das Gerät vor der Prüfung und Konvertierung vollständig aus.
+    convert: >-
+        Prüfe ext4 mit e2fsck. Führe btrfs-convert erst nach einer sauberen Prüfung aus. Falls der Konverter wegen ext4-Merkmalen oder Platzmangel abbricht, verwende eine Kopie auf ein separates Btrfs-Datenvolume. Prüfe die konvertierten Daten über einen schreibgeschützten Mount.
+    restart: >-
+        Trage die neue Btrfs-UUID in die eingehängte fstab des installierten Systems ein. Prüfe die Btrfs-Unterstützung des normalen Systems. Hänge den Testmount aus und starte normal. Kontrolliere den produktiven Mount und wiederhole die Speicherprüfung.
+    rollback: >-
+        Bewahre ext2_saved auf und vermeide Btrfs-Balance und Defragmentierung während der Rückfallfrist. Für den Rückfall sichere neuere Daten separat, hänge das Volume im Rescue-Modus aus und führe btrfs-convert -r auf dem geprüften Gerät aus. Prüfe danach ext4 und stelle den gesicherten fstab-Eintrag wieder her.
+    reference: Btrfs-Dokumentation zur Konvertierung und Wiederherstellung

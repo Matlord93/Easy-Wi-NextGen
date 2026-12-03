@@ -7,12 +7,45 @@ namespace App\Module\Gameserver\Application\Configuration;
 use App\Infrastructure\Config\JsonMap;
 use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Core\Domain\Entity\Template;
+use App\Module\Ports\Domain\Entity\PortBlock;
 
 /** Native Source launch settings. Custom launch wrappers keep their own arguments. */
 final class SourceServerSetup
 {
+    public const string HL2DM_LINUX_START = '{{INSTANCE_DIR}}/srcds_run -game hl2mp -port {{PORT_GAME}} +map dm_lockdown +maxplayers {{MAX_PLAYERS}} +hostname "{{SERVER_NAME}}" +rcon_password "{{RCON_PASSWORD}}" +sv_password "{{SERVER_PASSWORD}}"';
+
     private const GAMES = ['cs2', 'csgo_legacy', 'css', 'tf2', 'hl2dm', 'l4d', 'l4d2', 'dods', 'garrys_mod'];
     private const ARGUMENT_VALUE = '(?:"[^"\r\n]*"|\{\{\s*[A-Za-z0-9_:-]+\s*\}\}|[^\s+-][^\s]*)';
+    private const string HL2DM_LEGACY_PORT_ARGUMENTS = ' +sv_queryport {{PORT_QUERY}} +rcon_port {{PORT_RCON}}';
+
+    public static function matchesStockLinuxHl2dm(Template $template): bool
+    {
+        if ($template->getGameKey() !== 'hl2dm' || $template->getSteamAppId() !== 232370
+            || !in_array('linux', $template->getSupportedOs(), true)
+            || array_column($template->getRequiredPorts(), 'name') !== ['game', 'query', 'rcon']
+            || array_column($template->getRequiredPorts(), 'protocol') !== ['udp', 'udp', 'tcp']) {
+            return false;
+        }
+
+        $parameters = trim($template->getStartParams());
+        foreach ([' +ip 0.0.0.0 +exec server.cfg', ' -authkey {{AUTHKEY}} +host_workshop_map {{WORKSHOP_MAP}}'] as $oldSuffix) {
+            if (str_ends_with($parameters, $oldSuffix)) {
+                $parameters = substr($parameters, 0, -strlen($oldSuffix));
+            }
+        }
+        $legacy = str_replace(' -port {{PORT_GAME}}', ' -port {{PORT_GAME}}'.self::HL2DM_LEGACY_PORT_ARGUMENTS, self::HL2DM_LINUX_START);
+
+        return $parameters === self::HL2DM_LINUX_START || $parameters === $legacy;
+    }
+
+    public static function reservedHl2dmGamePort(Instance $instance, ?PortBlock $block): ?int
+    {
+        if ($block === null || $block->getEndPort() < $block->getStartPort() || !self::matchesStockLinuxHl2dm($instance->getTemplate())) {
+            return null;
+        }
+
+        return $block->getStartPort();
+    }
 
     private static function game(Template $template): string
     {
@@ -186,6 +219,9 @@ final class SourceServerSetup
         $parameters = $template->getStartParams();
         if (!self::supports($template)) {
             return $parameters;
+        }
+        if (self::matchesStockLinuxHl2dm($template)) {
+            $parameters = str_replace(self::HL2DM_LEGACY_PORT_ARGUMENTS, '', $parameters);
         }
         if (self::source2($template)) {
             $parameters = preg_replace('/(?:^|\s)-tickrate\s+(?:"[^"\r\n]*"|[^\s]+)/i', '', $parameters) ?? $parameters;

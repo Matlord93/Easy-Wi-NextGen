@@ -11,6 +11,7 @@ use App\Module\Core\Domain\Enum\InstanceScheduleAction;
 use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Core\Domain\Enum\InstanceUpdatePolicy;
 use App\Module\Gameserver\Application\InstanceJobPayloadBuilder;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Repository\InstanceScheduleRepository;
 use Cron\CronExpression;
 use Doctrine\ORM\EntityManagerInterface;
@@ -50,7 +51,7 @@ final class InstanceUpdateQueueCommand extends Command
             }
 
             $instance = $schedule->getInstance();
-            if ($instance->getUpdatePolicy() !== InstanceUpdatePolicy::Auto) {
+            if ($instance->getUpdatePolicy() !== InstanceUpdatePolicy::Auto || $instance->getStorageMode() === GameserverStorageMode::Shared) {
                 continue;
             }
 

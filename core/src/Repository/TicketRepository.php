@@ -23,7 +23,7 @@ final class TicketRepository extends ServiceEntityRepository
     /**
      * @return Ticket[]
      */
-    public function findByCustomer(User $customer): array
+    public function findByCustomer(User $customer, ?int $limit = null, int $offset = 0): array
     {
         return EntityQueryResult::all($this->createQueryBuilder('ticket')
             ->addSelect('customer')
@@ -31,6 +31,9 @@ final class TicketRepository extends ServiceEntityRepository
             ->andWhere('ticket.customer = :customer')
             ->setParameter('customer', QueryParameter::entityId($customer->getId(), \App\Module\Core\Domain\Entity\User::class))
             ->orderBy('ticket.lastMessageAt', 'DESC')
+            ->addOrderBy('ticket.id', 'DESC')
+            ->setMaxResults($limit)
+            ->setFirstResult($offset)
             ->getQuery(), \App\Module\Core\Domain\Entity\Ticket::class);
     }
 

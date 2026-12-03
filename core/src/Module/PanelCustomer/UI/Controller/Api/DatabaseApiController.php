@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Module\PanelCustomer\UI\Controller\Api;
 
 use App\Infrastructure\Doctrine\EntityIdentifier;
+use App\Infrastructure\Http\ApiReadPage;
 use App\Infrastructure\Http\RequestActor;
 use App\Infrastructure\Config\JsonArray;
 
@@ -56,6 +57,31 @@ final class DatabaseApiController
     public function list(Request $request): JsonResponse
     {
         $actor = $this->requireUser($request);
+        $page = ApiReadPage::forToken($request);
+        if ($page !== null) {
+            if (!$actor->isCustomer() || !$actor->isCustomerAccessEnabled()) {
+                return new JsonResponse(['error' => $this->translator->trans('error_forbidden')], JsonResponse::HTTP_FORBIDDEN);
+            }
+            $databases = $this->databaseRepository->findBy(
+                ['customer' => $actor],
+                ['id' => 'DESC'],
+                $page->limit + 1,
+                $page->offset,
+            );
+
+            return new JsonResponse([
+                'databases' => array_map(static fn (Database $database): array => [
+                    'id' => EntityIdentifier::require($database->getId()),
+                    'engine' => $database->getEngine(),
+                    'name' => $database->getName(),
+                    'status' => $database->getStatus(),
+                    'rotated_at' => $database->getRotatedAt()?->format(DATE_RFC3339),
+                    'updated_at' => $database->getUpdatedAt()->format(DATE_RFC3339),
+                ], array_slice($databases, 0, $page->limit)),
+                'next_offset' => $page->nextOffset(count($databases)),
+            ]);
+        }
+
         $databases = $actor->isAdmin()
             ? $this->databaseRepository->findBy([], ['updatedAt' => 'DESC'], 200)
             : $this->databaseRepository->findByCustomer($actor, 200);

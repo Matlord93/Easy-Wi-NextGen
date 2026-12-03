@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -37,8 +38,23 @@ func runWindrosePreflight(instanceDir string, payload map[string]any, renderedSt
 	if !isWindroseTemplate(payload, renderedStartCommand) {
 		return nil
 	}
+	if usesWindroseSharedConfig(payload) {
+		if !windroseSharedDepotRuntimeAvailable() {
+			return errors.New("the Windrose shared depot requires Linux amd64 with AVX2 and libcurl.so.4")
+		}
+		path := filepath.Join(instanceDir, filepath.FromSlash(windroseNativeExecutable))
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o100 == 0 {
+			return fmt.Errorf("missing native Windrose server executable: %s", path)
+		}
+		return nil
+	}
+	tools := []string{"wine", "xvfb-run", "taskset", "screen"}
+	if payloadValue(payload, "start_params") == windroseWineStart {
+		tools = []string{"wine", "xvfb-run", "Xvfb", "xauth"}
+	}
 	missing := []string{}
-	for _, tool := range []string{"wine", "xvfb-run", "taskset", "screen"} {
+	for _, tool := range tools {
 		path, err := windrosePreflightLookPath(tool)
 		if err != nil || strings.TrimSpace(path) == "" {
 			log.Printf("windrose_preflight_tool name=%s status=missing", tool)

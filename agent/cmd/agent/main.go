@@ -42,6 +42,13 @@ func init() {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "game-depot" {
+		if err := runGameDepotCLI(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if handled := handleMailCLI(os.Args[1:]); handled {
 		return
 	}
@@ -195,6 +202,7 @@ func run(ctx context.Context, client *api.Client, cfg config.Config, configPath 
 	maxConcurrency := resolveMaxConcurrency(cfg.MaxConcurrency, 0)
 	roles := collectRoles()
 	metadata := collectMetadata(cfg)
+	storageDiagnosticDirs := gameStorageDiagnosticDirectories(cfg.FileBaseDirs)
 	globalJournalStreams = newJournalStreamManager(cfg.MaxJournalStreams, cfg.StreamTTL)
 	runner := newJobRunner(maxConcurrency, cfg.MaxJournalStreams)
 	agentID := cfg.AgentID
@@ -283,7 +291,9 @@ func run(ctx context.Context, client *api.Client, cfg config.Config, configPath 
 							logger.Error(jobCtx, "agent.start_job_failed", "START_JOB_FAILED", fmt.Sprintf("start job failed: %v", err), map[string]any{"job_id": job.ID})
 							return
 						}
-						result, afterSubmit := handleJob(job, withConsoleLogMirroring(job, logSender))
+						stopLeaseRenewal := renewGameDepotJobLease(jobCtx, client, job)
+						result, afterSubmit := handleJob(job, withConsoleLogMirroring(job, logSender), storageDiagnosticDirs)
+						stopLeaseRenewal()
 						if err := client.SubmitJobResult(jobCtx, result); err != nil {
 							logger.Error(jobCtx, "agent.submit_job_result_failed", "SUBMIT_JOB_RESULT_FAILED", fmt.Sprintf("submit job result failed: %v", err), map[string]any{"job_id": job.ID})
 							return
@@ -445,6 +455,8 @@ type jobRunner struct {
 	limit         int
 }
 
+var scheduledInstanceLocks = newInstanceLockManager()
+
 func newJobRunner(limit int, maxStreamJobs int) *jobRunner {
 	if maxStreamJobs < 1 {
 		maxStreamJobs = 1
@@ -452,7 +464,7 @@ func newJobRunner(limit int, maxStreamJobs int) *jobRunner {
 	runner := &jobRunner{
 		tasks:         make(chan jobTask, 200),
 		stopWorker:    make(chan struct{}, 200),
-		locks:         newInstanceLockManager(),
+		locks:         scheduledInstanceLocks,
 		streamLimiter: make(chan struct{}, maxStreamJobs),
 		maxStreamJobs: maxStreamJobs,
 	}
@@ -681,7 +693,7 @@ func collectStats(version string, roles []string) map[string]any {
 	return stats
 }
 
-func handleJob(job jobs.Job, logSender JobLogSender) (jobs.Result, func() error) {
+func handleJob(job jobs.Job, logSender JobLogSender, storageDiagnosticDirs []string) (jobs.Result, func() error) {
 	jobType, _ := normalizeJobType(job.Type)
 	if err := ensureJobSupportedByPlatform(jobType); err != nil {
 		return failureResult(job.ID, err)
@@ -892,6 +904,10 @@ func handleJob(job jobs.Job, logSender JobLogSender) (jobs.Result, func() error)
 		return handleSniperUpdate(job, logSender)
 	case "sniper.shared_update":
 		return handleSniperSharedUpdate(job, logSender)
+	case "sniper.depot.refresh":
+		return handleGameDepotRefresh(job, logSender)
+	case "gameserver.storage.diagnostics":
+		return handleGameStorageDiagnostics(job, storageDiagnosticDirs)
 	case "node.disk.stat":
 		return handleNodeDiskStat(job)
 	case "webspace.files.list":

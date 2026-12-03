@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace App\Module\PanelAdmin\UI\Controller\Admin;
 
 use App\Infrastructure\Config\JsonMap;
+use App\Infrastructure\Doctrine\EntityIdentifier;
+use App\Infrastructure\Http\ApiReadPage;
 use App\Infrastructure\Http\RequestActor;
+use App\Module\Cms\Application\CmsSiteResolver;
 use App\Module\Core\Application\AuditLoggerInterface;
 use App\Module\Core\Application\Billing\BillingAmount;
 use App\Module\Core\Application\Contracts\RentalCapacity;
@@ -18,8 +21,12 @@ use App\Module\Core\Domain\Entity\Template;
 use App\Module\Core\Domain\Entity\Ts3Node;
 use App\Module\Core\Domain\Entity\Ts6Node;
 use App\Module\Core\Domain\Enum\ShopProductKind;
+use App\Module\Core\Domain\Enum\UserType;
+use App\Module\Gameserver\Application\GameserverDepotCache;
 use App\Module\Gameserver\Application\GameserverSwitchCompatibility;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Module\Nodes\Domain\Entity\ProxmoxCluster;
+use App\Module\PanelAdmin\UI\StaffInventoryView;
 use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\RedirectResponse;
@@ -35,7 +42,20 @@ final readonly class AdminRentalProductController
 {
     private const KINDS = 'gameserver|kvm|proxmox|teamspeak3|teamspeak6|webspace|domain';
 
-    public function __construct(private EntityManagerInterface $em, private SiteResolver $sites, private AuditLoggerInterface $audit, private CsrfTokenManagerInterface $csrf, private Environment $twig, private RentalCapacity $capacity, private \App\Module\Core\Application\Billing\PaymentSettings $payments, private \App\Module\Gameserver\Application\GameserverInstallDirectory $directories, private TranslatorInterface $translator)
+    public function __construct(
+        private EntityManagerInterface $em,
+        private SiteResolver $sites,
+        private AuditLoggerInterface $audit,
+        private CsrfTokenManagerInterface $csrf,
+        private Environment $twig,
+        private RentalCapacity $capacity,
+        private \App\Module\Core\Application\Billing\PaymentSettings $payments,
+        private \App\Module\Gameserver\Application\GameserverInstallDirectory $directories,
+        private TranslatorInterface $translator,
+        private StaffInventoryView $staffInventoryView,
+        private CmsSiteResolver $staffSites,
+        private GameserverDepotCache $depotCache,
+    )
     {
     }
 
@@ -44,13 +64,17 @@ final readonly class AdminRentalProductController
     #[Route('/admin/shop/rental-products/{kind}', name: 'admin_rental_product_kind', requirements: ['kind' => self::KINDS], methods: ['GET'])]
     public function index(Request $request, ?string $kind = null): Response
     {
-        $actor = RequestActor::user($request);
-        if (null === $actor || !$actor->isAdmin()) {
+        $actor = RequestActor::panelAdmin($request);
+        if (null === $actor) {
             return new Response('Forbidden.', 403);
         }
-        $site = $this->sites->resolve($request);
+        $staff = $actor->getType() === UserType::AdminStaff;
+        $site = $staff ? $this->staffSites->resolve($request) : $this->sites->resolve($request);
         if (null === $site) {
             return new Response('Site not found.', 404);
+        }
+        if ($staff) {
+            return $this->staffInventory($request, EntityIdentifier::require($site->getId()));
         }
         // Old bookmarked forms keep working through the same validated editor.
         if ($request->isMethod('POST')) {
@@ -87,6 +111,36 @@ final readonly class AdminRentalProductController
         }
 
         return new Response($this->twig->render('admin/shop/rental-products.html.twig', ['activeNav' => 'shop-products', 'kinds' => ShopProductKind::cases(), 'selected' => $selected, 'products' => $products, 'counts' => $counts, 'page' => $page, 'search' => $search, 'has_more' => $more, 'currency' => $this->payments->publicSettings()['currency']]));
+    }
+
+    private function staffInventory(Request $request, int $siteId): Response
+    {
+        $page = ApiReadPage::fromRequest($request);
+        /** @var list<array<string, mixed>> $rows */
+        $rows = $this->em->getRepository(ShopProduct::class)->createQueryBuilder('product')
+            ->select(
+                'product.id AS id',
+                'product.name AS name',
+                'product.kind AS kind',
+                'sameSiteCategory.name AS category',
+                'product.isActive AS enabled',
+            )
+            ->leftJoin('product.category', 'sameSiteCategory', 'WITH', 'sameSiteCategory.siteId = :site')
+            ->where('product.siteId = :site')
+            ->setParameter('site', $siteId)
+            ->orderBy('product.id', 'DESC')
+            ->setFirstResult($page->offset)
+            ->setMaxResults($page->limit + 1)
+            ->getQuery()
+            ->getScalarResult();
+
+        return $this->staffInventoryView->render('admin_shop_products', 'shop-products', 'inventory.title.shop_products', [
+            'id' => 'inventory.column.id',
+            'name' => 'inventory.column.name',
+            'kind' => 'inventory.column.kind',
+            'category' => 'inventory.column.category',
+            'enabled' => 'inventory.column.enabled',
+        ], $rows, $page);
     }
 
     #[Route('/admin/shop/rental-products/{kind}/new', name: 'admin_rental_product_new', requirements: ['kind' => self::KINDS], methods: ['GET', 'POST'])]
@@ -161,15 +215,32 @@ final readonly class AdminRentalProductController
                         throw new \InvalidArgumentException('Die Slotzahl muss zwischen 1 und 1024 liegen.');
                     }
                     $options['game_slots'] = $slots;
-                    $gameTemplateIds = $this->allowedGameTemplateIds($template, $node, $selectedGameTemplateIds);
+                    $gameTemplates = $this->allowedGameTemplates($template, $node, $selectedGameTemplateIds);
+                    $gameTemplateIds = array_map(static fn (Template $game): int => EntityIdentifier::require($game->getId()), $gameTemplates);
+                    sort($gameTemplateIds, SORT_NUMERIC);
                     if ($gameTemplateIds !== [] || isset($product?->getProvisioningOptions()['game_template_ids'])) {
                         $options['game_template_ids'] = implode(',', $gameTemplateIds);
                     }
-                    $root = trim($request->request->getString('instance_base_dir'));
-                    if ('' !== $root) {
-                        $root = $this->directories->resolve($node, $root);
+                    /** @var mixed $rawStorageMode */
+                    $rawStorageMode = $request->request->all()['gameserver_storage_mode'] ?? ($product?->getGameserverStorageMode() ?? GameserverStorageMode::Auto)->value;
+                    $storageMode = is_string($rawStorageMode) ? GameserverStorageMode::tryFrom($rawStorageMode) : null;
+                    if ($storageMode === null) {
+                        throw new \InvalidArgumentException($this->translator->trans('workspace_shop_gameserver_storage_invalid', [], 'panel_modules'));
                     }
-                    $options['instance_base_dir'] = $root;
+                    $options['gameserver_storage_mode'] = $storageMode->value;
+                    $root = trim($request->request->getString('instance_base_dir'));
+                    $resolvedRoot = '' !== $root || $storageMode === GameserverStorageMode::Shared ? $this->directories->resolve($node, $root) : '';
+                    $options['instance_base_dir'] = '' !== $root ? $resolvedRoot : '';
+                    if ($storageMode === GameserverStorageMode::Shared) {
+                        foreach ($gameTemplates !== [] ? $gameTemplates : [$template] as $game) {
+                            if (!$this->depotCache->supportsNewSharedStorage($node, $game, $resolvedRoot)) {
+                                $key = GameserverDepotCache::allowsNewSharedStorage($game)
+                                    ? 'workspace_shop_gameserver_storage_unavailable'
+                                    : 'workspace_shop_gameserver_storage_size_unavailable';
+                                throw new \InvalidArgumentException($this->translator->trans($key, ['%game%' => $game->getDisplayName()], 'panel_modules'));
+                            }
+                        }
+                    }
                 }
                 if (in_array($kind, [ShopProductKind::Teamspeak3, ShopProductKind::Teamspeak6], true)) {
                     $voice = ShopProductKind::Teamspeak3 === $kind ? $this->em->find(Ts3Node::class, $request->request->getInt('ts3_node_id')) : $this->em->find(Ts6Node::class, $request->request->getInt('ts6_node_id'));
@@ -259,12 +330,27 @@ final readonly class AdminRentalProductController
             }
         }
         $agentKind = in_array($kind, [ShopProductKind::Gameserver, ShopProductKind::Kvm, ShopProductKind::Webspace], true);
+        $nodes = $agentKind ? $this->em->getRepository(Agent::class)->findAll() : [];
+        $gameserver = $kind === ShopProductKind::Gameserver;
+        $templates = $gameserver ? $this->em->getRepository(Template::class)->findAll() : [];
+        $defaultDirectories = [];
+        if ($gameserver) {
+            foreach ($nodes as $node) {
+                try {
+                    $defaultDirectories[$node->getId()] = $this->directories->resolve($node);
+                } catch (\DomainException) {
+                    // This node needs a valid default directory before Shared Storage can be offered.
+                }
+            }
+        }
 
         return new Response($this->twig->render('admin/shop/product-editor.html.twig', ['activeNav' => 'shop-products', 'selected' => $kind, 'product' => $product, 'install_directory' => $installDirectory, 'directory_error' => $directoryError, 'input' => $request->isMethod('POST') ? JsonMap::strings($request->request->all()) : null,
             'categories' => $this->em->getRepository(ShopCategory::class)->findBy(['siteId' => $site->getId()], ['sortOrder' => 'ASC']),
-            'nodes' => $agentKind ? $this->em->getRepository(Agent::class)->findAll() : [],
+            'nodes' => $nodes,
+            'node_default_directories' => $defaultDirectories,
+            'template_shared_directories' => $this->depotCache->sharedInstallationDirectories($nodes, $templates),
             'proxmox_clusters' => ShopProductKind::Proxmox === $kind ? $this->em->getRepository(ProxmoxCluster::class)->findBy([], ['name' => 'ASC']) : [],
-            'templates' => ShopProductKind::Gameserver === $kind ? $this->em->getRepository(Template::class)->findAll() : [], 'selected_game_template_ids' => $selectedGameTemplateIds,
+            'templates' => $templates, 'selected_game_template_ids' => $selectedGameTemplateIds,
             'voice_nodes' => in_array($kind, [ShopProductKind::Teamspeak3, ShopProductKind::Teamspeak6], true) ? $this->em->getRepository(ShopProductKind::Teamspeak3 === $kind ? Ts3Node::class : Ts6Node::class)->findAll() : [], 'error' => $error]), null !== $error ? 422 : 200);
     }
 
@@ -292,9 +378,9 @@ final readonly class AdminRentalProductController
 
     /**
      * @param list<int> $selected
-     * @return list<int>
+     * @return list<Template>
      */
-    private function allowedGameTemplateIds(Template $default, Agent $node, array $selected): array
+    private function allowedGameTemplates(Template $default, Agent $node, array $selected): array
     {
         $defaultId = $default->getId();
         $alternatives = array_values(array_filter($selected, static fn (int $id): bool => $id !== $defaultId));
@@ -318,10 +404,7 @@ final readonly class AdminRentalProductController
             }
         }
 
-        $alternatives[] = $defaultId;
-        sort($alternatives, SORT_NUMERIC);
-
-        return $alternatives;
+        return [$default, ...$templates];
     }
 
     #[Route('/admin/shop/rental-products/{kind}/{id}/capacity', name: 'admin_rental_product_capacity', requirements: ['kind' => self::KINDS, 'id' => '\d+'], methods: ['GET', 'POST'])]

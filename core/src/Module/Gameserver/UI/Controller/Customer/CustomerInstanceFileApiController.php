@@ -933,7 +933,8 @@ final class CustomerInstanceFileApiController
         $resolver = \App\Infrastructure\Config\JsonMap::strings($instance->getTemplate()->getInstallResolver())['type'] ?? '';
         if (in_array($resolver, ['minecraft_vanilla','papermc_paper','minecraft_spigot','minecraft_bedrock'], true)) { $paths[] = 'server.properties'; }
         if ('minecraft_bungeecord' === $resolver) { $paths[] = 'config.yml'; }
-        if (!in_array($path, $paths, true) || !in_array(strtolower(pathinfo($path, PATHINFO_EXTENSION)), ['properties','ini','cfg','conf','json','yaml','yml'], true)) {
+        if (!\App\Module\Gameserver\Application\SquadSharedConfiguration::managesRconFile($instance, $path)
+            && (!in_array($path, $paths, true) || !in_array(strtolower(pathinfo($path, PATHINFO_EXTENSION)), ['properties','ini','cfg','conf','json','yaml','yml'], true))) {
             return;
         }
         $previous = $this->fileService->readFileContent($instance, $path);

@@ -33,11 +33,16 @@
     {% endif %}
 {% endfor %}
 
-{% set toolsUpdated = app.request and (app.request.query.has('template_created') or app.request.query.has('template_updated') or app.request.query.has('template_deleted') or app.request.query.has('quick_reply_created') or app.request.query.has('quick_reply_updated') or app.request.query.has('quick_reply_deleted')) %}
+{% set canCreate = admin_group_can('admin_tickets_create', 'POST') %}
+{% set canManageTools = admin_group_can('admin_ticket_templates_create', 'POST') and admin_group_can('admin_ticket_quick_replies_create', 'POST') %}
+{% set toolsUpdated = canManageTools and app.request and (app.request.query.has('template_created') or app.request.query.has('template_updated') or app.request.query.has('template_deleted') or app.request.query.has('quick_reply_created') or app.request.query.has('quick_reply_updated') or app.request.query.has('quick_reply_deleted')) %}
+{% set ticketTabs = {overview:'workspace_inventory'} %}
+{% if canCreate %}{% set ticketTabs = ticketTabs|merge({create:'create'}) %}{% endif %}
+{% if canManageTools %}{% set ticketTabs = ticketTabs|merge({tools:'workspace_ticket_tools'}) %}{% endif %}
 <div class="pm-workspace" data-panel-tabs="admin-tickets"{% if toolsUpdated %} data-panel-active="tools"{% endif %}>
     {% if success is not empty %}<div class="ng-alert ng-alert--success"><ul>{% for msg in success %}<li>{{ msg }}</li>{% endfor %}</ul></div>{% endif %}
-    <header class="pm-page-head"><div><h1>{{ t('admin_tickets_heading',locale) }}</h1><p>{{ t('admin_tickets_workbench_intro',locale) }}</p></div><div class="pm-page-head__actions"><button class="ui-button ui-button--ghost" type="button" hx-get="/admin/tickets/table" hx-include="#admin-ticket-filters" hx-target="#tickets-table-wrap" hx-swap="outerHTML">{{ t('refresh',locale) }}</button><a class="ui-button ui-button--primary" href="#pm-admin-tickets-create">+ {{ t('ticket_ui_create_ticket',locale) }}</a></div></header>
-    {% include 'components/panel/_tabs.html.twig' with {panelKey:'admin-tickets',panelTabs:{overview:'workspace_inventory',create:'create',tools:'workspace_ticket_tools'}} %}
+    <header class="pm-page-head"><div><h1>{{ t('admin_tickets_heading',locale) }}</h1><p>{{ t('admin_tickets_workbench_intro',locale) }}</p></div><div class="pm-page-head__actions"><button class="ui-button ui-button--ghost" type="button" hx-get="/admin/tickets/table" hx-include="#admin-ticket-filters" hx-target="#tickets-table-wrap" hx-swap="outerHTML">{{ t('refresh',locale) }}</button>{% if canCreate %}<a class="ui-button ui-button--primary" href="#pm-admin-tickets-create">+ {{ t('ticket_ui_create_ticket',locale) }}</a>{% endif %}</div></header>
+    {% include 'components/panel/_tabs.html.twig' with {panelKey:'admin-tickets',panelTabs:ticketTabs} %}
     <div class="pm-stats pm-stats--five">{% for label,value in {ticket_ui_kpi_open_tickets:summary.open,ticket_ui_kpi_waiting_customer:summary.pending,ticket_ui_kpi_high_priority:summary.high_priority,ticket_ui_kpi_resolved_today:summary.resolved_today,ticket_ui_my_tickets:summary.assigned_to_me} %}{% include 'components/panel/_stat.html.twig' with {value:value,label:t(label,locale)} only %}{% endfor %}</div>
     {% if oldestOpen %}<p class="pm-ticket-oldest"><a href="/admin/tickets/{{ oldestOpen.id }}">{{ 'workspace_oldest_ticket'|trans({},'panel_modules') }}: #{{ oldestOpen.id }} · {{ oldestOpen.subject }}</a></p>{% endif %}
     {# ── Ticket list ── #}
@@ -48,7 +53,7 @@
                     <h2 class="tkt-filter-bar__title">{{ t('admin_tickets_inbox_title', locale) }}</h2>
                     <p class="tkt-filter-bar__sub">{{ t('ticket_ui_admin_filter_intro', locale) }}</p>
                 </div>
-                <a class="ui-button ui-button--ghost" href="#pm-admin-tickets-create">+ {{ t('ticket_ui_create_ticket',locale) }}</a>
+                {% if canCreate %}<a class="ui-button ui-button--ghost" href="#pm-admin-tickets-create">+ {{ t('ticket_ui_create_ticket',locale) }}</a>{% endif %}
             </div>
             <form id="admin-ticket-filters" method="get" action="/admin/tickets" style="display:grid;grid-template-columns:minmax(200px,1.4fr) repeat(4,minmax(130px,1fr)) auto;gap:8px;align-items:end;">
                 <div class="form-field">
@@ -103,14 +108,14 @@
         } %}
     </section>
 
-    <section id="new-ticket-section" data-panel-section="create">
+    {% if canCreate %}<section id="new-ticket-section" data-panel-section="create">
 {% include 'admin/tickets/_form.html.twig' with {
                 form: form,
                 customers: customers,
                 templates: templates,
                 adminSignature: adminSignature
-            } %}    </section>
-    <section id="ticket-tools" class="ng-card" style="overflow:hidden;" data-panel-section="tools">
+            } %}    </section>{% endif %}
+    {% if canManageTools %}<section id="ticket-tools" class="ng-card" style="overflow:hidden;" data-panel-section="tools">
         <div class="cust-panel__head"><h2 class="cust-panel__title">{{ t('admin_tickets_section_tools',locale) }}</h2></div>
         <div style="border-top:1px solid var(--ng-border);padding:20px;">
             <div class="pm-ticket-tools-grid">
@@ -227,5 +232,6 @@
 
             </div>
         </div>
-    </section></div>
+    </section>{% endif %}
+</div>
 {% endblock %}

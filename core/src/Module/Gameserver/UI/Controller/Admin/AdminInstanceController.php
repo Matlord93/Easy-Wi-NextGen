@@ -11,6 +11,7 @@ use App\Infrastructure\Config\JsonArray;
 use App\Infrastructure\Config\JsonMap;
 use App\Infrastructure\Config\ScalarValue;
 use App\Module\Core\Domain\Entity\InstanceMetricSample;
+use App\Infrastructure\Http\ApiReadPage;
 use App\Infrastructure\Http\RequestActor;
 
 use App\Module\Core\Application\AppSettingsServiceInterface;
@@ -34,10 +35,12 @@ use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Core\Domain\Enum\InstanceUpdatePolicy;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Gameserver\Application\GameServerInstallPathManager;
+use App\Module\Gameserver\Application\GameserverDepotCache;
 use App\Module\Gameserver\Application\GameserverSwitchCompatibility;
 use App\Module\Gameserver\Application\GameserverSwitchPortReservation;
 use App\Module\Gameserver\Application\InstanceInstallService;
 use App\Module\Gameserver\Application\InstanceQueryService;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Module\Gameserver\Infrastructure\Client\AgentGameServerClient;
 use App\Module\Gameserver\Infrastructure\Client\AgentGameServerClientInterface;
 use App\Module\Ports\Application\PortLeaseManagerInterface;
@@ -99,6 +102,7 @@ final class AdminInstanceController
         private readonly TranslatorInterface $translator,
         private readonly GameserverSwitchPortReservation $switchPorts,
         private readonly LockFactory $locks,
+        private readonly GameserverDepotCache $depotCache,
         ?GameServerInstallPathManager $installPathManager = null,
         private readonly ?\App\Module\Gameserver\Application\MinecraftCatalogService $minecraftCatalog = null,
         private readonly ?\App\Module\Gameserver\Application\MinecraftPortReservations $minecraftReservations = null,
@@ -110,8 +114,12 @@ final class AdminInstanceController
     #[Route(path: '', name: 'admin_instances', methods: ['GET'])]
     public function index(Request $request): Response
     {
-        if (!$this->isAdmin($request)) {
+        $actor = RequestActor::panelAdmin($request);
+        if ($actor === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
+        }
+        if ($actor->getType() === UserType::AdminStaff) {
+            return $this->staffInventory($request);
         }
 
         $instances = $this->instanceRepository->findBy([], ['updatedAt' => 'DESC']);
@@ -127,6 +135,34 @@ final class AdminInstanceController
             'activeNav' => 'game-instances',
             'createNotice' => $this->buildCreateNotice($request),
         ]));
+    }
+
+    private function staffInventory(Request $request): Response
+    {
+        $page = ApiReadPage::fromRequest($request);
+        $rows = $this->instanceRepository->createQueryBuilder('gameInstance')
+            ->select(
+                'gameInstance.id AS id',
+                'gameInstance.serverName AS server_name',
+                'template.displayName AS game',
+                'gameInstance.status AS status',
+                'gameInstance.cpuLimit AS cpu_limit',
+                'gameInstance.ramLimit AS ram_limit',
+                'gameInstance.diskLimitBytes AS disk_limit_bytes',
+            )
+            ->join('gameInstance.template', 'template')
+            ->orderBy('gameInstance.id', 'DESC')
+            ->setFirstResult($page->offset)
+            ->setMaxResults($page->limit + 1)
+            ->getQuery()
+            ->getScalarResult();
+
+        return new Response($this->twig->render('admin/instances/staff-inventory.html.twig', [
+            'instances' => array_slice($rows, 0, $page->limit),
+            'limit' => $page->limit,
+            'previous_offset' => $page->offset > 0 ? max(0, $page->offset - $page->limit) : null,
+            'next_offset' => $page->nextOffset(count($rows)),
+        ]), Response::HTTP_OK, ['Cache-Control' => 'private, no-store']);
     }
 
     #[Route(path: '/new', name: 'admin_instances_new', methods: ['GET'])]
@@ -149,16 +185,10 @@ final class AdminInstanceController
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }
 
-        $catalog = $this->minecraftCatalog?->getUiCatalog() ?? [];
-        $templates = $this->listDistinctTemplates();
-
-        return new Response($this->twig->render('admin/instances/provision.html.twig', [
-            'customers' => $this->userRepository->findCustomers(),
-            'nodes' => $this->agentRepository->findBy([], ['name' => 'ASC']),
-            'templates' => $templates,
-            'minecraftCatalog' => $catalog,
-            'template_shared_storage_support' => $this->buildTemplateSharedStorageSupportMap($templates),
-            'form' => $this->buildFormContext(['template_id' => $request->query->getInt('template_id'), 'minecraft_version' => $request->query->getString('minecraft_version', '')]),
+        return new Response($this->twig->render('admin/instances/provision.html.twig', $this->provisionFormContext([
+            'template_id' => $request->query->getInt('template_id'),
+            'minecraft_version' => $request->query->getString('minecraft_version', ''),
+        ]) + [
             'activeNav' => 'game-instances',
             'createNotice' => $this->buildCreateNotice($request),
         ]));
@@ -184,17 +214,7 @@ final class AdminInstanceController
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }
 
-        $catalog = $this->minecraftCatalog?->getUiCatalog() ?? [];
-        $templates = $this->listDistinctTemplates();
-
-        return new Response($this->twig->render('admin/instances/_form.html.twig', [
-            'customers' => $this->userRepository->findCustomers(),
-            'nodes' => $this->agentRepository->findBy([], ['name' => 'ASC']),
-            'templates' => $templates,
-            'minecraftCatalog' => $catalog,
-            'template_shared_storage_support' => $this->buildTemplateSharedStorageSupportMap($templates),
-            'form' => $this->buildFormContext(),
-        ]));
+        return new Response($this->twig->render('admin/instances/_form.html.twig', $this->provisionFormContext()));
     }
 
     #[Route(path: '', name: 'admin_instances_create', methods: ['POST'])]
@@ -249,10 +269,15 @@ final class AdminInstanceController
         }
 
         $formData['setup_vars'] = \App\Module\Gameserver\Application\MinecraftPortPlan::settings($template, $request->request->getBoolean('minecraft_rcon'), $request->request->getBoolean('minecraft_query'), $formData['setup_vars']);
-        $requiredPorts = \App\Module\Gameserver\Application\MinecraftPortPlan::definitions($template, $formData['setup_vars']);
+        $requiredPorts = \App\Module\Gameserver\Application\MinecraftPortPlan::definitions($template, $formData['setup_vars'], $formData['gameserver_storage_mode']);
         $requiredCount = count($requiredPorts);
         $portBlock = $formData['port_block'];
         if ($portBlock !== null) {
+            if (count($portBlock->getPorts()) < $requiredCount) {
+                $formData['errors'][] = 'Port block does not contain enough ports.';
+
+                return $this->renderFormWithErrors($request, $formData, Response::HTTP_BAD_REQUEST);
+            }
             try { $this->portLeaseManager->assertAssignable($portBlock,$template); }
             catch (\App\Module\Ports\Application\PortCheckUnavailable $error) { throw $error; }
             catch (\RuntimeException $error) { $formData['errors'][]=$error->getMessage(); return $this->renderFormWithErrors($request,$formData,409); }
@@ -318,6 +343,7 @@ final class AdminInstanceController
         $instance->setGslKey($formData['steam_gslt'] !== '' ? $formData['steam_gslt'] : null);
         $instance->setSteamAccount($formData['steam_login_mode'] === 'account' && $formData['steam_account'] !== '' ? $formData['steam_account'] : null);
         $instance->setInstanceBaseDir($formData['instance_base_dir']);
+        $instance->setStorageMode($formData['gameserver_storage_mode']);
         if ($formData['setup_vars'] !== []) {
             $instance->setSetupVars($formData['setup_vars']);
         }
@@ -375,7 +401,7 @@ final class AdminInstanceController
         $installJob = null;
         $installDeferredReason = null;
         if ($installPathDeferredReason === null) {
-            $installPreparation = $this->instanceInstallService->prepareInstall($instance, $formData['use_shared_storage']);
+            $installPreparation = $this->instanceInstallService->prepareInstall($instance);
         } else {
             $installPreparation = ['ok' => false, 'error_code' => $installPathDeferredReason];
         }
@@ -397,7 +423,6 @@ final class AdminInstanceController
 
             $installJob = new Job('sniper.install', $installPayload);
             $this->entityManager->persist($installJob);
-            $instance->setSharedStorageEnabled($formData['use_shared_storage']);
             $instance->setStatus(InstanceStatus::Provisioning);
             $this->entityManager->persist($instance);
         } else {
@@ -929,7 +954,7 @@ final class AdminInstanceController
      * steam_login_mode: string, steam_account: string, steam_password: string, setup_vars:
      * array{SERVER_PASSWORD?: string, RCON_PASSWORD?: string, STEAM_PASSWORD?: string}, minecraft_version:
      * string, minecraft_build: string, minecraft_rcon: bool, minecraft_query: bool, bungee_backend: string,
-     * instance_base_dir: string, use_shared_storage: bool}
+     * instance_base_dir: string, gameserver_storage_mode: GameserverStorageMode}
      */
     private function parsePayload(Request $request): array
     {
@@ -953,7 +978,12 @@ final class AdminInstanceController
         $steamAccount = trim((string) $request->request->get('steam_account', ''));
         $steamPassword = (string) $request->request->get('steam_password', '');
         $instanceBaseDir = trim((string) $request->request->get('instance_base_dir', ''));
-        $useSharedStorage = $request->request->getBoolean('use_shared_storage', false);
+        /** @var mixed $rawStorageMode */
+        $rawStorageMode = $request->request->all()['gameserver_storage_mode'] ?? GameserverStorageMode::Auto->value;
+        if (!in_array($rawStorageMode, [GameserverStorageMode::Auto->value, GameserverStorageMode::Shared->value], true)) {
+            $errors[] = $this->translator->trans('admin_instances_shared_storage_invalid', [], 'portal');
+        }
+        $storageMode = $rawStorageMode === GameserverStorageMode::Shared->value ? GameserverStorageMode::Shared : GameserverStorageMode::Auto;
 
         if ($customerId === null || $templateId === null || $nodeId === '' || $cpuLimitValue === null || $ramLimitValue === null || $diskLimitValue === null) {
             $errors[] = 'Customer, template, node, and resource limits are required.';
@@ -1014,8 +1044,6 @@ final class AdminInstanceController
         $template = $templateId !== null ? $this->templateRepository->find($templateId) : null;
         if ($template === null) {
             $errors[] = 'Template not found.';
-        } elseif ($useSharedStorage && !$this->supportsSharedStorage($template)) {
-            $errors[] = 'Shared storage is not supported for this template.';
         }
 
         $node = $nodeId !== '' ? $this->agentRepository->find($nodeId) : null;
@@ -1032,6 +1060,13 @@ final class AdminInstanceController
 
         if ($template !== null && $node !== null && !$this->isTemplateSupportedOnNode($template->getSupportedOs(), $node)) {
             $errors[] = 'Template does not support the selected node operating system.';
+        }
+        if ($storageMode === GameserverStorageMode::Shared && $template !== null && $node !== null
+            && ($steamLoginMode === 'account' || !$this->depotCache->supportsNewSharedStorage($node, $template, $instanceBaseDir))) {
+            $key = GameserverDepotCache::allowsNewSharedStorage($template)
+                ? 'admin_instances_shared_storage_hint_unsupported'
+                : 'admin_instances_shared_storage_size_unavailable';
+            $errors[] = $this->translator->trans($key, [], 'portal');
         }
 
         $portBlock = null;
@@ -1114,7 +1149,7 @@ final class AdminInstanceController
             'minecraft_query' => $request->request->getBoolean('minecraft_query'),
             'bungee_backend' => trim((string) $request->request->get('bungee_backend', '')),
             'instance_base_dir' => $instanceBaseDir,
-            'use_shared_storage' => $useSharedStorage,
+            'gameserver_storage_mode' => $storageMode,
         ];
     }
 
@@ -1150,7 +1185,7 @@ final class AdminInstanceController
             'steam_account' => '',
             'steam_password' => '',
             'instance_base_dir' => $this->appSettingsService->getInstanceBaseDir(),
-            'use_shared_storage' => false,
+            'gameserver_storage_mode' => GameserverStorageMode::Auto->value,
             'instance_base_dirs' => $this->getKnownInstanceBaseDirs(),
             'errors' => [],
             'port_pool_notice' => $portPoolNotice,
@@ -1195,21 +1230,14 @@ final class AdminInstanceController
         return null;
     }
 
+    /** @param array{gameserver_storage_mode: GameserverStorageMode, ...} $formData */
     private function renderFormWithErrors(Request $request, array $formData, int $status): Response
     {
         if ($request->headers->get('HX-Request') === 'true') {
             $status = Response::HTTP_OK;
         }
 
-        $templates = $this->listDistinctTemplates();
-
-        return new Response($this->twig->render('admin/instances/_form.html.twig', [
-            'customers' => $this->userRepository->findCustomers(),
-            'nodes' => $this->agentRepository->findBy([], ['name' => 'ASC']),
-            'templates' => $templates,
-            'minecraftCatalog' => $this->minecraftCatalog?->getUiCatalog() ?? [],
-            'template_shared_storage_support' => $this->buildTemplateSharedStorageSupportMap($templates),
-            'form' => $this->buildFormContext([
+        return new Response($this->twig->render('admin/instances/_form.html.twig', $this->provisionFormContext([
                 'customer_id' => $formData['customer_id'],
                 'template_id' => $formData['template_id'],
                 'minecraft_version' => $formData['minecraft_version'], 'minecraft_build' => $formData['minecraft_build'], 'minecraft_rcon' => $formData['minecraft_rcon'], 'minecraft_query' => $formData['minecraft_query'], 'bungee_backend' => $formData['bungee_backend'],
@@ -1229,10 +1257,9 @@ final class AdminInstanceController
                 'steam_account' => $formData['steam_account'],
                 'steam_password' => $formData['steam_password'],
                 'instance_base_dir' => $formData['instance_base_dir'],
-                'use_shared_storage' => (bool) ($formData['use_shared_storage'] ?? false),
+                'gameserver_storage_mode' => $formData['gameserver_storage_mode']->value,
                 'errors' => $formData['errors'],
-            ]),
-        ]), $status);
+        ])), $status);
     }
 
 
@@ -1260,27 +1287,24 @@ final class AdminInstanceController
         return array_values($distinct);
     }
 
-    /**
-     * @param array<int, \App\Module\Core\Domain\Entity\Template> $templates
-     * @return array<array-key, bool>
-     */
-    private function buildTemplateSharedStorageSupportMap(array $templates): array
+    private function provisionFormContext(?array $overrides = null): array
     {
-        $support = [];
-        foreach ($templates as $template) {
-            $support[(string) $template->getId()] = $this->supportsSharedStorage($template);
+        $templates = $this->listDistinctTemplates();
+        $nodes = $this->agentRepository->findBy([], ['name' => 'ASC']);
+        $defaultDirectories = [];
+        foreach ($nodes as $node) {
+            $defaultDirectories[$node->getId()] = $this->resolveDefaultInstanceBaseDir($node);
         }
 
-        return $support;
-    }
-
-    private function supportsSharedStorage(\App\Module\Core\Domain\Entity\Template $template): bool
-    {
-        if ($template->supportsSharedStorage()) {
-            return true;
-        }
-
-        return $this->templateRepository->findSharedStorageVariantForIdentity($template) !== null;
+        return [
+            'customers' => $this->userRepository->findCustomers(),
+            'nodes' => $nodes,
+            'templates' => $templates,
+            'minecraftCatalog' => $this->minecraftCatalog?->getUiCatalog() ?? [],
+            'node_default_directories' => $defaultDirectories,
+            'template_shared_directories' => $this->depotCache->sharedInstallationDirectories($nodes, $templates),
+            'form' => $this->buildFormContext($overrides),
+        ];
     }
 
     /**
@@ -1507,7 +1531,8 @@ final class AdminInstanceController
             $instanceMetric = $this->instanceMetricSampleRepository->findLatestForInstance($instance);
             $metricsRuntimeStatus = $this->inferRuntimeStatusFromMetrics($instanceMetric);
             $runtimeStatus = $runtimeState['status'] ?? $metricsRuntimeStatus;
-            if ($runtimeStatus === InstanceStatus::Stopped->value && $metricsRuntimeStatus === InstanceStatus::Running->value) {
+            if ($runtimeStatus === InstanceStatus::Stopped->value && $metricsRuntimeStatus === InstanceStatus::Running->value
+                && !in_array($querySnapshot['runtime_status'] ?? null, ['offline', 'crashed'], true)) {
                 $runtimeStatus = InstanceStatus::Running->value;
             }
             $displayStatus = $this->resolveDisplayStatus($instance, $runtimeStatus);
@@ -1559,6 +1584,7 @@ final class AdminInstanceController
                 'ftp_supported' => false,
                 'install_ready' => $installStatus['is_ready'] ?? false,
                 'install_error_code' => $installStatus['error_code'] ?? null,
+                'storage_mode' => $instance->getStorageMode()->value,
                 'shared_storage_enabled' => $instance->isSharedStorageEnabled(),
                 'shared_storage_key' => (string) (($latestLifecycleJob?->getResult()?->getOutput()['shared_key'] ?? $latestLifecycleJob?->getPayload()['shared_key'] ?? '')),
                 'shared_storage_status' => (string) (($latestLifecycleJob?->getResult()?->getOutput()['shared_status'] ?? $latestLifecycleJob?->getResult()?->getOutput()['shared_result'] ?? '')),
@@ -1648,8 +1674,17 @@ final class AdminInstanceController
     private function resolveRuntimeState(Instance $instance, array $querySnapshot): array
     {
         $checkedAt = (new \DateTimeImmutable())->format(DATE_ATOM);
+        $observedRuntime = match ($querySnapshot['runtime_status'] ?? null) {
+            'running', 'lan' => InstanceStatus::Running->value,
+            'offline', 'crashed' => InstanceStatus::Stopped->value,
+            default => null,
+        };
+        if ($observedRuntime !== null) {
+            return ['status' => $observedRuntime, 'reason' => null, 'error_code' => null, 'checked_at' => $checkedAt];
+        }
+
         $queryStatus = $this->normalizeQueryStatus($querySnapshot['status'] ?? null, $querySnapshot['result']['online'] ?? null);
-        $hasFreshQueryStatus = $queryStatus !== null && $this->hasFreshQueryRuntimeStatus($querySnapshot);
+        $hasFreshQueryStatus = $queryStatus === InstanceStatus::Running->value && $this->hasFreshQueryRuntimeStatus($querySnapshot);
 
         if ($hasFreshQueryStatus) {
             return [
@@ -1688,7 +1723,7 @@ final class AdminInstanceController
             $runtimePayload['online'] ?? null,
         );
         if ($runtimeStatus === null) {
-            if ($queryStatus === InstanceStatus::Stopped->value || $instance->getStatus() === InstanceStatus::Stopped) {
+            if ($instance->getStatus() === InstanceStatus::Stopped) {
                 return [
                     'status' => InstanceStatus::Stopped->value,
                     'reason' => null,

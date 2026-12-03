@@ -3,6 +3,7 @@
 {% block content %}
 <div class="cust-page"><section class="cust-panel"><div class="cust-panel__body space-y-4">
 <h1>Bestellung #{{ order.id }}</h1><p>{{ order.configuration.name|default(order.product.name) }} · {{ order.configuration.variant|default('') }} · {{ order.months }} Monate</p><p>Status: {{ order.status.value }} · {{ (order.totalPriceCents / 100)|number_format(2, ',', '.') }} {{ order.configuration.currency|default('EUR') }}</p>
+{% include 'shop/_gameserver_storage_mode.html.twig' with {storage_mode: order.configuration.gameserver_storage_mode|default('auto')} only %}
 {% if order.processingError %}<p role="status">Die Bereitstellung benötigt noch Angaben oder freie Ressourcen: <code>{{ order.processingError }}</code>. Bitte Installationsangaben der Instanz prüfen oder den Support kontaktieren.</p>{% endif %}
 {% if order.instance %}<p>Instanz #{{ order.instance.id }} · {{ order.instance.status.value }} · <a href="/dashboard">Zum System</a></p>{% endif %}
 {% if order.invoice %}<p><a href="/customer/billing/invoices/{{ order.invoice.id }}">Rechnung {{ order.invoice.number }}</a> · {{ order.invoice.status.value }}</p>

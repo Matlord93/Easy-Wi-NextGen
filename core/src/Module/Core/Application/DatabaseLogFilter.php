@@ -4,6 +4,11 @@ declare(strict_types=1);
 
 namespace App\Module\Core\Application;
 
+use App\Infrastructure\Config\ScalarValue;
+use App\Module\Core\Domain\Entity\User;
+use App\Module\Core\Domain\Enum\ActivityLogMode;
+use App\Module\Core\Domain\Enum\UserType;
+
 final class DatabaseLogFilter
 {
     /**
@@ -32,22 +37,66 @@ final class DatabaseLogFilter
 
     /** @var array<int, string> */
     private const SECURITY_AND_ADMIN_PREFIXES = [
+        'admin.',
         'auth.',
+        'session.',
+        'two_factor.',
+        '2fa_',
         'user.',
         'role.',
         'permission.',
         'api_token.',
+        'agent.auth_',
         'agent.registered',
         'agent.secret_',
         'agent.bootstrap_',
         'server.',
         'webspace.',
+        'instance.console.',
+        'instance.sftp.credentials.',
         'instance.create',
         'instance.update',
         'instance.delete',
+        'settings.',
+        'module.',
         'update.',
         'gdpr.',
+        'firewall.',
+        'fail2ban.policy.',
+        'ddos.policy.',
+        'ddos_provider.',
+        'mail.security.',
         'security.',
+        'security_',
+    ];
+
+    /** @var array<string, true> */
+    private const PROTECTED_ACTIONS = [
+        'logout' => true,
+        'customer.registered' => true,
+        'database.password_reset' => true,
+        'mailbox.password_reset' => true,
+        'registrar.authinfo.accessed' => true,
+        'shop.staff_access.changed' => true,
+        'shop.staff_product.updated' => true,
+    ];
+
+    /** @var array<string, true> */
+    private const READ_ACTIVITY = [
+        'instance.configs.read_requested' => true,
+        'instance.files.list_requested' => true,
+        'instance.query.queued' => true,
+        'instance.query.retry_queued' => true,
+        'notification.read' => true,
+        'notification.read_all' => true,
+        'voice.ts3.query' => true,
+        'voice.ts3.summary' => true,
+        'voice.ts6.query' => true,
+        'voice.ts6.summary' => true,
+        'voice.legacy.ts3.query' => true,
+        'voice.legacy.ts3.summary' => true,
+        'voice.legacy.ts6.query' => true,
+        'voice.legacy.ts6.summary' => true,
     ];
 
     /** @param list<string> $dropInfoEvents */
@@ -58,14 +107,9 @@ final class DatabaseLogFilter
     }
 
     /** @param array<array-key, mixed> $payload */
-    public function shouldStore(string $action, array $payload = [], ?string $level = null): bool
+    public function shouldStore(string $action, array $payload = [], ?string $level = null, ?User $actor = null): bool
     {
-        $normalizedLevel = strtolower((string) ($level ?? $payload['level'] ?? $payload['severity'] ?? 'info'));
-        if (in_array($normalizedLevel, ['warning', 'warn', 'error', 'critical', 'alert', 'emergency'], true)) {
-            return true;
-        }
-
-        if ($this->isErrorPayload($payload)) {
+        if ($this->isProblem($action, $payload, $level)) {
             return true;
         }
 
@@ -73,30 +117,69 @@ final class DatabaseLogFilter
             return false;
         }
 
-        if ($this->isProtectedAction($action)) {
+        if ($this->isProtectedAction($action, $payload)) {
             return true;
         }
 
-        if (!$this->isRoutineAction($action)) {
+        if ($this->isRoutineAction($action)) {
+            return $this->settingsService->shouldStoreRoutineDatabaseLogs()
+                && $this->settingsService->getActivityLogMode() === ActivityLogMode::All;
+        }
+
+        $actorType = $actor?->getType();
+        $isReadActivity = isset(self::READ_ACTIVITY[$action]);
+        if (!$isReadActivity && $actorType !== null && ($actorType->isAdmin() || $actorType === UserType::AdminStaff)) {
             return true;
         }
 
-        return $this->settingsService->shouldStoreRoutineDatabaseLogs();
+        $mode = $this->settingsService->getActivityLogMode();
+        if ($mode === ActivityLogMode::All) {
+            return true;
+        }
+
+        if ($isReadActivity) {
+            return false;
+        }
+
+        return $mode === ActivityLogMode::Customers
+            && ($actorType === UserType::Customer || ScalarValue::integer($payload['customer_id'] ?? null, 0) > 0);
     }
 
     /** @param array<array-key, mixed> $payload */
-    private function isErrorPayload(array $payload): bool
+    private function isProblem(string $action, array $payload, ?string $level): bool
     {
-        $status = strtolower((string) ($payload['status'] ?? $payload['result'] ?? ''));
-        if (in_array($status, ['failed', 'failure', 'error', 'errored', 'warning', 'cancelled'], true)) {
+        $severities = [$level ?? '', ScalarValue::text($payload['level'] ?? null), ScalarValue::text($payload['severity'] ?? null)];
+        foreach ($severities as $severity) {
+            if (in_array(strtolower(trim($severity)), ['warning', 'warn', 'error', 'critical', 'alert', 'emergency'], true)) {
+                return true;
+            }
+        }
+
+        $statuses = [ScalarValue::text($payload['status'] ?? null), ScalarValue::text($payload['result'] ?? null)];
+        foreach ($statuses as $status) {
+            if (in_array(strtolower(trim($status)), ['failed', 'failure', 'error', 'errored', 'warning', 'cancelled', 'denied', 'rejected', 'blocked'], true)) {
+                return true;
+            }
+        }
+
+        return ($payload['success'] ?? null) === false
+            || isset($payload['error']) || isset($payload['exception']) || isset($payload['error_code'])
+            || preg_match('/[._](?:failed|rejected|blocked|denied|warning|error)\z/', $action) === 1;
+    }
+
+    /** @param array<array-key, mixed> $payload */
+    private function isProtectedAction(string $action, array $payload): bool
+    {
+        if (isset(self::PROTECTED_ACTIONS[$action])) {
             return true;
         }
 
-        return isset($payload['error']) || isset($payload['exception']) || isset($payload['error_code']);
-    }
+        $operation = ScalarValue::text($payload['action'] ?? null);
+        if (($action === 'proxmox.action_dispatched' && $operation === 'root-password')
+            || ($action === 'kvm.customer_job_requested' && $operation === 'vm.root_password')) {
+            return true;
+        }
 
-    private function isProtectedAction(string $action): bool
-    {
         foreach (self::SECURITY_AND_ADMIN_PREFIXES as $prefix) {
             if (str_starts_with($action, $prefix)) {
                 return true;

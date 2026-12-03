@@ -95,7 +95,7 @@
 
         const stateAliases = {running: 'online', up: 'online', stopped: 'offline', down: 'offline'};
         const normalizedState = Object.hasOwn(stateAliases, state) ? stateAliases[state] : state;
-        const observed = ['online', 'offline', 'lan', 'crashed'].includes(normalizedState);
+        const observed = ['online', 'offline', 'unreachable', 'lan', 'crashed'].includes(normalizedState);
         if (query.supported === false && !observed) {
             statusEls.forEach((el) => {
                 el.textContent = tr('queryNotSupported');

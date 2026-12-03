@@ -4,15 +4,18 @@ declare(strict_types=1);
 
 namespace App\Tests\Controller;
 
+use App\Module\Core\Domain\Entity\Agent;
 use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Core\Domain\Entity\Template;
 use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Core\Domain\Enum\InstanceUpdatePolicy;
 use App\Module\Core\Domain\Enum\UserType;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Module\Gameserver\UI\Controller\Customer\CustomerInstanceSettingsApiController;
 use App\Repository\InstanceRepositoryInterface;
 use App\Repository\JobRepositoryInterface;
+use Doctrine\ORM\EntityManagerInterface;
 use PHPUnit\Framework\TestCase;
 use Symfony\Contracts\Translation\TranslatorInterface;
 use Symfony\Component\HttpFoundation\Request;
@@ -92,6 +95,7 @@ final class CustomerInstanceSettingsApiControllerTest extends TestCase
         $instance = $this->createStub(Instance::class);
         $instance->method('getId')->willReturn(7);
         $instance->method('getCustomer')->willReturn($customer);
+        $instance->method('getStorageMode')->willReturn(GameserverStorageMode::Auto);
 
         $repo = $this->createMock(InstanceRepositoryInterface::class);
         $repo->expects(self::once())->method('find')->with(7)->willReturn($instance);
@@ -124,6 +128,7 @@ final class CustomerInstanceSettingsApiControllerTest extends TestCase
         $instance = $this->createStub(Instance::class);
         $instance->method('getId')->willReturn(7);
         $instance->method('getCustomer')->willReturn($customer);
+        $instance->method('getStorageMode')->willReturn(GameserverStorageMode::Auto);
         $instance->method('getStatus')->willReturn(InstanceStatus::Running);
         $instance->method('getSlots')->willReturn(12);
         $instance->method('getMaxSlots')->willReturn(20);
@@ -241,6 +246,54 @@ final class CustomerInstanceSettingsApiControllerTest extends TestCase
         self::assertSame('CONFLICT', $payload['error_code']);
     }
 
+    public function testSharedGameserverCannotEnableVersionLockBeforeApplyingOtherSettings(): void
+    {
+        [$controller, $instance] = $this->sharedAutomationFixture();
+        $request = $this->automationRequest($instance->getCustomer(), [
+            'auto_restart' => ['enabled' => true],
+            'version_lock' => ['enabled' => true, 'version' => '2026.1', 'build' => '123'],
+        ]);
+        $request->headers->set('X-Request-ID', 'shared-version-lock');
+
+        $response = $controller->updateAutomation($request, 7);
+
+        self::assertSame(409, $response->getStatusCode());
+        self::assertSame([
+            'ok' => false,
+            'error_code' => 'CONFLICT',
+            'message' => 'customer_instance_version_lock_shared_unsupported',
+            'request_id' => 'shared-version-lock',
+        ], json_decode((string) $response->getContent(), true, flags: JSON_THROW_ON_ERROR));
+        self::assertNull($instance->getLockedVersion());
+        self::assertNull($instance->getLockedBuildId());
+    }
+
+    public function testSharedGameserverPreservesAnOmittedLegacyLockAndAcceptsExplicitClearing(): void
+    {
+        [$controller, $instance] = $this->sharedAutomationFixture();
+        $instance->setLockedVersion('2026.1');
+        $instance->setLockedBuildId('123');
+        $em = $this->createMock(EntityManagerInterface::class);
+        $em->expects(self::exactly(2))->method('flush');
+        (new \ReflectionProperty($controller, 'entityManager'))->setValue($controller, $em);
+
+        $response = $controller->updateAutomation($this->automationRequest($instance->getCustomer(), [
+            'auto_restart' => ['enabled' => true],
+        ]), 7);
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame('2026.1', $instance->getLockedVersion());
+        self::assertSame('123', $instance->getLockedBuildId());
+
+        $response = $controller->updateAutomation($this->automationRequest($instance->getCustomer(), [
+            'version_lock' => ['enabled' => false],
+        ]), 7);
+        self::assertSame(200, $response->getStatusCode());
+        self::assertNull($instance->getLockedVersion());
+        self::assertNull($instance->getLockedBuildId());
+        $payload = json_decode((string) $response->getContent(), true, flags: JSON_THROW_ON_ERROR);
+        self::assertFalse($payload['data']['capabilities']['supports_version_lock']);
+    }
+
     public function testStructuredAutomationFieldsAreRejectedWithoutConversionWarnings(): void
     {
         $customer = new User('customer@example.test', UserType::Customer);
@@ -284,6 +337,29 @@ final class CustomerInstanceSettingsApiControllerTest extends TestCase
         return [$this->newController($repo), $customer];
     }
 
+    /** @return array{CustomerInstanceSettingsApiController, Instance} */
+    private function sharedAutomationFixture(): array
+    {
+        $customer = new User('customer@example.test', UserType::Customer);
+        $this->setEntityId($customer, 10);
+        $instance = new Instance($customer, $this->createStub(Template::class), new Agent('node-7', []), 1, 2048, 1024, null, InstanceStatus::Stopped);
+        $this->setEntityId($instance, 7);
+        $instance->setStorageMode(GameserverStorageMode::Shared);
+        $repository = $this->createStub(InstanceRepositoryInterface::class);
+        $repository->method('find')->willReturn($instance);
+
+        return [$this->newController($repository), $instance];
+    }
+
+    /** @param array<string, mixed> $automation */
+    private function automationRequest(User $customer, array $automation): Request
+    {
+        $request = Request::create('/api/instances/7/settings/automation', 'PATCH', server: ['CONTENT_TYPE' => 'application/json'], content: json_encode(['automation' => $automation], JSON_THROW_ON_ERROR));
+        $request->attributes->set('current_user', $customer);
+
+        return $request;
+    }
+
     private function newController(InstanceRepositoryInterface $instanceRepo): CustomerInstanceSettingsApiController
     {
         $reflection = new \ReflectionClass(CustomerInstanceSettingsApiController::class);
@@ -295,7 +371,9 @@ final class CustomerInstanceSettingsApiControllerTest extends TestCase
         $reflection->getProperty('jobs')->setValue($controller, $this->createStub(JobRepositoryInterface::class));
 
         $translatorProp = $reflection->getProperty('translator');
-        $translatorProp->setValue($controller, $this->createStub(TranslatorInterface::class));
+        $translator = $this->createStub(TranslatorInterface::class);
+        $translator->method('trans')->willReturnArgument(0);
+        $translatorProp->setValue($controller, $translator);
 
         return $controller;
     }

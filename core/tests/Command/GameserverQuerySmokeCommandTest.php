@@ -66,6 +66,19 @@ final class GameserverQuerySmokeCommandTest extends TestCase
         self::assertSame(Command::FAILURE, $exit);
     }
 
+    public function testNoMatchingGameserverCannotPassTheSmokeCheck(): void
+    {
+        $repo = $this->createStub(InstanceRepositoryInterface::class);
+        $repo->method('findAll')->willReturn([$this->instance(1, 'l4d2')]);
+        $service = $this->createMock(QuerySmokeRunnerInterface::class);
+        $service->expects(self::never())->method('run');
+
+        $tester = new CommandTester(new GameserverQuerySmokeCommand($repo, $service, new TemplateEngineFamilyResolver()));
+
+        self::assertSame(Command::FAILURE, $tester->execute(['--instances' => '2', '--json' => true]));
+        self::assertSame(['ok' => false, 'results' => [], 'error' => 'NO_MATCHING_INSTANCES'], json_decode($tester->getDisplay(), true, 512, JSON_THROW_ON_ERROR));
+    }
+
     private function instance(int $id, string $gameKey): Instance
     {
         $template = $this->createStub(Template::class);

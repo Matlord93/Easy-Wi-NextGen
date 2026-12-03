@@ -5,11 +5,12 @@ declare(strict_types=1);
 namespace App\Module\Ports\UI\Controller\Admin;
 
 use App\Infrastructure\Doctrine\EntityIdentifier;
+use App\Infrastructure\Http\ApiReadPage;
 use App\Infrastructure\Http\RequestActor;
-
 use App\Module\Core\Application\AuditLoggerInterface;
 use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Enum\UserType;
+use App\Module\PanelAdmin\UI\StaffInventoryView;
 use App\Module\Ports\Application\PortLeaseManagerInterface;
 use App\Module\Ports\Domain\Entity\PortBlock;
 use App\Module\Ports\Domain\Entity\PortPool;
@@ -43,10 +44,40 @@ final class AdminPortPoolController
     }
 
     #[Route(path: '', name: 'admin_port_pools', methods: ['GET'])]
-    public function index(Request $request): Response
+    public function index(Request $request, StaffInventoryView $inventoryView): Response
     {
-        if (!$this->isAdmin($request)) {
+        $actor = RequestActor::panelAdmin($request);
+        if ($actor === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
+        }
+
+        if ($actor->getType() === UserType::AdminStaff) {
+            $page = ApiReadPage::fromRequest($request);
+            /** @var list<array<string, mixed>> $rows */
+            $rows = $this->portPoolRepository->createQueryBuilder('pool')
+                ->select(
+                    'pool.id AS id',
+                    'pool.name AS name',
+                    'node.name AS node_name',
+                    'pool.startPort AS start_port',
+                    'pool.endPort AS end_port',
+                    'pool.enabled AS enabled',
+                )
+                ->join('pool.node', 'node')
+                ->orderBy('pool.id', 'DESC')
+                ->setFirstResult($page->offset)
+                ->setMaxResults($page->limit + 1)
+                ->getQuery()
+                ->getScalarResult();
+
+            return $inventoryView->render('admin_port_pools', 'port-pools', 'inventory.title.port_pools', [
+                'id' => 'inventory.column.id',
+                'name' => 'inventory.column.name',
+                'node_name' => 'inventory.column.agent',
+                'start_port' => 'inventory.column.start_port',
+                'end_port' => 'inventory.column.end_port',
+                'enabled' => 'inventory.column.enabled',
+            ], $rows, $page);
         }
 
         return $this->renderPage();
@@ -272,12 +303,5 @@ final class AdminPortPoolController
             'end_port' => $block->getEndPort(),
             'assigned_at' => $block->getCreatedAt(),
         ];
-    }
-
-    private function isAdmin(Request $request): bool
-    {
-        $actor = RequestActor::user($request);
-
-        return $actor instanceof User && $actor->isAdmin();
     }
 }

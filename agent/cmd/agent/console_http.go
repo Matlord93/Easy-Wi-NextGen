@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"easywi/agent/internal/liveconsole"
 )
 
 type consoleLine struct {
@@ -42,8 +45,11 @@ type consoleSession struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
 	done       chan struct{}
+	start      func(context.Context, string) (*startedJournalStream, error)
 
 	mu           sync.Mutex
+	output       *liveconsole.Hub
+	viewers      int
 	buffer       []consoleLine
 	bufferBytes  int
 	nextID       int64
@@ -61,6 +67,7 @@ type consoleSessionManager struct {
 	mu       sync.Mutex
 	sessions map[string]*consoleSession
 	ttl      time.Duration
+	start    func(context.Context, string) (*startedJournalStream, error)
 }
 
 type startedJournalStream struct {
@@ -70,6 +77,11 @@ type startedJournalStream struct {
 }
 
 var globalConsoleSessions = newConsoleSessionManager(2 * time.Minute)
+var liveConsoleJournalSessions = &consoleSessionManager{
+	sessions: make(map[string]*consoleSession),
+	ttl:      2 * time.Minute,
+	start:    startSystemdConsoleJournal,
+}
 var httpConsoleRateLimiter = newTokenBucketLimiter(5, 3*time.Second)
 var lookupCommand = exec.LookPath
 var writeConsoleCommand = writeConsoleCommandToSocket
@@ -86,7 +98,10 @@ var startJournalStream = func(ctx context.Context, unitName string) (*startedJou
 		}
 	}
 
-	// Fallback: systemd journal (requires the game server to run as a systemd unit).
+	return startSystemdConsoleJournal(ctx, unitName)
+}
+
+func startSystemdConsoleJournal(ctx context.Context, unitName string) (*startedJournalStream, error) {
 	cmd := exec.CommandContext(ctx, "journalctl", "-u", unitName, "-f", "-n", "200", "-o", "short-iso", "--no-pager")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -102,8 +117,38 @@ var startJournalStream = func(ctx context.Context, unitName string) (*startedJou
 	return &startedJournalStream{stdout: stdout, stderr: stderr, wait: cmd.Wait}, nil
 }
 
+func openLiveConsoleJournal(ctx context.Context, instanceID string) (net.Conn, error) {
+	if _, err := lookupCommand("journalctl"); err != nil {
+		return nil, err
+	}
+	return liveConsoleJournalSessions.openOutput(ctx, instanceID)
+}
+
 func newConsoleSessionManager(ttl time.Duration) *consoleSessionManager {
 	return &consoleSessionManager{sessions: map[string]*consoleSession{}, ttl: ttl}
+}
+
+func (m *consoleSessionManager) openOutput(ctx context.Context, instanceID string) (net.Conn, error) {
+	s := m.getOrCreate(instanceID, resolveInstanceUnitName(instanceID))
+	if s == nil {
+		return nil, fmt.Errorf("console journal reader capacity reached")
+	}
+	s.mu.Lock()
+	if s.output == nil {
+		s.output = liveconsole.NewInstanceHub(instanceID)
+		for _, line := range s.buffer {
+			s.output.Publish([]byte(line.Text + "\n"))
+		}
+	}
+	s.viewers++
+	output := s.output
+	s.mu.Unlock()
+	return output.OpenOutput(ctx, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.viewers--
+		s.lastAccess = time.Now()
+	}), nil
 }
 
 func newConsoleSessionID() string {
@@ -142,6 +187,7 @@ func (m *consoleSessionManager) getOrCreate(instanceID, unitName string) *consol
 		ctx:        ctx,
 		cancel:     cancel,
 		done:       make(chan struct{}),
+		start:      m.start,
 		buffer:     make([]consoleLine, 0, 400),
 		lastAccess: time.Now(),
 		sessionID:  newConsoleSessionID(),
@@ -180,16 +226,18 @@ func (m *consoleSessionManager) cleanupLoop(key string, s *consoleSession) {
 			return
 		case <-t.C:
 		}
+		m.mu.Lock()
 		s.mu.Lock()
-		expired := time.Since(s.lastAccess) > m.ttl
-		s.mu.Unlock()
+		expired := s.viewers == 0 && time.Since(s.lastAccess) > m.ttl
 		if expired {
-			s.cancel()
-			m.mu.Lock()
 			if m.sessions[key] == s {
 				delete(m.sessions, key)
 			}
-			m.mu.Unlock()
+			s.cancel()
+		}
+		s.mu.Unlock()
+		m.mu.Unlock()
+		if expired {
 			return
 		}
 	}
@@ -218,6 +266,9 @@ func (s *consoleSession) appendLine(stream, text, level string) {
 		s.windowAt = now
 	}
 	s.buffer = append(s.buffer, consoleLine{ID: s.nextID, TS: now.UTC().Format(time.RFC3339), Stream: stream, Text: text, Level: level})
+	if s.output != nil {
+		s.output.Publish([]byte(text + "\n"))
+	}
 	s.bufferBytes += len(text)
 	for len(s.buffer) > 1000 || s.bufferBytes > 256*1024 {
 		s.bufferBytes -= len(s.buffer[0].Text)
@@ -266,6 +317,17 @@ func (s *consoleSession) run() {
 	if s.done != nil {
 		defer close(s.done)
 	}
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.output != nil {
+			s.output.Close()
+		}
+	}()
+	start := s.start
+	if start == nil {
+		start = startJournalStream
+	}
 	backoff := time.Second
 	for {
 		select {
@@ -278,7 +340,7 @@ func (s *consoleSession) run() {
 		s.running = true
 		s.mu.Unlock()
 
-		stream, err := startJournalStream(s.ctx, s.unitName)
+		stream, err := start(s.ctx, s.unitName)
 		if err != nil {
 			s.appendLine("meta", "journal start failed", "error")
 			s.mu.Lock()
@@ -306,9 +368,11 @@ func (s *consoleSession) run() {
 		backoff = time.Second
 
 		done := make(chan struct{})
-		go scanConsoleReader(stream.stdout, s)
-		go scanConsoleReader(stream.stderr, s)
+		var readers sync.WaitGroup
+		readers.Go(func() { scanConsoleReader(stream.stdout, s) })
+		readers.Go(func() { scanConsoleReader(stream.stderr, s) })
 		go func() {
+			readers.Wait()
 			_ = stream.wait()
 			close(done)
 		}()
@@ -329,7 +393,7 @@ func (s *consoleSession) run() {
 				return
 			}
 		case <-s.ctx.Done():
-			_ = stream.wait()
+			<-done
 			return
 		}
 	}

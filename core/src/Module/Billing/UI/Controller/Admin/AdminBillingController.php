@@ -7,6 +7,8 @@ namespace App\Module\Billing\UI\Controller\Admin;
 use App\Infrastructure\Doctrine\EntityIdentifier;
 use App\Infrastructure\Config\JsonArray;
 use App\Infrastructure\Config\JsonMap;
+use App\Infrastructure\Config\ScalarValue;
+use App\Infrastructure\Http\ApiReadPage;
 use App\Infrastructure\Http\RequestActor;
 
 use App\Module\Core\Application\AppSettingsService;
@@ -29,6 +31,7 @@ use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Enum\InvoiceStatus;
 use App\Module\Core\Domain\Enum\PaymentStatus;
 use App\Module\Core\Domain\Enum\UserType;
+use App\Module\PanelAdmin\UI\StaffInventoryView;
 use App\Repository\CreditNoteRepository;
 use App\Repository\InvoiceArchiveRepository;
 use App\Repository\InvoiceRepository;
@@ -36,6 +39,7 @@ use App\Repository\PaymentRepository;
 use App\Repository\UserRepositoryInterface;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\DBAL\LockMode;
+use Doctrine\DBAL\ParameterType;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Symfony\Component\HttpFoundation\HeaderUtils;
@@ -79,9 +83,16 @@ final readonly class AdminBillingController
     }
 
     #[Route('', name: 'admin_billing', methods: ['GET'])]
-    public function index(Request $request): Response
+    public function index(Request $request, StaffInventoryView $inventoryView): Response
     {
-        $this->actor($request);
+        $actor = RequestActor::panelAdmin($request);
+        if ($actor === null) {
+            throw new AccessDeniedHttpException();
+        }
+        if ($actor->getType() === UserType::AdminStaff) {
+            return $this->staffInventory($request, $inventoryView);
+        }
+
         $invoices = $this->invoiceRepository->findRecent(100);
         $archives = $this->invoiceArchiveRepository->findArchivedInvoiceIds(array_values(array_filter(array_map(static fn (Invoice $i) => $i->getId(), $invoices), static fn (?int $id): bool => $id !== null)));
 
@@ -91,6 +102,52 @@ final readonly class AdminBillingController
             'invoices' => array_map(fn (Invoice $i) => $this->presenter->present($i) + ['is_archived' => in_array($i->getId(), $archives, true)], $invoices),
             'credit_notes' => array_map(static fn ($c) => ['number' => $c->getNumber(), 'invoice_number' => $c->getInvoice()->getNumber(), 'customer' => $c->getInvoice()->getCustomer()->getEmail(), 'status' => $c->getStatus()->value, 'amount' => $c->getAmountCents(), 'currency' => $c->getCurrency(), 'issued_at' => $c->getIssuedAt()], $this->creditNoteRepository->findRecent()),
         ]));
+    }
+
+    private function staffInventory(Request $request, StaffInventoryView $inventoryView): Response
+    {
+        $page = ApiReadPage::fromRequest($request);
+        // Match Invoice::getOutstandingCents() without hydrating invoices or payments.
+        $rows = $this->entityManager->getConnection()->fetchAllAssociative(<<<'SQL'
+            SELECT invoice.number, invoice.status AS invoice_status, DATE(invoice.due_date) AS due_date,
+                invoice.amount_total_cents AS gross_cents, invoice.currency,
+                CASE
+                    WHEN invoice.status = :cancelled THEN 0
+                    ELSE invoice.amount_due_cents - COALESCE((
+                        SELECT SUM(payment.amount_cents) FROM payments payment
+                        WHERE payment.invoice_id = invoice.id
+                            AND payment.status = :succeeded
+                            AND HEX(payment.currency) = HEX(invoice.currency)
+                    ), 0)
+                END AS due_cents
+            FROM (
+                SELECT id, number, status, due_date, amount_total_cents, amount_due_cents, currency
+                FROM invoices
+                ORDER BY id DESC
+                LIMIT :limit OFFSET :offset
+            ) invoice
+            ORDER BY invoice.id DESC
+            SQL,
+            [
+                'cancelled' => InvoiceStatus::Cancelled->value,
+                'succeeded' => PaymentStatus::Succeeded->value,
+                'limit' => $page->limit + 1,
+                'offset' => $page->offset,
+            ],
+            ['limit' => ParameterType::INTEGER, 'offset' => ParameterType::INTEGER],
+        );
+        foreach (array_keys($rows) as $index) {
+            $rows[$index]['due_cents'] = max(0, ScalarValue::integer($rows[$index]['due_cents'] ?? null, 0));
+        }
+
+        return $inventoryView->render('admin_billing', 'billing', 'inventory.title.billing_invoices', [
+            'number' => 'inventory.column.number',
+            'invoice_status' => 'inventory.column.invoice_status',
+            'due_date' => 'inventory.column.due_date',
+            'gross_cents' => 'inventory.column.gross_cents',
+            'due_cents' => 'inventory.column.due_cents',
+            'currency' => 'inventory.column.currency',
+        ], $rows, $page);
     }
 
     #[Route('/invoices/new', name: 'admin_billing_invoice_new', methods: ['GET'])]

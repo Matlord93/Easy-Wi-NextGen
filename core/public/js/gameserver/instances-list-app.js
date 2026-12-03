@@ -46,6 +46,7 @@
     const defaultQueryStatusLabels = {
         online: 'Online',
         offline: 'Offline',
+        unreachable: 'No query response',
         lan: 'LAN mode',
         crashed: 'Crashed',
     };

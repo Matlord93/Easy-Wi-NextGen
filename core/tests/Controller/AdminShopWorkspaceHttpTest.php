@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace App\Tests\Controller;
 
 use App\Module\Core\Application\Contracts\RentalCapacity;
+use App\Module\Core\Application\GameTemplateSeedCatalog;
 use App\Module\Core\Domain\Entity\ModuleSetting;
 use App\Module\Core\Domain\Entity\RentalCapacityPool;
 use App\Module\Core\Domain\Entity\ShopCategory;
 use App\Module\Core\Domain\Entity\ShopProduct;
 use App\Module\Core\Domain\Entity\ShopProductVariant;
 use App\Module\Core\Domain\Entity\Site;
+use App\Module\Core\Domain\Entity\Template;
 use App\Module\Core\Domain\Entity\Ts3Node;
 use App\Module\Core\Domain\Entity\Ts6Node;
 use App\Module\Core\Domain\Enum\ShopProductKind;
@@ -209,6 +211,131 @@ final class AdminShopWorkspaceHttpTest extends AbstractWebTestCase
         self::assertResponseStatusCodeSame(303);
         $saved = self::getContainer()->get(EntityManagerInterface::class)->find(ShopProduct::class, $id);
         self::assertSame('/srv/second-disk', $saved->getProvisioningOptions()['instance_base_dir']);
+    }
+
+    public function testGameserverStorageIsValidatedAndShownOnPublicOffers(): void
+    {
+        $client = self::createClient();
+        $this->loginAsRole($client, 'admin');
+        $instance = $this->seedInstance();
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $instance->getNode()->setMetadata([
+            'os' => 'linux',
+            'instance_base_dirs' => ['/srv/game-builds', '/srv/full-installs', '/srv/game-builds/ext4'],
+            'gameserver_depot_cache' => true,
+            'gameserver_depot_source1' => true,
+            'gameserver_depot_reflink_dirs' => ['/srv/game-builds'],
+            'gameserver_depot_non_reflink_dirs' => ['/srv/game-builds/ext4'],
+        ]);
+        $site = $em->getRepository(Site::class)->findOneBy(['host' => 'localhost']);
+        $category = new ShopCategory($site->getId(), 'Storage plans', 'storage-plans');
+        $seed = array_find((new GameTemplateSeedCatalog())->listTemplates(), static fn (array $candidate): bool => $candidate['game_key'] === 'cs2');
+        self::assertNotNull($seed);
+        $template = $instance->getTemplate();
+        $template->setGameKey('cs2');
+        $template->setSteamAppId($seed['steam_app_id']);
+        $template->setSniperProfile($seed['sniper_profile']);
+        $template->setInstallCommand($seed['install_command']);
+        $template->setUpdateCommand($seed['update_command']);
+        $template->setSupportedOs(['linux']);
+        $custom = new Template('custom-storage', 'Custom storage game', null, null, null, [], '', [], [], [], [], '', '', [], [], supportedOs: ['linux']);
+        $smallSeed = array_find((new GameTemplateSeedCatalog())->listTemplates(), static fn (array $candidate): bool => $candidate['game_key'] === 'hl2dm');
+        self::assertNotNull($smallSeed);
+        $small = new Template('hl2dm', 'Half-Life 2: Deathmatch', null, 232370, $smallSeed['sniper_profile'], $smallSeed['required_ports'],
+            $smallSeed['start_params'], $smallSeed['env_vars'], [], [], [], $smallSeed['install_command'], $smallSeed['update_command'], [], [], supportedOs: ['linux']);
+        $em->persist($custom);
+        $em->persist($small);
+        $em->persist($category);
+        $em->flush();
+
+        $editor = '/admin/shop/rental-products/gameserver/new';
+        $form = $client->request('GET', $editor);
+        self::assertResponseIsSuccessful();
+        self::assertCount(1, $form->filterXPath('//select[@name="gameserver_storage_mode"]/option[@value="auto"][@selected]'));
+        $values = [
+            '_token' => $form->filterXPath('//form[@data-shop-editor]//input[@name="_token"]')->attr('value'),
+            'kind' => 'gameserver',
+            'product_id' => '0',
+            'name' => 'Shared plan',
+            'category_id' => $category->getId(),
+            'price' => '5.00',
+            'node_id' => $instance->getNode()->getId(),
+            'template_id' => $template->getId(),
+            'instance_base_dir' => '/srv/game-builds',
+            'gameserver_storage_mode' => 'shared',
+            'active' => '1',
+            'public' => '1',
+            'customer' => '1',
+        ];
+        $invalid = $client->request('POST', $editor, array_replace($values, ['instance_base_dir' => '/srv/full-installs']));
+        self::assertResponseStatusCodeSame(422);
+        self::assertCount(1, $invalid->filterXPath('//select[@name="gameserver_storage_mode"][@data-selected-mode="shared"]/option[@value=""][@selected]'));
+        self::assertCount(0, $invalid->filterXPath('//select[@name="gameserver_storage_mode"]/option[@value="shared"]'));
+        self::assertStringContainsString('Shared Storage ist für', $invalid->text());
+        $invalid = $client->request('POST', $editor, array_replace($values, ['instance_base_dir' => '/srv/game-builds/ext4']));
+        self::assertResponseStatusCodeSame(422);
+        self::assertStringContainsString('Shared Storage ist für', $invalid->text());
+        $invalid = $client->request('POST', $editor, $values + ['game_template_ids' => [$custom->getId()]]);
+        self::assertResponseStatusCodeSame(422);
+        self::assertStringContainsString('„Custom storage game“', $invalid->text());
+        $invalid = $client->request('POST', $editor, $values + ['game_template_ids' => [$small->getId()]]);
+        self::assertResponseStatusCodeSame(422);
+        self::assertStringContainsString('über 5 GB', $invalid->text());
+        $invalid = $client->request('POST', $editor, array_replace($values, ['gameserver_storage_mode' => ['shared']]));
+        self::assertResponseStatusCodeSame(422);
+        self::assertStringContainsString('Die gewählte Installationsart ist ungültig.', $invalid->text());
+
+        $client->request('POST', $editor, $values);
+        self::assertResponseStatusCodeSame(303);
+        $client->request('POST', $editor, array_replace($values, [
+            'name' => 'Full install plan',
+            'price' => '9.00',
+            'instance_base_dir' => '/srv/full-installs',
+            'gameserver_storage_mode' => 'dedicated',
+        ]));
+        self::assertResponseStatusCodeSame(303);
+
+        $catalog = $client->request('GET', '/shop');
+        self::assertResponseIsSuccessful();
+        self::assertCount(1, $catalog->filterXPath('//*[@data-gameserver-storage-mode="shared"]'));
+        self::assertCount(1, $catalog->filterXPath('//*[@data-gameserver-storage-mode="dedicated"]'));
+
+        $products = self::getContainer()->get(EntityManagerInterface::class)->getRepository(ShopProduct::class);
+        foreach (['shared' => ['Shared plan', 500], 'dedicated' => ['Full install plan', 900]] as $mode => [$name, $price]) {
+            $product = $products->findOneBy(['name' => $name]);
+            self::assertInstanceOf(ShopProduct::class, $product);
+            self::assertSame($mode, $product->getProvisioningOptions()['gameserver_storage_mode']);
+            self::assertSame($price, $product->getPriceMonthlyCents());
+
+            if ($mode === 'shared') {
+                $legacyUpdate = '/admin/shop/products/'.$product->getId();
+                $form = $client->request('GET', '/admin/shop/rental-products/gameserver/'.$product->getId().'/edit');
+                $token = $form->filterXPath('//form[@action="'.$legacyUpdate.'/delete"]//input[@name="_token"]')->attr('value');
+                $client->request('POST', $legacyUpdate, ['_token' => $token]);
+                self::assertResponseStatusCodeSame(409);
+            }
+
+            $page = $client->request('GET', '/shop/products/'.$product->getId());
+            self::assertResponseIsSuccessful();
+            self::assertCount(1, $page->filterXPath('//*[@data-gameserver-storage-mode="'.$mode.'"]'));
+        }
+
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $old = $em->getRepository(ShopProduct::class)->findOneBy(['name' => 'Shared plan']);
+        self::assertInstanceOf(ShopProduct::class, $old);
+        $old->configureKind(ShopProductKind::Gameserver, array_replace($old->getProvisioningOptions(), ['game_template_ids' => (string) $small->getId()]));
+        $em->flush();
+        $catalog = $client->request('GET', '/shop');
+        self::assertResponseIsSuccessful();
+        $oldCard = $catalog->filterXPath('//*[@data-shop-product="'.$old->getId().'"]');
+        self::assertStringContainsString('über 5 GB', $oldCard->text());
+        self::assertCount(0, $oldCard->filterXPath('.//a[contains(@href, "/shop/products/")]'));
+
+        $checkout = $client->request('GET', '/shop/products/'.$old->getId());
+        self::assertResponseStatusCodeSame(422);
+        self::assertStringContainsString('„Half-Life 2: Deathmatch“', $checkout->text());
+        self::assertStringContainsString('über 5 GB', $checkout->text());
+        self::assertCount(0, $checkout->filterXPath('//input[@name="stage"]'));
     }
 
     public function testKindListsUseSeparateBoundedPagesAndSearch(): void

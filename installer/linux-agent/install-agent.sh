@@ -254,10 +254,16 @@ main() {
   local downloadedBinary
   downloadedBinary="$(resolve_agent_asset "$releaseBase" "$tempDir" "$checksumsFile" "$archSuffix")"
 
-  if [[ -f "$targetBinary" ]] && cmp -s "$downloadedBinary" "$targetBinary"; then
-    log "Binary bereits aktuell (${tag}), überspringe Austausch"
+  if [[ -f "$targetBinary" && ! -L "$targetBinary" ]] && cmp -s "$downloadedBinary" "$targetBinary"; then
+    chmod 0755 -- "$targetBinary"
+    log "Binary bereits aktuell (${tag}), Rechte auf 0755 gesetzt"
   else
-    install -m 0755 "$downloadedBinary" "$targetBinary"
+    local stagedBinary
+    stagedBinary="$(mktemp "${targetBinary}.XXXXXX")"
+    if ! install -m 0755 -- "$downloadedBinary" "$stagedBinary" || ! mv -fT -- "$stagedBinary" "$targetBinary"; then
+      rm -f -- "$stagedBinary"
+      fail "Agent-Binary konnte nicht installiert werden: $targetBinary"
+    fi
     log "Binary aktualisiert: $targetBinary"
   fi
 

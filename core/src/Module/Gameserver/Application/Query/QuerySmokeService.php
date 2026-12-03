@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Module\Gameserver\Application\Query;
 
 use App\Infrastructure\Config\JsonArray;
+use App\Infrastructure\Config\JsonMap;
 use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Gameserver\Application\InstanceQueryService;
 use App\Module\Ports\Infrastructure\Repository\PortBlockRepositoryInterface;
@@ -70,20 +71,36 @@ final class QuerySmokeService implements QuerySmokeRunnerInterface
             ];
         }
 
-        $snapshot = $this->instanceQueryService->getSnapshot($instance, $portBlock, true);
+        $snapshot = $spec->isSupported() ? $this->instanceQueryService->getSnapshot($instance, $portBlock, true) : [];
         $result = JsonArray::orEmpty($snapshot['result'] ?? null);
         $reported = JsonArray::orEmpty($result['reported'] ?? null);
-        $errorMessage = is_string($result['error'] ?? null) ? (string) $result['error'] : null;
-        $ok = $errorMessage === null && (($result['online'] ?? null) !== false);
+        $message = JsonMap::strings($result)['error'] ?? null;
+        if ($message !== null && trim($message) === '') {
+            $message = null;
+        }
+        $online = match ($result['online'] ?? null) {
+            true => true,
+            false => false,
+            default => null,
+        };
+        [$errorCode, $errorMessage] = match (true) {
+            !$spec->isSupported() => ['QUERY_UNSUPPORTED', 'No supported network query is configured.'],
+            ($snapshot['fresh'] ?? false) !== true || ($online === null && $message === null) => is_string($snapshot['queued_at'] ?? null)
+                ? ['QUERY_PENDING', 'Waiting for an agent query result.']
+                : ['QUERY_NO_RESULT', 'No current network query result is available.'],
+            $message !== null => [$this->resolveErrorCode($message), $message],
+            $online === false => ['INSTANCE_OFFLINE', 'The network query could not reach the server.'],
+            default => [null, null],
+        };
 
         return [
             'attempt' => $attempt,
-            'ok' => $ok,
+            'ok' => $errorCode === null,
             'players' => isset($reported['players']) && is_numeric($reported['players']) ? (int) $reported['players'] : null,
             'max_players' => isset($reported['max_players']) && is_numeric($reported['max_players']) ? (int) $reported['max_players'] : null,
             'map' => is_string($reported['map'] ?? null) ? (string) $reported['map'] : null,
             'latency_ms' => isset($result['latency_ms']) && is_numeric($result['latency_ms']) ? (int) $result['latency_ms'] : null,
-            'error_code' => $this->resolveErrorCode($errorMessage),
+            'error_code' => $errorCode,
             'error_message' => $errorMessage,
             'request_id' => $requestId,
             'debug' => [
@@ -93,7 +110,7 @@ final class QuerySmokeService implements QuerySmokeRunnerInterface
                 'timeout_ms' => $spec->getTimeoutMs(),
                 'host_source' => $spec->getExtra()['resolved_host_source'] ?? null,
                 'port_source' => $spec->getExtra()['resolved_port_source'] ?? null,
-                'last_error_code' => $this->resolveErrorCode($errorMessage),
+                'last_error_code' => $errorCode,
                 'last_error_message' => $errorMessage,
             ],
         ];

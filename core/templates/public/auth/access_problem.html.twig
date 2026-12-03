@@ -11,6 +11,7 @@
     <main class="portal-feedback-card">
         <h1>{{ title }}</h1>
         <p>{{ message }}</p>
+        {% if request_id is defined %}<p>{{ t('portal_problem_request_id', locale) }} <code>{{ request_id }}</code></p>{% endif %}
         {% if destination %}<a class="ui-button ui-button--primary" href="{{ destination }}">{{ action }}</a>{% endif %}
         <a class="ui-button ui-button--ghost" href="{{ path('public_cms_home') }}">{{ t('portal_problem_home', locale) }}</a>
     </main>

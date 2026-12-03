@@ -10,6 +10,9 @@ use App\Module\Core\Application\AppSettingsService;
 use App\Module\Core\Application\AppSettingsServiceInterface;
 use App\Module\Core\Application\AuditLoggerInterface;
 use App\Module\Core\Domain\Entity\User;
+use App\Module\Core\Domain\Enum\ActivityLogMode;
+use App\Module\Core\Domain\Enum\UserType;
+use App\Module\Gameserver\Application\GameserverStorageDiagnostics;
 use App\Repository\UserRepositoryInterface;
 use Symfony\Component\HttpFoundation\IpUtils;
 use Symfony\Component\HttpFoundation\RedirectResponse;
@@ -34,6 +37,7 @@ final class AdminSettingsController
         private readonly TranslatorInterface $translator,
         private readonly CsrfTokenManagerInterface $csrfTokens,
         private readonly \Doctrine\ORM\EntityManagerInterface $entityManager,
+        private readonly GameserverStorageDiagnostics $storageDiagnostics,
     ) {
     }
 
@@ -45,11 +49,16 @@ final class AdminSettingsController
         }
 
         $activeTab = $this->resolveTab($request->query->getString('tab', 'general'));
+        $storageProbe = $activeTab === 'gameserver' ? $request->query->getString('storage_probe') : '';
 
         return new Response($this->twig->render('admin/settings/index.html.twig', [
             'activeNav' => 'settings',
             'settings' => $this->settingsService->getSettings(),
             'activeTab' => $activeTab,
+            'storageDiagnosticNodes' => $activeTab === 'gameserver' ? $this->storageDiagnostics->nodes() : [],
+            'storageProbeRequested' => $storageProbe !== '',
+            'storageProbeResult' => $storageProbe !== '' ? $this->storageDiagnostics->result($storageProbe) : null,
+            'canManageActivityLogging' => RequestActor::user($request)?->getType() === UserType::Superadmin,
             'saved' => $request->query->getBoolean('saved'),
             'errors' => [],
             'twoFactorOverview' => $this->resolveTwoFactorOverview($activeTab),
@@ -58,7 +67,7 @@ final class AdminSettingsController
             'tokenRotated' => $request->query->getBoolean('tokenRotated'),
             'mail_template_keys' => $activeTab === 'mail_templates' ? ['account_created', 'contact_message', 'gameserver_ready', 'invoice_paid', 'password_reset', 'server_created', 'voiceserver_ready', 'webspace_ready'] : [],
             'mail_backend_options' => ['none' => 'Keine (Deaktiviert)', 'local' => 'Lokal (Sendmail)', 'panel' => 'Panel Mail-Server', 'external' => 'Externer SMTP'],
-        ]));
+        ]), headers: $activeTab === 'gameserver' ? ['Cache-Control' => 'private, no-store'] : []);
     }
 
     #[Route(path: '', name: 'admin_settings_update', methods: ['POST'])]
@@ -70,7 +79,28 @@ final class AdminSettingsController
 
         $activeTab = $this->resolveTab((string) $request->request->get('tab', 'general'));
         if ($activeTab === 'logging' && !$this->csrfTokens->isTokenValid(new CsrfToken('admin_settings_logging', (string) $request->request->get('_token', '')))) {
-            return new Response('Invalid CSRF token. Reload the settings page.', Response::HTTP_FORBIDDEN);
+            return new Response($this->translator->trans('error_invalid_csrf'), Response::HTTP_FORBIDDEN);
+        }
+        $changesDepotSettings = $activeTab === 'gameserver' && $request->request->has(AppSettingsService::KEY_GAMESERVER_DEPOT_CHECK_TIME);
+        if ($changesDepotSettings && !$this->csrfTokens->isTokenValid(new CsrfToken('admin_settings_gameserver_depot', $request->request->getString('_token')))) {
+            return new Response($this->translator->trans('error_invalid_csrf'), Response::HTTP_FORBIDDEN);
+        }
+        $actor = RequestActor::user($request);
+        $canManageActivityLogging = $actor?->getType() === UserType::Superadmin;
+        $activityLogMode = null;
+        $errors = [];
+        $depotTime = $request->request->getString(AppSettingsService::KEY_GAMESERVER_DEPOT_CHECK_TIME);
+        if ($changesDepotSettings && preg_match(AppSettingsService::GAMESERVER_DEPOT_CHECK_TIME_PATTERN, $depotTime) !== 1) {
+            $errors[] = $this->translator->trans('admin_settings_gameserver_depot_time_invalid', domain: 'portal');
+        }
+        if ($activeTab === 'logging' && $request->request->has(AppSettingsService::KEY_ACTIVITY_LOG_MODE)) {
+            if (!$canManageActivityLogging) {
+                return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
+            }
+            $activityLogMode = ActivityLogMode::tryFrom($request->request->getString(AppSettingsService::KEY_ACTIVITY_LOG_MODE));
+            if ($activityLogMode === null) {
+                $errors[] = $this->translator->trans('admin_settings_activity_log_mode_invalid');
+            }
         }
         $sftpPortRaw = trim((string) $request->request->get('sftp_port', ''));
         $supportEmail = trim((string) $request->request->get('support_email', ''));
@@ -94,7 +124,6 @@ final class AdminSettingsController
         $historyMode = (string) $request->request->get('job_history_mode', \App\Infrastructure\Config\ScalarValue::text($currentSettings[AppSettingsService::KEY_JOB_HISTORY_MODE] ?? null, 'all'));
         $metricsDaysRaw = (string) $request->request->get('metrics_retention_days', \App\Infrastructure\Config\ScalarValue::integer($currentSettings[AppSettingsService::KEY_METRICS_RETENTION_DAYS] ?? null, 30));
         $instanceDaysRaw = (string) $request->request->get('metrics_instance_retention_days', \App\Infrastructure\Config\ScalarValue::integer($currentSettings[AppSettingsService::KEY_METRICS_INSTANCE_RETENTION_DAYS] ?? null, 1));
-        $errors = [];
         if ($sftpPortRaw !== '' && !is_numeric($sftpPortRaw)) {
             $errors[] = 'SFTP port must be numeric.';
         }
@@ -204,13 +233,15 @@ final class AdminSettingsController
                 'activeNav' => 'settings',
                 'settings' => $this->settingsService->getSettings(),
                 'activeTab' => $activeTab,
+                'storageDiagnosticNodes' => $activeTab === 'gameserver' ? $this->storageDiagnostics->nodes() : [],
+                'canManageActivityLogging' => $canManageActivityLogging,
                 'saved' => false,
                 'errors' => $errors,
                 'twoFactorOverview' => $this->resolveTwoFactorOverview($activeTab),
                 'agentRegistrationTokenMasked' => $this->settingsService->getAgentRegistrationTokenMasked(),
                 'agentRegistrationTokenSet' => $this->settingsService->hasAgentRegistrationTokenInDb(),
                 'tokenRotated' => $request->query->getBoolean('tokenRotated'),
-            ]), Response::HTTP_BAD_REQUEST);
+            ]), Response::HTTP_BAD_REQUEST, $activeTab === 'gameserver' ? ['Cache-Control' => 'private, no-store'] : []);
         }
 
         $payload = match ($activeTab) {
@@ -263,6 +294,7 @@ final class AdminSettingsController
                 AppSettingsService::KEY_ANTI_ABUSE_DAILY_IP_LIMIT => $dailyIpLimitRaw,
             ],
             'logging' => [
+                ...($activityLogMode === null ? [] : [AppSettingsService::KEY_ACTIVITY_LOG_MODE => $activityLogMode->value]),
                 AppSettingsService::KEY_JOB_HISTORY_MODE => $historyMode,
                 AppSettingsService::KEY_METRICS_RETENTION_DAYS => $metricsDaysRaw,
                 AppSettingsService::KEY_METRICS_INSTANCE_RETENTION_DAYS => $instanceDaysRaw,
@@ -281,10 +313,20 @@ final class AdminSettingsController
             default => [],
         };
 
+        if ($changesDepotSettings) {
+            $payload += [
+                AppSettingsService::KEY_GAMESERVER_DEPOT_CHECK_ENABLED => $request->request->getBoolean(AppSettingsService::KEY_GAMESERVER_DEPOT_CHECK_ENABLED),
+                AppSettingsService::KEY_GAMESERVER_DEPOT_CHECK_TIME => $depotTime,
+                AppSettingsService::KEY_GAMESERVER_DEPOT_AUTO_APPLY => $request->request->getBoolean(AppSettingsService::KEY_GAMESERVER_DEPOT_AUTO_APPLY),
+            ];
+        }
+
         $saved = $this->settingsService->updateSettings($payload);
         $response = new RedirectResponse(sprintf('/admin/settings?saved=1&tab=%s', $activeTab));
         if ($activeTab === 'logging') {
-            $audit = $this->auditLogger->log(RequestActor::user($request), 'settings.logging.updated', [
+            $audit = $this->auditLogger->log($actor, 'settings.logging.updated', [
+                'previous_activity_log_mode' => $currentSettings[AppSettingsService::KEY_ACTIVITY_LOG_MODE] ?? ActivityLogMode::All->value,
+                'activity_log_mode' => $saved[AppSettingsService::KEY_ACTIVITY_LOG_MODE] ?? ActivityLogMode::All->value,
                 'job_history_mode' => $saved[AppSettingsService::KEY_JOB_HISTORY_MODE] ?? 'all',
                 'metrics_retention_days' => $saved[AppSettingsService::KEY_METRICS_RETENTION_DAYS] ?? 30,
                 'metrics_instance_retention_days' => $saved[AppSettingsService::KEY_METRICS_INSTANCE_RETENTION_DAYS] ?? 1,

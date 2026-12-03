@@ -31,6 +31,7 @@ final class InstanceQueryService
 {
     private const CACHE_TTL_SECONDS = 15;
     private const QUEUE_TTL_SECONDS = 12;
+    private const RUNTIME_TTL_SECONDS = 90;
 
     public function __construct(
         private readonly EntityManagerInterface $entityManager,
@@ -71,6 +72,7 @@ final class InstanceQueryService
                 'error' => $exception->getMessage(),
                 'result' => QueryResultNormalizer::build(null, null, null, $exception->getMessage(), [], []),
                 'checked_at' => null,
+                'fresh' => false,
                 'queued_at' => null,
             ];
         }
@@ -100,6 +102,9 @@ final class InstanceQueryService
 
         $status = $instance->getStatus();
         if ($status !== InstanceStatus::Running && !($runtimeProbe && $status === InstanceStatus::Error)) {
+            if ($type === 'none') {
+                return $cached;
+            }
             $offline = $cached;
             $offline['status'] = 'offline';
             $offline['display_status'] = 'offline';
@@ -189,7 +194,12 @@ final class InstanceQueryService
     {
         $spec = $this->resolveQuerySpec($instance, $portBlock);
         $context = $this->buildContext($instance, $portBlock, $spec, $config['config']);
-        $fallbackPorts = $this->resolveFallbackQueryPorts($instance, $portBlock, $context->getQueryPort(), $context->getGamePort());
+        $reservedPorts = $spec->getReservedPorts();
+        $fallbackPorts = match (true) {
+            $config['type'] === SatisfactoryPorts::QUERY_TYPE => [],
+            $reservedPorts !== null => array_values(array_diff($reservedPorts, [$context->getQueryPort()])),
+            default => $this->resolveFallbackQueryPorts($instance, $portBlock, $context->getQueryPort(), $context->getGamePort()),
+        };
 
         $payload = [
             'instance_id' => (string) ($instance->getId() ?? ''),
@@ -275,7 +285,7 @@ final class InstanceQueryService
     {
         $host = $spec->getHost();
         $queryPort = $spec->getPort();
-        $gamePort = $this->resolveGamePort($instance, $portBlock, $queryPort);
+        $gamePort = $spec->getReservedPorts()['game'] ?? $this->resolveGamePort($instance, $portBlock, $queryPort);
         $rconPort = null;
 
         return new QueryContext($host, $gamePort, $queryPort, $rconPort, $config + ['query_type' => $spec->getType()]);
@@ -283,6 +293,25 @@ final class InstanceQueryService
 
     private function resolveGamePort(Instance $instance, ?PortBlock $portBlock, ?int $fallback): ?int
     {
+        $satisfactoryPort = SatisfactoryPorts::reservedGamePort($instance, $portBlock);
+        if ($satisfactoryPort !== null) {
+            return $satisfactoryPort;
+        }
+        $hl2dmPort = SourceServerSetup::reservedHl2dmGamePort($instance, $portBlock);
+        if ($hl2dmPort !== null) {
+            return $hl2dmPort;
+        }
+        $managedPorts = BohemiaSharedConfiguration::reservedGameAndQueryPorts($instance, $portBlock)
+            ?? ArkSharedConfiguration::reservedGameAndQueryPorts($instance, $portBlock)
+            ?? ConanEnhancedSharedConfiguration::reservedGameAndQueryPorts($instance, $portBlock)
+            ?? WineSharedConfiguration::reservedGameAndQueryPorts($instance, $portBlock);
+        if ($managedPorts !== null) {
+            return $managedPorts['game'];
+        }
+        if (SquadSharedConfiguration::reservedQueryPort($instance, $portBlock) !== null) {
+            return $portBlock?->getStartPort();
+        }
+
         $sevenDaysPort = SevenDaysToDiePorts::reservedGamePort($instance->getTemplate(), $portBlock);
         if (null !== $sevenDaysPort) {
             return $sevenDaysPort;
@@ -327,7 +356,13 @@ final class InstanceQueryService
      */
     private function resolveFallbackQueryPorts(Instance $instance, ?PortBlock $portBlock, ?int $queryPort, ?int $gamePort): array
     {
-        if (null !== SevenDaysToDiePorts::reservedGamePort($instance->getTemplate(), $portBlock)) {
+        if (BohemiaSharedConfiguration::reservedGameAndQueryPorts($instance, $portBlock) !== null
+            || ArkSharedConfiguration::reservedGameAndQueryPorts($instance, $portBlock) !== null
+            || ConanEnhancedSharedConfiguration::reservedGameAndQueryPorts($instance, $portBlock) !== null
+            || WineSharedConfiguration::reservedGameAndQueryPorts($instance, $portBlock) !== null
+            || SourceServerSetup::reservedHl2dmGamePort($instance, $portBlock) !== null
+            || SquadSharedConfiguration::reservedQueryPort($instance, $portBlock) !== null
+            || SevenDaysToDiePorts::reservedGamePort($instance->getTemplate(), $portBlock) !== null) {
             return [];
         }
 
@@ -388,11 +423,16 @@ final class InstanceQueryService
      */
     private function buildSnapshot(array $cache, ?\DateTimeImmutable $checkedAt, string $type): array
     {
-        $normalized = JsonArray::fromValue($cache['result'] ?? null)
-            ?? QueryResultNormalizer::fromLegacyCache(JsonMap::fromValue($cache) ?? [], $type);
-        $status = isset($cache['status']) && is_string($cache['status']) ? $cache['status'] : 'unknown';
+        $network = $type === 'none' ? [] : $cache;
+        $normalized = JsonArray::fromValue($network['result'] ?? null)
+            ?? QueryResultNormalizer::fromLegacyCache(JsonMap::fromValue($network) ?? [], $type);
+        $status = isset($network['status']) && is_string($network['status']) ? $network['status'] : 'unknown';
+        $runtimeCheckedAt = array_key_exists('runtime_checked_at', $cache) ? $this->parseTime($cache['runtime_checked_at']) : $checkedAt;
         $runtimeStatus = isset($cache['runtime_status']) && is_string($cache['runtime_status']) ? $cache['runtime_status'] : null;
-        $error = isset($cache['message']) && is_string($cache['message']) ? $cache['message'] : null;
+        if ($runtimeCheckedAt === null || $runtimeCheckedAt < new \DateTimeImmutable(sprintf('-%d seconds', self::RUNTIME_TTL_SECONDS))) {
+            $runtimeStatus = null;
+        }
+        $error = isset($network['message']) && is_string($network['message']) ? $network['message'] : null;
 
         if ($status === 'queued') {
             $status = match ($normalized['status'] ?? $normalized['online'] ?? null) {
@@ -417,31 +457,29 @@ final class InstanceQueryService
             'status' => $status,
             'display_status' => $checkedAt === null ? null : $this->resolveDisplayStatus($status, $runtimeStatus, $type),
             'runtime_status' => $runtimeStatus,
-            'players' => isset($cache['players']) && is_numeric($cache['players']) ? (int) $cache['players'] : null,
-            'max_players' => isset($cache['max_players']) && is_numeric($cache['max_players']) ? (int) $cache['max_players'] : null,
-            'map' => is_string($cache['map'] ?? null) ? (string) $cache['map'] : null,
+            'players' => isset($network['players']) && is_numeric($network['players']) ? (int) $network['players'] : null,
+            'max_players' => isset($network['max_players']) && is_numeric($network['max_players']) ? (int) $network['max_players'] : null,
+            'map' => is_string($network['map'] ?? null) ? (string) $network['map'] : null,
             'error' => $error,
             'result' => $normalized,
             'checked_at' => $checkedAt?->format(DATE_ATOM),
+            'fresh' => $type !== 'none' && $this->isFresh($checkedAt),
             'queued_at' => $cache['queued_at'] ?? null,
         ];
     }
 
     private function resolveDisplayStatus(string $status, ?string $runtimeStatus, string $type): ?string
     {
-        if (in_array($runtimeStatus, ['crashed', 'lan', 'offline'], true)) {
-            return $runtimeStatus;
-        }
-        if ($runtimeStatus === 'starting') {
+        if ($type === 'none' || $runtimeStatus === 'starting') {
             return null;
         }
-        if ($type === 'none') {
-            return $runtimeStatus === 'running' ? 'online' : null;
+        if (in_array($runtimeStatus, ['crashed', 'lan', 'offline'], true)) {
+            return $runtimeStatus;
         }
 
         return match ($status) {
             'running', 'online', 'up' => 'online',
-            'stopped', 'offline', 'down' => 'offline',
+            'stopped', 'offline', 'down' => $runtimeStatus === 'running' ? 'unreachable' : 'offline',
             'lan', 'crashed' => $status,
             default => null,
         };

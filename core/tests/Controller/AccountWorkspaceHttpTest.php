@@ -70,16 +70,18 @@ final class AccountWorkspaceHttpTest extends AbstractWebTestCase
         self::assertCount(1, $view->filterXPath('//*[@data-notifications]'));
         self::assertCount(1, $view->filterXPath('//*[@id="notification-'.$own->getId().'" and @data-notification-state="unread"]'));
         self::assertStringNotContainsString('FOREIGN-WORKSPACE-NOTICE', (string) $client->getResponse()->getContent());
+        $readUrl = $prefix.'/'.$own->getId().'/read';
+        $token = $view->filterXPath('//form[@action="'.$readUrl.'"]//input[@name="_token"]')->attr('value');
         for ($i = 0; $i < 2; ++$i) {
-            $view = $client->request('POST', $prefix.'/'.$own->getId().'/read');
+            $view = $client->request('POST', $readUrl, ['_token' => $token], server: ['HTTP_HX_REQUEST' => 'true']);
             self::assertResponseIsSuccessful();
             self::assertCount(1, $view->filterXPath('//*[@id="notification-'.$own->getId().'" and @data-notification-state="read"]'));
-            self::assertCount(0, $view->filterXPath('//button[contains(@hx-post,"/read")]'));
+            self::assertCount(0, $view->filterXPath('//form[contains(@hx-post,"/read")]'));
         }
-        $client->request('POST', $prefix.'/'.$foreign->getId().'/read');
+        $client->request('POST', $prefix.'/'.$foreign->getId().'/read', ['_token' => $token]);
         self::assertResponseStatusCodeSame(403);
-        $client->request('POST', $prefix.'/read-all');
-        self::assertResponseStatusCodeSame(302);
+        $client->request('POST', $prefix.'/read-all', ['_token' => $token]);
+        self::assertResponseRedirects($prefix, 303);
         $saved = self::getContainer()->get(EntityManagerInterface::class)->find(Notification::class, $foreign->getId());
         self::assertFalse($saved->isRead());
     }

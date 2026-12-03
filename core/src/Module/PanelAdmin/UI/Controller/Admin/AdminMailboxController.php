@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace App\Module\PanelAdmin\UI\Controller\Admin;
 
 use App\Infrastructure\Doctrine\EntityIdentifier;
+use App\Infrastructure\Http\ApiReadPage;
 use App\Infrastructure\Http\RequestActor;
-
 use App\Module\Core\Application\AuditLoggerInterface;
 use App\Module\Core\Application\EncryptionServiceInterface;
 use App\Module\Core\Application\MailLimitEnforcer;
@@ -14,9 +14,12 @@ use App\Module\Core\Application\MailPasswordHasher;
 use App\Module\Core\Domain\Entity\Job;
 use App\Module\Core\Domain\Entity\Mailbox;
 use App\Module\Core\Domain\Entity\User;
+use App\Module\Core\Domain\Enum\UserType;
+use App\Module\PanelAdmin\UI\StaffInventoryView;
 use App\Repository\DomainRepositoryInterface;
 use App\Repository\MailboxRepositoryInterface;
 use App\Repository\MailDomainRepositoryInterface;
+use App\Security\AdminGroupPolicy;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -40,12 +43,34 @@ final class AdminMailboxController
         private readonly MailLimitEnforcer $mailLimitEnforcer,
         private readonly Environment $twig,
         private readonly TranslatorInterface $translator,
+        private readonly StaffInventoryView $staffInventory,
     ) {
     }
 
     #[Route(path: '', name: 'admin_mailboxes', methods: ['GET'])]
     public function index(Request $request): Response
     {
+        if (RequestActor::user($request)?->getType() === UserType::AdminStaff
+            && AdminGroupPolicy::can($request, 'admin_mailboxes', $request->getMethod())) {
+            $page = ApiReadPage::fromRequest($request);
+            /** @var list<array<string, scalar|null>> $rows */
+            $rows = $this->entityManager->createQueryBuilder()
+                ->select('m.id AS id', 'm.address AS address', 'm.quota AS quota', 'm.enabled AS enabled')
+                ->from(Mailbox::class, 'm')
+                ->orderBy('m.id', 'DESC')
+                ->setFirstResult($page->offset)
+                ->setMaxResults($page->limit + 1)
+                ->getQuery()
+                ->getScalarResult();
+
+            return $this->staffInventory->render('admin_mailboxes', 'mailboxes', 'inventory.title.mailboxes', [
+                'id' => 'inventory.column.id',
+                'address' => 'inventory.column.address',
+                'quota' => 'inventory.column.quota',
+                'enabled' => 'inventory.column.enabled',
+            ], $rows, $page);
+        }
+
         if (!$this->isAdmin($request)) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }

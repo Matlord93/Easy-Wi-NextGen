@@ -6,6 +6,7 @@ namespace App\Module\Gameserver\UI\Controller\Api;
 
 use App\Repository\QueryParameter;
 use App\Infrastructure\Http\RequestActor;
+use App\Infrastructure\Http\ApiReadPage;
 
 use App\Module\Core\Application\AppSettingsServiceInterface;
 use App\Module\Core\Application\AuditLoggerInterface;
@@ -23,6 +24,7 @@ use App\Module\Core\Domain\Enum\InstanceUpdatePolicy;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Gameserver\Application\GameServerInstallPathManager;
 use App\Module\Gameserver\Application\OpnsenseEndpoints;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Module\Ports\Application\PortLeaseManagerInterface;
 use App\Module\Ports\Domain\Entity\PortAllocation;
 use App\Module\Ports\Domain\Entity\PortBlock;
@@ -489,22 +491,29 @@ final class InstanceApiController
         }
 
         $payload = $request->toArray();
-        $policyRaw = (string) ($payload['update_policy'] ?? InstanceUpdatePolicy::Manual->value);
+        $sharedStorage = $instance->getStorageMode() === GameserverStorageMode::Shared;
+        $updateAutomation = !$sharedStorage || array_key_exists('update_policy', $payload)
+            || array_key_exists('cron_expression', $payload) || array_key_exists('time_zone', $payload);
+        $policyRaw = (string) ($payload['update_policy'] ?? ($updateAutomation ? InstanceUpdatePolicy::Manual->value : $instance->getUpdatePolicy()->value));
         $lockedBuildId = trim((string) ($payload['locked_build_id'] ?? ''));
         $lockedVersion = trim((string) ($payload['locked_version'] ?? ''));
         $cronExpression = trim((string) ($payload['cron_expression'] ?? ''));
         $timeZone = trim((string) ($payload['time_zone'] ?? 'UTC'));
+
+        if ($sharedStorage && ($lockedVersion !== '' || $lockedBuildId !== '')) {
+            return new JsonResponse(['error' => $this->translator->trans('customer_instance_version_lock_shared_unsupported', [], 'portal')], JsonResponse::HTTP_CONFLICT);
+        }
 
         $policy = InstanceUpdatePolicy::tryFrom($policyRaw);
         if ($policy === null) {
             return new JsonResponse(['error' => $this->translator->trans('gs_api_invalid_update_policy')], JsonResponse::HTTP_BAD_REQUEST);
         }
 
-        if ($policy === InstanceUpdatePolicy::Auto && $cronExpression === '') {
+        if ($updateAutomation && $policy === InstanceUpdatePolicy::Auto && $cronExpression === '') {
             return new JsonResponse(['error' => $this->translator->trans('gs_api_auto_updates_require_cron')], JsonResponse::HTTP_BAD_REQUEST);
         }
 
-        if ($policy === InstanceUpdatePolicy::Auto && !CronExpression::isValidExpression($cronExpression)) {
+        if ($updateAutomation && $policy === InstanceUpdatePolicy::Auto && !CronExpression::isValidExpression($cronExpression)) {
             return new JsonResponse(['error' => $this->translator->trans('gs_api_invalid_cron_expression')], JsonResponse::HTTP_BAD_REQUEST);
         }
 
@@ -517,13 +526,19 @@ final class InstanceApiController
 
         $channel = $this->minecraftCatalog?->channelFromResolver($instance);
         if ($channel !== null && $this->minecraftCatalog !== null && ($error = $this->minecraftCatalog->validateSelection($channel, $lockedVersion, $lockedBuildId)) !== null) { return new JsonResponse(['error' => $error], 422); }
-        $instance->setUpdatePolicy($policy);
-        $instance->setLockedBuildId($lockedBuildId !== '' ? $lockedBuildId : null);
-        $instance->setLockedVersion($lockedVersion !== '' ? $lockedVersion : null);
+        if ($updateAutomation) {
+            $instance->setUpdatePolicy($policy);
+        }
+        if (!$sharedStorage || array_key_exists('locked_build_id', $payload)) {
+            $instance->setLockedBuildId($lockedBuildId !== '' ? $lockedBuildId : null);
+        }
+        if (!$sharedStorage || array_key_exists('locked_version', $payload)) {
+            $instance->setLockedVersion($lockedVersion !== '' ? $lockedVersion : null);
+        }
         $this->entityManager->persist($instance);
 
         $schedule = $this->instanceScheduleRepository->findOneByInstanceAndAction($instance, \App\Module\Core\Domain\Enum\InstanceScheduleAction::Update);
-        if ($policy === InstanceUpdatePolicy::Auto) {
+        if ($updateAutomation && $policy === InstanceUpdatePolicy::Auto) {
             if ($schedule === null) {
                 $schedule = new \App\Module\Core\Domain\Entity\InstanceSchedule(
                     $instance,
@@ -537,7 +552,7 @@ final class InstanceApiController
                 $schedule->update(\App\Module\Core\Domain\Enum\InstanceScheduleAction::Update, $cronExpression, $timeZone, true);
             }
             $this->entityManager->persist($schedule);
-        } elseif ($schedule !== null) {
+        } elseif ($updateAutomation && $schedule !== null) {
             $schedule->update(\App\Module\Core\Domain\Enum\InstanceScheduleAction::Update, $schedule->getCronExpression(), $schedule->getTimeZone(), false);
             $this->entityManager->persist($schedule);
         }
@@ -576,6 +591,25 @@ final class InstanceApiController
         $actor = RequestActor::user($request);
         if (!$actor instanceof User || $actor->getType() !== UserType::Customer) {
             return new JsonResponse(['error' => $this->translator->trans('error_unauthorized')], JsonResponse::HTTP_UNAUTHORIZED);
+        }
+
+        $page = ApiReadPage::forToken($request);
+        if ($page !== null) {
+            $instances = $this->instanceRepository->findBy(['customer' => $actor], ['id' => 'DESC'], $page->limit + 1, $page->offset);
+            $rows = [];
+            foreach (array_slice($instances, 0, $page->limit) as $instance) {
+                $rows[] = [
+                    'id' => $instance->getId(),
+                    'name' => $instance->getServerName() ?? $instance->getTemplate()->getDisplayName(),
+                    'game_key' => $instance->getTemplate()->getGameKey(),
+                    'status' => $instance->getStatus()->value,
+                    'cpu_limit' => $instance->getCpuLimit(),
+                    'ram_limit' => $instance->getRamLimit(),
+                    'disk_limit' => $instance->getDiskLimit(),
+                ];
+            }
+
+            return new JsonResponse(['instances' => $rows, 'next_offset' => $page->nextOffset(count($instances))]);
         }
 
         $instances = $this->instanceRepository->findByCustomer($actor);

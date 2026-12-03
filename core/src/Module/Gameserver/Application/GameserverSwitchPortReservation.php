@@ -41,7 +41,7 @@ final readonly class GameserverSwitchPortReservation
         $currentWidth = count(MinecraftPortPlan::forInstance($instance));
         $needed = $currentWidth;
         foreach ($alternatives as $template) {
-            $needed = max($needed, GameserverSwitchCompatibility::requiredPortCount($template));
+            $needed = max($needed, GameserverSwitchCompatibility::requiredPortCount($template, $instance->getStorageMode()));
         }
         if ($quotedCount !== null && $needed > $quotedCount) {
             throw new \DomainException('customer_game_switch_ports');
@@ -71,7 +71,7 @@ final readonly class GameserverSwitchPortReservation
             }
             $templates = $currentWidth > 0 ? [$instance->getTemplate()] : [];
             foreach ($alternatives as $alternative) {
-                if (GameserverSwitchCompatibility::requiredPortCount($alternative) > 0) {
+                if (GameserverSwitchCompatibility::requiredPortCount($alternative, $instance->getStorageMode()) > 0) {
                     $templates[] = $alternative;
                 }
             }

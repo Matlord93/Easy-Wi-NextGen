@@ -2118,6 +2118,13 @@
               "type": "integer",
               "readonly": true
             },
+            "clientport": {
+              "label": "Client-Port",
+              "description": "Port für Client-Verbindungen. Im Shared-Tarif verwendet der Server die reservierte Portnummer.",
+              "category": "Netzwerk",
+              "type": "integer",
+              "readonly": true
+            },
             "disable3rdperson": {
               "label": "Dritte Person sperren",
               "description": "Deaktiviert die Third-Person-Sicht.",
@@ -5166,6 +5173,12 @@
               "write_key": "GameName",
               "addable": true
             },
+            "sandboxcode": {
+              "label": "Sandbox-Code",
+              "description": "Übernimmt die Spielregeln aus dem Sandbox-Menü von 7 Days to Die. Kopiere den dort erzeugten Code hier hinein.",
+              "category": "Spielregeln",
+              "type": "string"
+            },
             "gamedifficulty": {
               "label": "Schwierigkeit",
               "description": "Schwierigkeitsstufe der Gegner.",
@@ -5173,6 +5186,7 @@
               "type": "integer",
               "min": 0,
               "max": 5,
+              "legacy_sandbox_property": true,
               "write_key": "GameDifficulty",
               "addable": true
             },
@@ -5182,6 +5196,7 @@
               "category": "Welt",
               "type": "integer",
               "min": 1,
+              "legacy_sandbox_property": true,
               "write_key": "DayNightLength",
               "addable": true
             },
@@ -5192,6 +5207,7 @@
               "type": "integer",
               "min": 0,
               "max": 24,
+              "legacy_sandbox_property": true,
               "write_key": "DayLightLength",
               "addable": true
             },
@@ -5208,6 +5224,7 @@
               "category": "Spielregeln",
               "type": "integer",
               "min": 0,
+              "legacy_sandbox_property": true,
               "write_key": "LootAbundance",
               "addable": true
             },
@@ -5287,6 +5304,7 @@
               "category": "Spielregeln",
               "min": 0,
               "addable": true,
+              "legacy_sandbox_property": true,
               "write_key": "BloodMoonFrequency"
             },
             "bloodmoonrange": {
@@ -5296,6 +5314,7 @@
               "category": "Spielregeln",
               "min": 0,
               "addable": true,
+              "legacy_sandbox_property": true,
               "write_key": "BloodMoonRange"
             },
             "bloodmoonenemycount": {
@@ -5305,6 +5324,7 @@
               "category": "Spielregeln",
               "min": 0,
               "addable": true,
+              "legacy_sandbox_property": true,
               "write_key": "BloodMoonEnemyCount"
             },
             "maxspawnedzombies": {
@@ -5332,6 +5352,7 @@
               "category": "Spielregeln",
               "min": 0,
               "addable": true,
+              "legacy_sandbox_property": true,
               "write_key": "LootRespawnDays"
             },
             "landclaimsize": {
@@ -5376,6 +5397,7 @@
               "type": "boolean",
               "category": "Spielregeln",
               "addable": true,
+              "legacy_sandbox_property": true,
               "write_key": "EnemySpawnMode"
             },
             "airdropmarker": {
@@ -5384,6 +5406,7 @@
               "type": "boolean",
               "category": "Spielregeln",
               "addable": true,
+              "legacy_sandbox_property": true,
               "write_key": "AirDropMarker"
             }
           }
@@ -6027,7 +6050,9 @@
               "label": "Lizenzschlüssel",
               "description": "Vertraulicher Cfx.re-Lizenzschlüssel.",
               "category": "Sicherheit",
-              "type": "password"
+              "type": "password",
+              "addable": true,
+              "write_key": "sv_licenseKey"
             },
             "endpoint_add_tcp": {
               "label": "TCP-Adresse",

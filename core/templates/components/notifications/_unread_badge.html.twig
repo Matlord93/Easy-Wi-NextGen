@@ -1,0 +1,4 @@
+<span id="notification-badge" class="ng-icon-button__dot"
+    {% if count > 0 %}role="img" aria-label="{{ t('topbar_unread_notifications_aria', page_locale())|replace({'%count%': count}) }}"{% else %}hidden{% endif %}
+    {% if oob %}hx-swap-oob="true"{% endif %}
+></span>

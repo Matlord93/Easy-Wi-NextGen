@@ -1,0 +1,68 @@
+{% extends 'admin/base.html.twig' %}
+{% trans_default_domain 'webhooks' %}
+{% set activeNav = 'webhooks' %}
+{% set pageTitle = 'title'|trans %}
+{% set pageSubtitle = 'intro'|trans %}
+
+{% block content %}
+<div class="pm-edit-header">
+    <div><h1>{{ pageTitle }}</h1><p>{{ pageSubtitle }}</p></div>
+</div>
+{% if error %}<div class="ui-alert ui-alert--danger" role="alert">{{ error|trans }}</div>{% endif %}
+{% if saved %}<div class="ui-alert ui-alert--success" role="status">{{ 'saved'|trans }}</div>{% endif %}
+
+<section class="cust-panel">
+    <div class="cust-panel__head"><h2 class="cust-panel__title">{{ 'settings'|trans }}</h2></div>
+    <div class="cust-panel__body">
+        <form class="pm-form" method="post" action="{{ path('admin_webhooks_save') }}">
+            <input type="hidden" name="_token" value="{{ csrf_token(tokenId) }}">
+            <label><span><input type="checkbox" name="enabled" value="1" {% if enabled %}checked{% endif %}> {{ 'enabled'|trans }}</span></label>
+            <label>
+                {{ 'destination'|trans }}
+                <input class="form-input" type="password" inputmode="url" name="destination" maxlength="2048" autocomplete="off" placeholder="https://receiver.example/webhook">
+            </label>
+            <p>{{ (destinationSet ? 'destination_saved' : 'destination_hint')|trans }}</p>
+            <label>
+                {{ 'secret'|trans }}
+                <input class="form-input" type="password" name="shared_secret" minlength="32" maxlength="256" autocomplete="new-password">
+            </label>
+            <p>{{ (secretSet ? 'secret_saved' : 'secret_hint')|trans }}</p>
+            <fieldset>
+                <legend>{{ 'events'|trans }}</legend>
+                {% for event in events %}
+                    <label><span><input type="checkbox" name="events[]" value="{{ event }}" {% if event in selectedEvents %}checked{% endif %}> {{ event|trans }}</span></label>
+                {% endfor %}
+            </fieldset>
+            <div><button class="ui-button ui-button--primary" type="submit">{{ 'save'|trans }}</button></div>
+        </form>
+    </div>
+</section>
+<section class="cust-panel">
+    <div class="cust-panel__head"><h2 class="cust-panel__title">{{ 'deliveries'|trans }}</h2></div>
+    <div class="cust-panel__body overflow-x-auto">
+        {% if deliveries is empty %}
+            <p>{{ 'empty'|trans }}</p>
+        {% else %}
+            <table class="ui-table">
+                <thead><tr>
+                    {% for column in ['time', 'event', 'job', 'status', 'attempts', 'result'] %}
+                        <th scope="col">{{ ('column_' ~ column)|trans }}</th>
+                    {% endfor %}
+                </tr></thead>
+                <tbody>
+                    {% for row in deliveries %}
+                        <tr>
+                            <td>{{ row.created_at }}</td>
+                            <td>{{ row.event_name|trans }}</td>
+                            <td>{{ row.job_type }}<br><code>{{ row.id }}</code></td>
+                            <td>{{ ('status_' ~ row.status)|trans }}</td>
+                            <td>{{ row.attempts }}</td>
+                            <td>{{ row.outcome is null ? '—' : (row.outcome starts with 'http_' ? 'HTTP ' ~ row.outcome|slice(5) : ('outcome_' ~ row.outcome)|trans) }}</td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}

@@ -6,6 +6,7 @@ namespace App\Repository;
 
 use App\Module\Core\Domain\Entity\Agent;
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
+use Doctrine\ORM\QueryBuilder;
 use Doctrine\Persistence\ManagerRegistry;
 
 /**
@@ -28,12 +29,16 @@ final class AgentRepository extends ServiceEntityRepository implements AgentRepo
     #[\Override]
     public function findWithActiveHeartbeat(\DateTimeImmutable $now): array
     {
-        return EntityQueryResult::all($this->createQueryBuilder('agent')
-            ->where('agent.lastHeartbeatAt >= :cutoff')
-            ->andWhere('agent.status NOT IN (:inactive)')
-            ->setParameter('cutoff', $now->modify(sprintf('-%d seconds', Agent::ACTIVE_HEARTBEAT_TIMEOUT_SECONDS)), \Doctrine\DBAL\Types\Types::DATETIME_IMMUTABLE)
-            ->setParameter('inactive', [Agent::STATUS_REGISTERED, Agent::STATUS_DECOMMISSIONED])
+        return EntityQueryResult::all($this->activeHeartbeatQuery($now)
             ->orderBy('agent.name', 'ASC')->getQuery(), Agent::class);
+    }
+
+    #[\Override]
+    public function findIdsWithActiveHeartbeat(\DateTimeImmutable $now): array
+    {
+        $ids = $this->activeHeartbeatQuery($now)->select('agent.id')->getQuery()->getSingleColumnResult();
+
+        return array_values(array_filter($ids, 'is_string'));
     }
 
     #[\Override]
@@ -51,5 +56,14 @@ final class AgentRepository extends ServiceEntityRepository implements AgentRepo
         $degraded = MetricSampleRow::integer($row['degraded'] ?? 0);
 
         return ['total' => $total, 'online' => $online, 'degraded' => $degraded, 'offline' => $total - $online - $degraded];
+    }
+
+    private function activeHeartbeatQuery(\DateTimeImmutable $now): QueryBuilder
+    {
+        return $this->createQueryBuilder('agent')
+            ->where('agent.lastHeartbeatAt >= :cutoff')
+            ->andWhere('agent.status NOT IN (:inactive)')
+            ->setParameter('cutoff', $now->modify(sprintf('-%d seconds', Agent::ACTIVE_HEARTBEAT_TIMEOUT_SECONDS)), \Doctrine\DBAL\Types\Types::DATETIME_IMMUTABLE)
+            ->setParameter('inactive', [Agent::STATUS_REGISTERED, Agent::STATUS_DECOMMISSIONED]);
     }
 }

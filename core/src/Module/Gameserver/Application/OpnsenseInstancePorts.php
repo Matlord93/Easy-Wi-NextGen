@@ -38,7 +38,13 @@ final readonly class OpnsenseInstancePorts
                 }
             }
 
-            return $ports;
+            $ports = MinecraftPortPlan::withHl2dmRcon($instance->getTemplate(), $ports);
+            $ports = SquadSharedConfiguration::withAdditionalProtocols($instance, $ports);
+            $ports = ConanEnhancedSharedConfiguration::withModDownloadPort($instance, $ports);
+            $ports = FiveMSharedConfiguration::withTcpEndpoint($instance, $ports);
+            $ports = WindroseSharedConfiguration::withTcpGamePort($instance, $ports);
+
+            return ArkSharedConfiguration::withPeerPort($instance, SatisfactoryPorts::withTcpServices($instance, $ports));
         }
 
         $block = $this->blocks->findByInstance($instance);
@@ -47,8 +53,8 @@ final readonly class OpnsenseInstancePorts
             return [];
         }
 
-        $definitions = MinecraftPortPlan::forInstance($instance);
         $ports = $block->getPorts();
+        $definitions = MinecraftPortPlan::forInstance($instance, count($ports));
         if (count($ports) < count($definitions)) {
             return [];
         }
@@ -63,7 +69,14 @@ final readonly class OpnsenseInstancePorts
         }
 
         $template = $instance->getTemplate();
+        $reservations = MinecraftPortPlan::withBedrockSignaling($template, $reservations);
+        $reservations = MinecraftPortPlan::withHl2dmRcon($template, $reservations);
+        $reservations = SevenDaysToDiePorts::withTcpServices($template, $reservations, $instance->getStorageMode());
+        $reservations = SquadSharedConfiguration::withAdditionalProtocols($instance, $reservations);
+        $reservations = ConanEnhancedSharedConfiguration::withModDownloadPort($instance, $reservations);
+        $reservations = FiveMSharedConfiguration::withTcpEndpoint($instance, $reservations);
+        $reservations = WindroseSharedConfiguration::withTcpGamePort($instance, $reservations);
 
-        return SevenDaysToDiePorts::withTcpServices($template, MinecraftPortPlan::withBedrockSignaling($template, $reservations));
+        return ArkSharedConfiguration::withPeerPort($instance, SatisfactoryPorts::withTcpServices($instance, $reservations));
     }
 }

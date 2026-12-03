@@ -9,19 +9,78 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"easywi/agent/internal/fileapi"
 	"easywi/agent/internal/jobs"
+	"easywi/agent/internal/liveconsole"
 )
 
 type nopReadCloser struct{ io.Reader }
 
 func (n nopReadCloser) Close() error { return nil }
+
+func TestLiveConsoleJournalViewersShareOneInstanceReader(t *testing.T) {
+	m := newConsoleSessionManager(time.Minute)
+	var starts atomic.Int32
+	m.start = func(ctx context.Context, unit string) (*startedJournalStream, error) {
+		if unit != "gs-213" {
+			t.Errorf("unexpected console unit %q", unit)
+		}
+		starts.Add(1)
+		r, w := io.Pipe()
+		stop := context.AfterFunc(ctx, func() { _ = w.Close() })
+		go func() { _, _ = io.WriteString(w, "starting the game\n") }()
+		return &startedJournalStream{
+			stdout: r, stderr: io.NopCloser(strings.NewReader("")),
+			wait: func() error { stop(); return r.Close() },
+		}, nil
+	}
+	defer m.stopAll()
+	open := func() (net.Conn, *json.Decoder) {
+		t.Helper()
+		conn, err := m.openOutput(t.Context(), "213")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+		if err := json.NewEncoder(conn).Encode(liveconsole.Resume{}); err != nil {
+			t.Fatal(err)
+		}
+		return conn, json.NewDecoder(conn)
+	}
+	first, a := open()
+	second, b := open()
+	defer func() { _ = first.Close(); _ = second.Close() }()
+
+	var sessions []string
+	for _, dec := range []*json.Decoder{a, b} {
+		var hello liveconsole.Frame
+		if err := dec.Decode(&hello); err != nil || hello.Instance != "213" || hello.Status != "connected" {
+			t.Fatalf("unexpected console handshake: %+v (%v)", hello, err)
+		}
+		sessions = append(sessions, hello.Session)
+		for {
+			var f liveconsole.Frame
+			if err := dec.Decode(&f); err != nil {
+				t.Fatal(err)
+			}
+			if string(f.Data) == "starting the game\n" {
+				break
+			}
+		}
+	}
+	if starts.Load() != 1 || sessions[0] != sessions[1] {
+		t.Fatalf("journal started %d times, sessions %v", starts.Load(), sessions)
+	}
+}
 
 func TestConsoleCursorNoDuplicatesAcrossReconnect(t *testing.T) {
 	s := &consoleSession{sessionID: "sess1", buffer: []consoleLine{{ID: 1, Stream: "journal", Text: "one"}, {ID: 2, Stream: "journal", Text: "two"}}, running: true}
@@ -98,6 +157,53 @@ func TestJournalReconnectEmitsSingleMetaEvent(t *testing.T) {
 	}
 	if reconnectCount != 1 {
 		t.Fatalf("expected exactly one reconnect meta event, got %d", reconnectCount)
+	}
+}
+
+func TestConsoleCancellationWaitsForTheExistingJournalWaiter(t *testing.T) {
+	originalStart := startJournalStream
+	t.Cleanup(func() { startJournalStream = originalStart })
+	waitStarted := make(chan struct{})
+	finishWait := make(chan struct{})
+	var calls atomic.Int32
+	startJournalStream = func(context.Context, string) (*startedJournalStream, error) {
+		return &startedJournalStream{
+			stdout: nopReadCloser{strings.NewReader("")},
+			stderr: nopReadCloser{strings.NewReader("")},
+			wait: func() error {
+				if calls.Add(1) == 1 {
+					close(waitStarted)
+					<-finishWait
+				}
+				return nil
+			},
+		}, nil
+	}
+
+	session := &consoleSession{unitName: "gs-1", done: make(chan struct{})}
+	session.ctx, session.cancel = context.WithCancel(context.Background())
+	defer session.cancel()
+	go session.run()
+	select {
+	case <-waitStarted:
+	case <-time.After(time.Second):
+		close(finishWait)
+		t.Fatal("journal waiter did not start")
+	}
+	session.cancel()
+	select {
+	case <-session.done:
+		t.Error("session closed before its journal waiter finished")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(finishWait)
+	select {
+	case <-session.done:
+	case <-time.After(time.Second):
+		t.Fatal("session did not close when its journal waiter finished")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("journal process was waited on %d times", got)
 	}
 }
 

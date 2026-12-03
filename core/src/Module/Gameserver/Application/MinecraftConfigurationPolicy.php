@@ -14,6 +14,13 @@ final class MinecraftConfigurationPolicy
 {
     public static function assertEditable(Instance $instance, string $path, string $previous, string $content, bool $allowSlotChange = false): void
     {
+        if (SquadSharedConfiguration::managesRconFile($instance, $path)) {
+            if (self::squadRconNetworkEntries($previous) !== self::squadRconNetworkEntries($content)) {
+                throw new \InvalidArgumentException('Die IP-Adresse und der RCON-Port werden vom Panel verwaltet.');
+            }
+
+            return;
+        }
         $extension = strtolower(pathinfo($path, PATHINFO_EXTENSION));
         $format = GameSetupProfiles::format($instance->getTemplate()->getGameKey(), $path) ?? match ($extension) {'cfg', 'conf' => 'convar', default => $extension};
         if (in_array($format, ['properties','ini','convar','json','jsonc','yaml','yml','xml','unreal','assignment','flat','fivem'], true)) {
@@ -73,5 +80,23 @@ final class MinecraftConfigurationPolicy
                 throw new \InvalidArgumentException('Proxy listeners and ports are managed by the panel.');
             }
         }
+    }
+
+    /** @return array<string, list<array{string, string}>> */
+    private static function squadRconNetworkEntries(string $content): array
+    {
+        $network = [];
+        // Check every assignment, even when the file repeats a managed key.
+        foreach (preg_split('/\r\n|\n|\r/', $content) ?: [] as $line) {
+            foreach (GameConfigDocument::values($line, 'ini') as $key => $value) {
+                $name = strtolower($key);
+                if ($name === 'ip' || $name === 'port') {
+                    $network[$name][] = [$key, $value];
+                }
+            }
+        }
+        ksort($network);
+
+        return $network;
     }
 }

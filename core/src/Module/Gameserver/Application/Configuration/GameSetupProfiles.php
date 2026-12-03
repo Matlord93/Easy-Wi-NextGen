@@ -7,10 +7,25 @@ namespace App\Module\Gameserver\Application\Configuration;
 use App\Infrastructure\Config\JsonMap;
 use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Core\Domain\Entity\Template;
+use App\Module\Gameserver\Application\ArkSharedConfiguration;
+use App\Module\Gameserver\Application\BohemiaSharedConfiguration;
+use App\Module\Gameserver\Application\ConanEnhancedSharedConfiguration;
+use App\Module\Gameserver\Application\FiveMSharedConfiguration;
+use App\Module\Gameserver\Application\HytaleSharedConfiguration;
+use App\Module\Gameserver\Application\OfficialArchiveGameConfiguration;
+use App\Module\Gameserver\Application\WineSharedConfiguration;
+use App\Module\Gameserver\Application\SatisfactoryPorts;
+use App\Module\Gameserver\Application\SevenDaysToDiePorts;
+use App\Module\Gameserver\Application\SquadSharedConfiguration;
+use App\Module\Gameserver\Application\WindroseSharedConfiguration;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 
 /** Built-in descriptions are scoped to a game and a real configuration file. */
 final class GameSetupProfiles
 {
+    public const string PALWORLD_START = '{{INSTANCE_DIR}}/PalServer.sh -useperfthreads -NoAsyncLoadingThread -UseMultithreadForDS -port {{PORT_GAME}} -queryport {{PORT_QUERY}} -servername "{{SERVER_NAME}}" -serverpassword "{{SERVER_PASSWORD}}"';
+    private const string PROJECT_ZOMBOID_START = '{{INSTANCE_DIR}}/start-server.sh -servername "{{SERVER_NAME}}" -adminpassword "{{ADMIN_PASSWORD}}"';
+
     /** @return list<string> */
     public static function configurationPaths(string $gameKey, string $path): array
     {
@@ -44,13 +59,142 @@ final class GameSetupProfiles
         return array_replace(SourceServerSetup::defaults($instance), ValheimServerSetup::defaults($instance));
     }
 
-    public static function startupParameters(Instance $instance): string
+    /** @param list<array{role: string, protocol: string, port: int}> $reservations */
+    public static function startupParameters(Instance $instance, array $reservations = []): string
     {
         $parameters = SourceServerSetup::parameters($instance);
+        $template = $instance->getTemplate();
+        if ($template->getGameKey() === 'dayz' && $template->getSteamAppId() === 223350
+            && trim($parameters) === '{{INSTANCE_DIR}}/DayZServer_x64 -config=serverDZ.cfg -port={{PORT_GAME}}') {
+            $parameters = '{{INSTANCE_DIR}}/DayZServer -config=serverDZ.cfg -port={{PORT_GAME}}';
+        }
         $parameters = ValheimServerSetup::parameters($instance, $parameters);
         $parameters = VRisingHostConfiguration::parameters($instance, $parameters);
+        $parameters = VRisingWineConfiguration::startupParameters($instance, $parameters);
+        $parameters = self::sharedDepotStartupParameters($instance, $parameters, $reservations);
 
         return self::startParams($instance->getTemplate()->getGameKey(), $parameters, $instance->getCurrentSlots());
+    }
+
+    /** @param list<array{role: string, protocol: string, port: int}> $reservations */
+    public static function sharedDepotStartupParameters(Instance $instance, string $parameters, array $reservations = []): string
+    {
+        if (BohemiaSharedConfiguration::usesManagedStartup($instance)) {
+            return BohemiaSharedConfiguration::startupParameters($instance);
+        }
+        if (SatisfactoryPorts::usesManagedPorts($instance)) {
+            if ($instance->getStorageMode() === GameserverStorageMode::Shared) {
+                // Attach the engine directly so the agent's interrupt reaches it through the service wrapper.
+                return 'exec /bin/sh -c \'handler="${1%/*}/crashpad_handler"; if [ -f "$handler" ] && [ ! -L "$handler" ] && [ ! -x "$handler" ]; then chmod u+x -- "$handler"; fi; exec "$@"\''
+                    .' sh {{arg:INSTANCE_DIR}}/Engine/Binaries/Linux/FactoryServer-Linux-Shipping FactoryGame -log -unattended -Port={{PORT_GAME}} -ReliablePort={{PORT_QUERY}}';
+            }
+
+            return 'exec /bin/sh {{arg:INSTANCE_DIR}}/FactoryServer.sh -log -unattended -Port={{PORT_GAME}} -ReliablePort={{PORT_QUERY}}';
+        }
+        $parameters = ArkSharedConfiguration::startupParameters($instance, $parameters);
+        if (SquadSharedConfiguration::usesManagedPorts($instance, $reservations)) {
+            return SquadSharedConfiguration::startupParameters($instance);
+        }
+        $parameters = SquadSharedConfiguration::legacyStartupParameters($instance, $parameters);
+        $parameters = ConanEnhancedSharedConfiguration::startupParameters($instance, $parameters);
+        if (WindroseSharedConfiguration::usesManagedStartup($instance)) {
+            return WindroseSharedConfiguration::startupParameters();
+        }
+
+        $parameters = WindroseSharedConfiguration::wineStartupParameters($instance, $parameters);
+        $parameters = WineSharedConfiguration::startupParameters($instance, $parameters);
+        $template = $instance->getTemplate();
+        if ($template->getGameKey() === 'palworld' && $template->getSteamAppId() === 2394010
+            && trim($parameters) === self::PALWORLD_START) {
+            // Older caches may only contain the SteamCMD SDK. Palworld applies names and passwords from its instance INI.
+            $prepare = <<<'SH'
+                cd -- {{arg:INSTANCE_DIR}} || exit
+                publish_missing() {
+                    destination=$1
+                    shift
+                    if [ -e "$destination" ] || [ -L "$destination" ]; then
+                        return 0
+                    fi
+                    mkdir -p -- "${destination%/*}" || return
+                    tmp=$(mktemp "$destination.easywi.XXXXXX") || return
+                    trap 'rm -f -- "$tmp"' 0
+                    "$@" "$tmp" || return
+                    if ! ln -T -- "$tmp" "$destination" 2>/dev/null && [ ! -e "$destination" ] && [ ! -L "$destination" ]; then
+                        printf 'Could not publish %s\n' "$destination" >&2
+                        return 1
+                    fi
+                    rm -f -- "$tmp" || return
+                    trap - 0
+                }
+                ini_string() {
+                    printf '%s' "$1" | tr '\r\n' '  ' | sed 's/[\\"]/\\&/g'
+                }
+                initial_settings() {
+                    name=$(ini_string "$1") || return
+                    password=$(ini_string "$2") || return
+                    printf '[/Script/Pal.PalGameWorldSettings]\nOptionSettings=(ServerName="%s",ServerPassword="%s",ServerPlayerMaxNum=%s)\n' \
+                        "$name" "$password" "$3" > "$4"
+                }
+                fallback=.steam/sdk64/steamclient.so
+                if [ ! -f linux64/steamclient.so ] && [ -f "$fallback" ] && [ ! -L "$fallback" ]; then
+                    publish_missing Pal/Binaries/Linux/steamclient.so cp --reflink=auto -- "$fallback" || exit
+                fi
+                SH;
+            $slots = $instance->getCurrentSlots();
+            $initialize = 'publish_missing Pal/Saved/Config/LinuxServer/PalWorldSettings.ini initial_settings {{arg:SERVER_NAME}} {{arg:SERVER_PASSWORD}} '.$slots.' || exit';
+
+            return $prepare."\n".$initialize."\n".str_replace(
+                ['{{INSTANCE_DIR}}/PalServer.sh', '-port ', '-queryport ', ' -servername "{{SERVER_NAME}}" -serverpassword "{{SERVER_PASSWORD}}"'],
+                ['exec /bin/sh ./PalServer.sh', '-port=', '-queryport=', ''],
+                trim($parameters),
+            ).' -players='.$slots;
+        }
+        $sevenDaysStart = SevenDaysToDiePorts::startupParameters($template, $instance->getStorageMode(), $parameters);
+        if ($sevenDaysStart !== null) {
+            return $sevenDaysStart;
+        }
+        if ($instance->getStorageMode() !== GameserverStorageMode::Shared) {
+            return $parameters;
+        }
+
+        if (FiveMSharedConfiguration::usesManagedStartup($instance)) {
+            return FiveMSharedConfiguration::startupParameters();
+        }
+        if ($template->getGameKey() === 'hytale') {
+            return HytaleSharedConfiguration::startupParameters($instance, $parameters);
+        }
+
+        if ($template->getGameKey() === 'valheim' && $template->getSteamAppId() === 896660
+            && trim($template->getStartParams()) === ValheimServerSetup::STOCK_LINUX_START) {
+            $parameters = str_replace(
+                ['{{INSTANCE_DIR}}/valheim_server.x86_64', '"{{SERVER_NAME}}"', '"{{WORLD_NAME}}"', '"{{SERVER_PASSWORD}}"'],
+                ['{{arg:INSTANCE_DIR}}/valheim_server.x86_64', '{{arg:SERVER_NAME}}', '{{arg:WORLD_NAME}}', '{{depot-password:SERVER_PASSWORD}}'],
+                trim($parameters),
+            );
+            // SteamCMD's installed SDK supports the interface requested by the current game build.
+            return 'SteamAppId=892970 LD_LIBRARY_PATH=./.steam/sdk64:./linux64:./docker exec '.$parameters
+                .' -nographics -batchmode -savedir {{arg:INSTANCE_DIR}}/.config/unity3d/IronGate/Valheim';
+        }
+
+        if ($template->getGameKey() === 'project_zomboid' && $template->getSteamAppId() === 380870
+            && trim($parameters) === self::PROJECT_ZOMBOID_START) {
+            // The vendor wrapper splits its own path and masks the server's exit status.
+            return <<<'SH'
+                cd -- {{arg:INSTANCE_DIR}} || exit
+                if ! ./jre64/bin/java -version >/dev/null 2>&1; then
+                    printf '%s\n' 'The bundled Project Zomboid Java could not start.' >&2
+                    exit 1
+                fi
+                export PATH="$PWD/jre64/bin:$PATH"
+                export LD_LIBRARY_PATH="./linux64:.:./jre64/lib:./jre64/lib/amd64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+                if [ -f ./jre64/lib/libjsig.so ]; then
+                    export LD_PRELOAD="${LD_PRELOAD:+$LD_PRELOAD:}./jre64/lib/libjsig.so"
+                fi
+                exec ./ProjectZomboid64 -servername server -adminpassword {{depot-password:ADMIN_PASSWORD}} -port {{PORT_GAME}} -udpport {{PORT_QUERY}} -cachedir={{arg:INSTANCE_DIR}}/Zomboid
+                SH;
+        }
+
+        return OfficialArchiveGameConfiguration::startupParameters($instance, $parameters);
     }
 
     /** @var array<string,mixed>|null */

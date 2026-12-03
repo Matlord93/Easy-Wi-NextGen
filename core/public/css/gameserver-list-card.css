@@ -101,7 +101,7 @@
     --badge-color: var(--ng-danger);
 }
 
-.gs-overview-card__badge:is([data-state="provisioning"], [data-query-state="lan"]) {
+.gs-overview-card__badge:is([data-state="provisioning"], [data-query-state="lan"], [data-query-state="unreachable"]) {
     --badge-color: var(--ng-info);
 }
 

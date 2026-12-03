@@ -31,6 +31,8 @@ func handleServerStatusCheck(job jobs.Job) (jobs.Result, func() error) {
 
 	startedAt := time.Now()
 	switch queryType {
+	case satisfactoryQueryProtocol:
+		return satisfactoryQueryResult(job.ID, ip, port), nil
 	case "a2s", "steam_a2s", "source", "source1", "source2", "valve", "steam":
 		data, err := queryA2S(ip, port)
 		return serverStatusQueryResult(job.ID, "source", startedAt, data, err), nil

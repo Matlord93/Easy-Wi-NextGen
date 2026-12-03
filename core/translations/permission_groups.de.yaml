@@ -1,0 +1,170 @@
+title: Berechtigungsgruppen
+intro: Lege Gruppen mit eigenen Berechtigungskombinationen an und weise sie Mitarbeiterkonten zu.
+users: Benutzerverwaltung
+existing_groups: Vorhandene Gruppen
+create_group: Gruppe anlegen
+group_name: Gruppenname
+permissions_hint: Das Antworten auf Tickets und das Ändern des Ticketstatus schließen das Leserecht für Tickets ein.
+permission_group.support: Support
+permission_group.servers: Serverdienste
+permission_group.hosting: Hosting
+permission_group.commerce: Shop und Abrechnung
+permission_group.operations: Betrieb und Protokolle
+'permission.tickets.read': Tickets lesen
+'permission.tickets.reply': Auf Tickets antworten und interne Notizen hinzufügen
+'permission.tickets.status': Ticketstatus ändern
+'permission.metrics.read': Systemmetriken ansehen
+'permission.audit.read': Audit-Übersicht ansehen
+'permission.jobs.read': Auftragsstatus ansehen
+'permission.games.inventory.read': Gameserver-Bestand ansehen
+'permission.webspaces.inventory.read': Webspace-Bestand ansehen
+'permission.mail.inventory.read': Postfächer ansehen
+'permission.database.inventory.read': Datenbank-Bestand ansehen
+'permission.kvm.inventory.read': KVM-VM-Zuweisungen ansehen
+'permission.proxmox.inventory.read': Proxmox-Gastzuweisungen ansehen
+'permission.teamspeak3.inventory.read': TeamSpeak-3-Bestand ansehen
+'permission.teamspeak6.inventory.read': TeamSpeak-6-Bestand ansehen
+'permission.dns.inventory.read': DNS-Bestand ansehen
+'permission.shop.products.inventory.read': Shop-Produkte ansehen
+'permission.shop.orders.inventory.read': Shop-Bestellungen ansehen
+'permission.shop.contracts.inventory.read': Mietverträge ansehen
+'permission.billing.invoices.inventory.read': Rechnungsübersicht ansehen
+'permission.agents.inventory.read': Agentenbestand ansehen
+'permission.ports.pools.inventory.read': Portpools ansehen
+'permission.backups.inventory.read': Sicherungsläufe ansehen
+permission_count: '{0} Keine Rechte|{1} Ein Recht|]1,Inf[ %count% Rechte'
+group_count: '{0} Keine Gruppen|{1} Eine Gruppe|]1,Inf[ %count% Gruppen'
+save_group: Gruppe speichern
+delete_group: Gruppe löschen
+delete_hint: Beim Löschen werden auch alle Zuweisungen dieser Gruppe entfernt.
+no_groups: Es wurden noch keine Berechtigungsgruppen angelegt.
+members: Mitarbeiterkonten
+no_members: Lege in der Benutzerverwaltung ein Mitarbeiterkonto mit Gruppenrechten an.
+members_need_groups: Lege zuerst eine Gruppe an, um sie Mitarbeiterkonten zuzuweisen.
+member_hint: Berechtigungen aus mehreren Gruppen gelten gemeinsam. Entferne alle Häkchen, um sämtliche Gruppenzuweisungen eines Kontos aufzuheben.
+selected_groups: Zugewiesene Gruppen
+save_membership: Zuweisung speichern
+group_created: Berechtigungsgruppe angelegt.
+group_updated: Berechtigungsgruppe gespeichert.
+group_deleted: Berechtigungsgruppe und ihre Zuweisungen gelöscht.
+membership_updated: Gruppenzuweisungen gespeichert.
+invalid_token: Die Formularsitzung ist abgelaufen. Lade die Seite neu und versuche es erneut.
+invalid_group_name: Gib einen Gruppennamen mit 1 bis 100 Zeichen an.
+duplicate_group: Eine Berechtigungsgruppe mit diesem Namen existiert bereits.
+group_not_found: Diese Berechtigungsgruppe wurde nicht gefunden.
+invalid_permissions: Die Auswahl enthält ein ungültiges Recht.
+staff_not_found: Dieses Mitarbeiterkonto wurde nicht gefunden oder unterstützt keine Gruppenzuweisungen.
+invalid_membership: Die Auswahl enthält eine ungültige Berechtigungsgruppe.
+staff_home.title: Mitarbeiterbereich
+staff_home.intro: Wähle einen freigegebenen Bereich.
+staff_home.empty: Dein Konto hat aktuell keine Gruppenrechte für einen Bereich.
+inventory.title.webspaces: Webspaces
+inventory.title.mailboxes: Postfächer
+inventory.title.databases: Datenbanken
+inventory.title.kvm_assignments: KVM-VM-Zuweisungen
+inventory.title.proxmox_assignments: Proxmox-Gastzuweisungen
+inventory.title.teamspeak3: TeamSpeak 3
+inventory.title.teamspeak6: TeamSpeak 6
+inventory.title.dns_records: DNS-Bestand
+inventory.title.shop_products: Shop-Produkte
+inventory.title.shop_orders: Shop-Bestellungen
+inventory.title.rental_contracts: Mietverträge
+inventory.title.billing_invoices: Rechnungsübersicht
+inventory.title.agents: Agentenbestand
+inventory.title.port_pools: Portpools
+inventory.title.backups: Sicherungsläufe
+inventory.column.id: ID
+inventory.column.domain: Domain
+inventory.column.php_version: PHP-Version
+inventory.column.status: Status
+inventory.column.quota_mib: Speicherquote (MiB)
+inventory.column.address: Postfachadresse
+inventory.column.quota: Kontingent (MB)
+inventory.column.enabled: Status
+inventory.column.name: Name
+inventory.column.engine: Datenbank-Engine
+inventory.column.vm_uuid: VM-UUID
+inventory.column.vm_id: Gast-ID
+inventory.column.host: Hostname
+inventory.column.cluster: Cluster
+inventory.column.kind: Typ
+inventory.column.assigned_at: Zugewiesen am
+inventory.column.deployment: Bereitstellungsart
+inventory.column.slots: Slots
+inventory.column.record_type: Eintragstyp
+inventory.column.ttl_seconds: TTL (Sekunden)
+inventory.column.category: Kategorie
+inventory.column.product: Produkt
+inventory.column.created_at: Erstellt am
+inventory.column.number: Rechnungsnummer
+inventory.column.invoice_status: Status
+inventory.column.due_date: Fällig am
+inventory.column.gross_cents: Gesamtbetrag
+inventory.column.due_cents: Offener Betrag
+inventory.column.currency: Währung
+inventory.column.agent_version: Gespeicherte Version
+inventory.column.agent: Agent
+inventory.column.last_heartbeat: Letzter Heartbeat
+inventory.column.start_port: Erster Port
+inventory.column.end_port: Letzter Port
+inventory.column.resource_type: Ressourcentyp
+inventory.column.size_bytes: Größe
+inventory.column.completed_at: Beendet am
+inventory.empty: Keine Einträge auf dieser Seite.
+inventory.enabled: Aktiviert
+inventory.disabled: Deaktiviert
+inventory.unknown: Unbekannt
+inventory.kind.qemu: Virtuelle Maschine (QEMU)
+inventory.kind.lxc: LXC-Container
+inventory.kind.gameserver: Gameserver
+inventory.kind.teamspeak3: TeamSpeak 3
+inventory.kind.teamspeak6: TeamSpeak 6
+inventory.kind.kvm: KVM
+inventory.kind.proxmox: Proxmox
+inventory.kind.webspace: Webspace
+inventory.kind.domain: Domain
+inventory.deployment.standalone: Eigenständige Instanz
+inventory.deployment.virtual: Virtueller Server
+inventory.status.active: Aktiv
+inventory.status.suspended: Gesperrt
+inventory.status.pending: Bereitstellung ausstehend
+inventory.status.provisioned: Bereitgestellt
+inventory.status.failed: Bereitstellung fehlgeschlagen
+inventory.status.rotation_pending: Passwortwechsel ausstehend
+inventory.status.rotation_succeeded: Passwort geändert
+inventory.status.rotation_failed: Passwortwechsel fehlgeschlagen
+inventory.status.delete_pending: Löschung ausstehend
+inventory.status.delete_failed: Löschung fehlgeschlagen
+inventory.status.online: Online
+inventory.status.offline: Offline
+inventory.status.planned: Geplant
+inventory.status.provisioning: Wird bereitgestellt
+inventory.status.deleting: Wird gelöscht
+inventory.status.deleted: Gelöscht
+inventory.status.error: Fehler
+inventory.status.missing: Nicht gefunden
+inventory.status.external: Extern
+inventory.status.unknown: Unbekannt
+inventory.order_status.pending: Ausstehend
+inventory.order_status.cancelled: Storniert
+inventory.order_status.provisioned: Bereitgestellt
+inventory.order_status.failed: Fehlgeschlagen
+inventory.contract_status.pending: Ausstehend
+inventory.contract_status.provisioning: Wird bereitgestellt
+inventory.contract_status.active: Aktiv
+inventory.contract_status.stopping: Wird beendet
+inventory.contract_status.ended: Beendet
+inventory.invoice_status.draft: Entwurf
+inventory.invoice_status.open: Offen
+inventory.invoice_status.past_due: Überfällig
+inventory.invoice_status.paid: Bezahlt
+inventory.invoice_status.cancelled: Storniert
+inventory.resource_type.webspace: Webspace
+inventory.resource_type.database: Datenbank
+inventory.resource_type.mailbox: Postfach
+inventory.resource_type.game: Gameserver
+inventory.resource_type.ts3: TeamSpeak 3
+inventory.backup_status.queued: Eingereiht
+inventory.backup_status.running: Läuft
+inventory.backup_status.succeeded: Erfolgreich
+inventory.backup_status.failed: Fehlgeschlagen

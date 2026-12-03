@@ -111,6 +111,13 @@ func TestWrapperStreamsImmediatelyAndKeepsGameAfterViewerLeaves(t *testing.T) {
 		}
 	}
 	send("quit")
+	for !strings.Contains(received, "bye") {
+		var f Frame
+		if err := dec.Decode(&f); err != nil {
+			t.Fatalf("final game output missing: %v (%q)", err, received)
+		}
+		received += string(f.Data)
+	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	select {

@@ -7,6 +7,7 @@ namespace App\Module\PanelAdmin\UI\Controller\Admin;
 use App\Infrastructure\Config\ScalarValue;
 
 use App\Infrastructure\Doctrine\EntityIdentifier;
+use App\Infrastructure\Http\ApiReadPage;
 use App\Infrastructure\Http\RequestActor;
 
 use App\Module\Core\Application\AuditLoggerInterface;
@@ -19,6 +20,7 @@ use App\Module\Core\Domain\Entity\Mailbox;
 use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Entity\Webspace;
 use App\Module\Core\Domain\Enum\UserType;
+use App\Module\PanelAdmin\UI\StaffInventoryView;
 use App\Module\Ports\Infrastructure\Repository\PortPoolRepositoryInterface;
 use App\Repository\AgentRepositoryInterface;
 use App\Repository\DomainRepositoryInterface;
@@ -57,17 +59,51 @@ final class AdminWebspaceController
         private readonly MailPasswordHasher $mailPasswordHasher,
         private readonly Environment $twig,
         private readonly TranslatorInterface $translator,
+        private readonly StaffInventoryView $staffInventoryView,
     ) {
     }
 
     #[Route(path: '', name: 'admin_webspaces', methods: ['GET'])]
     public function index(Request $request): Response
     {
-        if (!$this->isAdmin($request)) {
+        $actor = RequestActor::panelAdmin($request);
+        if ($actor === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
+        }
+        if ($actor->getType() === UserType::AdminStaff) {
+            return $this->staffInventory($request);
         }
 
         return $this->renderPage($request);
+    }
+
+    private function staffInventory(Request $request): Response
+    {
+        $page = ApiReadPage::fromRequest($request);
+        /** @var list<array<string, scalar|null>> $rows */
+        $rows = $this->webspaceRepository->createQueryBuilder('webspace')
+            ->select(
+                'webspace.id AS id',
+                'webspace.domain AS domain',
+                'webspace.phpVersion AS php_version',
+                'webspace.status AS status',
+                'webspace.quota AS quota',
+            )
+            ->where('webspace.status != :deletedStatus')
+            ->setParameter('deletedStatus', Webspace::STATUS_DELETED)
+            ->orderBy('webspace.id', 'DESC')
+            ->setFirstResult($page->offset)
+            ->setMaxResults($page->limit + 1)
+            ->getQuery()
+            ->getScalarResult();
+
+        return $this->staffInventoryView->render('admin_webspaces', 'webspaces', 'inventory.title.webspaces', [
+            'id' => 'inventory.column.id',
+            'domain' => 'inventory.column.domain',
+            'php_version' => 'inventory.column.php_version',
+            'status' => 'inventory.column.status',
+            'quota' => 'inventory.column.quota_mib',
+        ], $rows, $page);
     }
 
     #[Route(path: '', name: 'admin_webspaces_create', methods: ['POST'])]
@@ -611,13 +647,6 @@ final class AdminWebspaceController
             'ssl_expires_at' => $domain->getSslExpiresAt(),
             'mail_enabled' => $domain->hasMailCapability(),
         ];
-    }
-
-    private function isAdmin(Request $request): bool
-    {
-        $actor = RequestActor::user($request);
-
-        return $actor instanceof User && $actor->isAdmin();
     }
 
     private function assignPort(\App\Module\Core\Domain\Entity\Agent $node): ?int

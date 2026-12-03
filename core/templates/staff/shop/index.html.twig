@@ -1,0 +1,29 @@
+{% extends 'staff/shop/base.html.twig' %}
+{% block content %}
+    {% set locale = page_locale() %}
+    <header class="pm-page-head"><div><h1>{{ t('shop_staff_catalog', locale) }}</h1><p>{{ site.host }}</p></div></header>
+    <section class="shop-product-list" aria-label="{{ t('shop_staff_catalog', locale) }}">
+        {% for product in products %}
+            <article class="shop-product-row" data-staff-shop-product="{{ product.id }}">
+                <div>
+                    <p class="shop-eyebrow">{{ product.category.name }}</p>
+                    <h2>{{ product.name }}</h2>
+                    {% if product.description %}<p>{{ product.description }}</p>{% endif %}
+                </div>
+                <div>
+                    <p>{{ (product.priceMonthlyCents / 100)|number_format(2, ',', '.') }} {{ currency }} · {{ t(product.kind.value == 'domain' ? 'shop_staff_domain_period' : 'shop_staff_month_period', locale) }}</p>
+                    <p>{{ t(product.active ? 'shop_staff_active' : 'shop_staff_inactive', locale) }}</p>
+                </div>
+                {% if canEdit %}<a class="ui-button" href="{{ path('shop_staff_catalog_edit', {id: product.id}) }}">{{ t('edit', locale) }}</a>{% endif %}
+            </article>
+        {% else %}
+            <p class="shop-empty">{{ t('shop_staff_no_products', locale) }}</p>
+        {% endfor %}
+    </section>
+    {% if page > 1 or more %}
+        <nav class="shop-pagination" aria-label="{{ t('shop_staff_catalog', locale) }}">
+            {% if page > 1 %}<a href="{{ path('shop_staff_catalog', {page: page - 1}) }}">{{ t('shop_staff_previous', locale) }}</a>{% endif %}
+            {% if more %}<a href="{{ path('shop_staff_catalog', {page: page + 1}) }}">{{ t('shop_staff_next', locale) }}</a>{% endif %}
+        </nav>
+    {% endif %}
+{% endblock %}

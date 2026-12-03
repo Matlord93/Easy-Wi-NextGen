@@ -25,11 +25,11 @@ final class AuditLogger implements AuditLoggerInterface
     #[\Override]
     public function log(?User $actor, string $action, array $payload): ?AuditLog
     {
-        $payload = $this->normalizePayload($this->jobPayloadMasker->maskPayload($payload));
-        if ($this->databaseLogFilter !== null && !$this->databaseLogFilter->shouldStore($action, $payload)) {
+        if ($this->databaseLogFilter !== null && !$this->databaseLogFilter->shouldStore($action, $payload, actor: $actor)) {
             return null;
         }
 
+        $payload = $this->normalizePayload($this->jobPayloadMasker->maskPayload($payload));
         $auditLog = new AuditLog($actor, $action, $payload);
         $previousHash = $this->auditLogRepository->findLatestHash();
 

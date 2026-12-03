@@ -23,7 +23,7 @@ final class TwoFactorPolicy
         }
 
         return match ($user->getType()) {
-            UserType::Admin, UserType::Superadmin => (bool) ($settings[AppSettingsService::KEY_SECURITY_2FA_ADMIN_REQUIRED] ?? false),
+            UserType::Admin, UserType::Superadmin, UserType::AdminStaff, UserType::ShopStaff => (bool) ($settings[AppSettingsService::KEY_SECURITY_2FA_ADMIN_REQUIRED] ?? false),
             UserType::Reseller => (bool) ($settings[AppSettingsService::KEY_SECURITY_2FA_RESELLER_REQUIRED] ?? false),
             default => (bool) ($settings[AppSettingsService::KEY_SECURITY_2FA_CUSTOMER_REQUIRED] ?? false),
         };

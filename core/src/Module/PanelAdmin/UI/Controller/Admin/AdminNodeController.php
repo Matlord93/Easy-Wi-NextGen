@@ -10,6 +10,7 @@ use App\Module\Core\Domain\Entity\Agent;
 use App\Infrastructure\Config\JsonArray;
 use App\Infrastructure\Config\JsonMap;
 use App\Repository\EntityQueryResult;
+use App\Infrastructure\Http\ApiReadPage;
 use App\Infrastructure\Http\RequestActor;
 use Symfony\Component\Security\Csrf\CsrfToken;
 use Symfony\Component\Security\Csrf\CsrfTokenManagerInterface;
@@ -29,6 +30,8 @@ use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Enum\JobStatus;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Core\Update\ReleaseVersion;
+use App\Module\Gameserver\Application\GameserverDepotCache;
+use App\Module\PanelAdmin\UI\StaffInventoryView;
 use App\Module\Ports\Domain\Entity\PortAllocation;
 use App\Module\Ports\Domain\Entity\PortBlock;
 use App\Module\Ports\Domain\Entity\PortPool;
@@ -90,10 +93,14 @@ final class AdminNodeController
     }
 
     #[Route(path: '', name: 'admin_nodes', methods: ['GET'])]
-    public function index(Request $request): Response
+    public function index(Request $request, StaffInventoryView $inventoryView): Response
     {
-        if (!$this->isAdmin($request)) {
+        $actor = RequestActor::panelAdmin($request);
+        if ($actor === null) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
+        }
+        if ($actor->getType() === UserType::AdminStaff) {
+            return $this->staffInventory($request, $inventoryView);
         }
 
         $nodes = $this->agentRepository->findBy([], ['updatedAt' => 'DESC']);
@@ -137,6 +144,30 @@ final class AdminNodeController
             'diskProtectCount' => count($diskProtectActive),
             'activeNav' => 'nodes',
         ]));
+    }
+
+    private function staffInventory(Request $request, StaffInventoryView $inventoryView): Response
+    {
+        $page = ApiReadPage::fromRequest($request);
+        /** @var list<array<string, mixed>> $rows */
+        $rows = $this->entityManager->getRepository(Agent::class)->createQueryBuilder('agent')
+            ->select(
+                'agent.name AS name',
+                'agent.lastHeartbeatVersion AS agent_version',
+                'agent.lastHeartbeatAt AS last_heartbeat',
+            )
+            ->orderBy('agent.name', 'ASC')
+            ->addOrderBy('agent.id', 'ASC')
+            ->setFirstResult($page->offset)
+            ->setMaxResults($page->limit + 1)
+            ->getQuery()
+            ->getScalarResult();
+
+        return $inventoryView->render('admin_nodes', 'nodes', 'inventory.title.agents', [
+            'name' => 'inventory.column.name',
+            'agent_version' => 'inventory.column.agent_version',
+            'last_heartbeat' => 'inventory.column.last_heartbeat',
+        ], $rows, $page);
     }
 
     #[Route(path: '/{id}/roles', name: 'admin_nodes_roles_page', methods: ['GET'])]
@@ -1107,6 +1138,40 @@ final class AdminNodeController
         return array_keys($dirs);
     }
 
+    /**
+     * @param array<array-key, mixed> $metadata
+     * @return array{available: bool, source1Available: bool, nativeTemplates: list<string>, directories: list<string>}
+     */
+    private function buildDepotCacheStatus(array $metadata): array
+    {
+        $directories = $this->normalizeDepotReflinkDirectories($metadata['gameserver_depot_reflink_dirs'] ?? null);
+        $available = ($metadata[GameserverDepotCache::CAPABILITY] ?? false) === true && $directories !== [];
+
+        return [
+            'available' => $available,
+            'source1Available' => $available && ($metadata[GameserverDepotCache::SOURCE1_CAPABILITY] ?? false) === true,
+            'nativeTemplates' => $available ? GameserverDepotCache::reportedNativeTemplateKeys($metadata) : [],
+            'directories' => $directories,
+        ];
+    }
+
+    /** @return list<string> */
+    private function normalizeDepotReflinkDirectories(mixed $value): array
+    {
+        if (!is_array($value)) {
+            return [];
+        }
+        $directories = [];
+        foreach (array_filter($value, 'is_string') as $directory) {
+            $directory = trim($directory);
+            if ($directory !== '' && !str_contains($directory, "\0") && !str_contains($directory, "\n") && !str_contains($directory, "\r")) {
+                $directories[] = $directory;
+            }
+        }
+
+        return array_values(array_unique($directories));
+    }
+
     private function checkAgentConnectivity(Agent $node): ?string
     {
         try {
@@ -1344,6 +1409,7 @@ final class AdminNodeController
             $coreAccessMode = JsonMap::strings($metadata)['core_access_mode'] ?? null;
             $instanceBaseDirs = $this->normalizeInstanceBaseDirs($metadata['instance_base_dirs'] ?? null);
             $mailSettings = $this->normalizeMailSettings($metadata);
+            $depotCache = $this->buildDepotCacheStatus($metadata);
             $usage = $this->buildNodeUsage($node);
 
             return [
@@ -1351,6 +1417,10 @@ final class AdminNodeController
                 'name' => $node->getName(),
                 'roles' => $normalizedRoles,
                 'roleKeys' => array_map('strtolower', $normalizedRoles),
+                'depotCacheAvailable' => $depotCache['available'],
+                'depotCacheSource1Available' => $depotCache['source1Available'],
+                'depotCacheNativeTemplates' => $depotCache['nativeTemplates'],
+                'depotReflinkDirectories' => $depotCache['directories'],
                 'status' => $this->resolveNodeStatus($node),
                 'health' => $this->resolveNodeStatus($node),
                 'lastHeartbeatAt' => $node->getLastHeartbeatAt(),

@@ -8,6 +8,7 @@ use App\Module\Core\Application\AppSettingsServiceInterface;
 use App\Module\Core\Application\AuditLoggerInterface;
 use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Entity\UserSession;
+use App\Module\Core\Domain\Enum\UserType;
 use App\Repository\UserSessionRepository;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\Cookie;
@@ -73,7 +74,8 @@ final class LoginFinalizer
         $browserSession->set('last_password_confirmed_at', time());
 
         $response = new RedirectResponse($redirectPath);
-        $cookieName = $user->isAdmin() || in_array('ROLE_RESELLER', $user->getRoles(), true)
+        $type = $user->getType();
+        $cookieName = $type->isAdmin() || in_array($type, [UserType::Reseller, UserType::AdminStaff], true)
             ? SessionAuthenticator::ADMIN_SESSION_COOKIE
             : SessionAuthenticator::CUSTOMER_SESSION_COOKIE;
 
@@ -85,6 +87,9 @@ final class LoginFinalizer
                 ->withSameSite('strict')
                 ->withExpires((new \DateTimeImmutable())->modify(sprintf('+%d minutes', $absoluteMinutes)))
         );
+        if ($type === UserType::AdminStaff && $request->cookies->has(SessionAuthenticator::CUSTOMER_SESSION_COOKIE)) {
+            $response->headers->clearCookie(SessionAuthenticator::CUSTOMER_SESSION_COOKIE, secure: $request->isSecure(), sameSite: Cookie::SAMESITE_STRICT);
+        }
 
         return $response;
     }

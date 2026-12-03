@@ -7,13 +7,17 @@ info:
     This spec covers bootstrap/registration and the runtime control-plane endpoints
     used by agents to poll, execute and report jobs.
 
-    Retry semantics: GET endpoints are safe to retry. Mutating endpoints require
-    `Idempotency-Key` so Core can deduplicate and safely return cached responses
-    when clients retry after `429`/`5xx`/timeouts.
+    Runtime requests use both a short-lived agent JWT and a signed request. The
+    shipped agent creates a fresh timestamp, nonce, and signature for each attempt.
+    It may send `Idempotency-Key` for writes. Apply the operation-specific retry
+    and deduplication rules and check the job state before repeating an action.
+    In particular, polling jobs can claim work, and retrying an ingest can submit
+    samples or log events again.
 servers:
   - url: https://panel.example.com
 security:
   - bearerAuth: []
+    agentSignature: []
 tags:
   - name: Agent Control Plane
 components:
@@ -35,12 +39,35 @@ components:
       in: header
       required: false
       schema: { type: string, minLength: 8, maxLength: 255 }
-      description: Required for mutating operations to guarantee idempotent retries.
+      description: Optional client retry identifier. Replay behavior depends on the operation.
+    AgentIdHeader:
+      name: X-Agent-ID
+      in: header
+      required: true
+      schema: { type: string }
+      description: Identifier of the registered or registering agent.
+    TimestampHeader:
+      name: X-Timestamp
+      in: header
+      required: true
+      schema: { type: string, format: date-time }
+      description: Time the request was signed. Keep the agent and panel clocks synchronized.
+    NonceHeader:
+      name: X-Nonce
+      in: header
+      required: true
+      schema: { type: string }
+      description: Fresh nonce for each signed request, including retries.
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    agentSignature:
+      type: apiKey
+      in: header
+      name: X-Signature
+      description: HMAC signature supplied by the registered agent, or authenticated with the registration token during registration.
   schemas:
     ErrorEnvelope:
       type: object
@@ -52,17 +79,32 @@ components:
           properties:
             code:
               type: string
-              enum: [INVALID_JSON, INVALID_PAYLOAD, VALIDATION_FAILED, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, METHOD_NOT_ALLOWED, CONFLICT, INTERNAL_ERROR]
+              description: >-
+                Stable machine-readable error code. The current exception handler uses
+                VALIDATION_FAILED for malformed or invalid request bodies.
+                Clients can also accept INVALID_JSON and INVALID_PAYLOAD for v1 compatibility.
+              enum: [INVALID_JSON, INVALID_PAYLOAD, VALIDATION_FAILED, UNAUTHORIZED, FORBIDDEN, FORM_EXPIRED, NOT_FOUND, METHOD_NOT_ALLOWED, CONFLICT, RATE_LIMITED, REQUEST_FAILED, INTERNAL_ERROR]
             message:
               type: string
             request_id:
               type: string
+              format: uuid
+            correlation_id:
+              type: string
+              format: uuid
             details:
               type: object
               additionalProperties: true
     ErrorResponse:
-      allOf:
+      description: Exceptions use the shared envelope. Agent controllers also return a compact error string.
+      oneOf:
         - $ref: '#/components/schemas/ErrorEnvelope'
+        - $ref: '#/components/schemas/AgentError'
+    AgentError:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
     HeartbeatRequest:
       type: object
       required: [version, stats]
@@ -250,7 +292,12 @@ components:
         job_id: { type: string }
         status:
           type: string
-          enum: [ok, failed]
+          enum: [success, succeeded, failed, cancelled]
+          description: The two success values are equivalent.
+        completed_at:
+          type: string
+          format: date-time
+          description: When omitted, the Panel records its current time.
         output:
           type: object
           additionalProperties: true
@@ -271,12 +318,20 @@ components:
         agent_id: { type: string }
     RegisterRequest:
       type: object
-      required: [agent_id]
+      anyOf:
+        - required: [agent_id]
+        - required: [register_token]
       properties:
-        agent_id: { type: string }
+        agent_id:
+          type: string
+          description: Supply the agent ID when signing with the configured registration secret. The Panel can obtain it from a bootstrap registration token.
         name: { type: string }
         register_token: { type: string }
         rotate_existing: { type: boolean }
+        service_base_url:
+          type: string
+          format: uri
+          description: Optional HTTP(S) origin for the agent service.
     RegisterResponse:
       type: object
       required: [agent_id, secret]
@@ -307,15 +362,30 @@ paths:
               schema: { $ref: '#/components/schemas/BootstrapResponse' }
         '400': { description: Invalid request payload, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
         '401': { description: Invalid/expired bootstrap token, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
-        '429': { description: Rate limited (clients should honor Retry-After), content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+        '429':
+          description: Rate limited
+          headers:
+            Retry-After:
+              description: Positive number of seconds before the next attempt.
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '503': { description: Windows nodes disabled or registration token generation unavailable, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
   /api/v1/agent/register:
     post:
       tags: [Agent Control Plane]
+      security:
+        - agentSignature: []
       summary: Register a new agent or rotate an existing secret
+      description: Sign with the bootstrap registration token or the configured registration secret. Rotation requires a bootstrap registration token.
       parameters:
         - $ref: "#/components/parameters/RequestIdHeader"
         - $ref: "#/components/parameters/CorrelationIdHeader"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - $ref: "#/components/parameters/AgentIdHeader"
+        - $ref: "#/components/parameters/TimestampHeader"
+        - $ref: "#/components/parameters/NonceHeader"
       requestBody:
         required: true
         content:
@@ -332,9 +402,10 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RegisterResponse' }
-        '400': { description: Invalid request payload/signature mismatch, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+        '400': { description: Invalid request payload or agent configuration, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
         '401': { description: Invalid/expired registration token or signature, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
         '409': { description: Agent exists but rotation preconditions not met, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+        '503': { description: Agent secret encryption unavailable, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
   /api/v1/agent/heartbeat:
     post:
       tags: [Agent Control Plane]
@@ -343,6 +414,9 @@ paths:
         - $ref: "#/components/parameters/RequestIdHeader"
         - $ref: "#/components/parameters/CorrelationIdHeader"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - $ref: "#/components/parameters/AgentIdHeader"
+        - $ref: "#/components/parameters/TimestampHeader"
+        - $ref: "#/components/parameters/NonceHeader"
       requestBody:
         required: true
         content:
@@ -357,14 +431,24 @@ paths:
         '400': { description: Invalid request payload, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
         '401': { description: Invalid signature/JWT, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
         '403': { description: Decommissioned agent, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+        '503': { description: Windows nodes disabled, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
   /api/v1/agent/metrics-batch:
     post:
       tags: [Agent Control Plane]
       summary: Submit compressed or plain metrics samples
+      description: The Panel processes the first 1000 samples in a batch. Installed agents can also use POST /agent/metrics-batch.
       parameters:
         - $ref: "#/components/parameters/RequestIdHeader"
         - $ref: "#/components/parameters/CorrelationIdHeader"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - $ref: "#/components/parameters/AgentIdHeader"
+        - $ref: "#/components/parameters/TimestampHeader"
+        - $ref: "#/components/parameters/NonceHeader"
+        - name: Content-Encoding
+          in: header
+          required: false
+          schema: { type: string, enum: [gzip] }
+          description: Set for a gzip-encoded JSON body. Sign the transmitted bytes.
       requestBody:
         required: true
         content:
@@ -383,10 +467,14 @@ paths:
     post:
       tags: [Agent Control Plane]
       summary: Submit mail log events in batches
+      description: The Panel processes the first 1000 events in a batch.
       parameters:
         - $ref: "#/components/parameters/RequestIdHeader"
         - $ref: "#/components/parameters/CorrelationIdHeader"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - $ref: "#/components/parameters/AgentIdHeader"
+        - $ref: "#/components/parameters/TimestampHeader"
+        - $ref: "#/components/parameters/NonceHeader"
       requestBody:
         required: true
         content:
@@ -408,6 +496,9 @@ paths:
       parameters:
         - $ref: "#/components/parameters/RequestIdHeader"
         - $ref: "#/components/parameters/CorrelationIdHeader"
+        - $ref: "#/components/parameters/AgentIdHeader"
+        - $ref: "#/components/parameters/TimestampHeader"
+        - $ref: "#/components/parameters/NonceHeader"
       responses:
         '200':
           description: Jobs poll response
@@ -416,6 +507,7 @@ paths:
               schema: { $ref: '#/components/schemas/JobsPollResponse' }
         '401': { description: Invalid signature/JWT, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
         '403': { description: Decommissioned agent, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+        '503': { description: Windows nodes disabled, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
   /api/v1/agent/jobs/{id}/start:
     post:
       tags: [Agent Control Plane]
@@ -423,6 +515,9 @@ paths:
       parameters:
         - $ref: "#/components/parameters/RequestIdHeader"
         - $ref: "#/components/parameters/CorrelationIdHeader"
+        - $ref: "#/components/parameters/AgentIdHeader"
+        - $ref: "#/components/parameters/TimestampHeader"
+        - $ref: "#/components/parameters/NonceHeader"
         - name: id
           in: path
           required: true
@@ -438,8 +533,9 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/StatusOkResponse' }
-        '400': { description: Job id mismatch or invalid payload, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+        '400': { description: Malformed request, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
         '401': { description: Invalid signature/JWT, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+        '403': { description: Decommissioned agent or missing required KVM role, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
         '404': { description: Job not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
         '409': { description: Invalid job state/lock owner, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
   /api/v1/agent/jobs/{id}/result:
@@ -449,6 +545,9 @@ paths:
       parameters:
         - $ref: "#/components/parameters/RequestIdHeader"
         - $ref: "#/components/parameters/CorrelationIdHeader"
+        - $ref: "#/components/parameters/AgentIdHeader"
+        - $ref: "#/components/parameters/TimestampHeader"
+        - $ref: "#/components/parameters/NonceHeader"
         - name: id
           in: path
           required: true
@@ -466,6 +565,7 @@ paths:
               schema: { $ref: '#/components/schemas/StatusOkResponse' }
         '400': { description: Validation error, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
         '401': { description: Invalid signature/JWT, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+        '403': { description: Decommissioned agent, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
         '404': { description: Job not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
         '409': { description: Invalid job state/lock owner, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
   /api/v1/agent/jobs/{id}/logs:
@@ -475,6 +575,9 @@ paths:
       parameters:
         - $ref: "#/components/parameters/RequestIdHeader"
         - $ref: "#/components/parameters/CorrelationIdHeader"
+        - $ref: "#/components/parameters/AgentIdHeader"
+        - $ref: "#/components/parameters/TimestampHeader"
+        - $ref: "#/components/parameters/NonceHeader"
         - name: id
           in: path
           required: true
@@ -492,5 +595,6 @@ paths:
               schema: { $ref: '#/components/schemas/StatusOkResponse' }
         '400': { description: Validation error, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
         '401': { description: Invalid signature/JWT, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+        '403': { description: Decommissioned agent, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
         '404': { description: Job not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
         '409': { description: Invalid job state/lock owner, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }

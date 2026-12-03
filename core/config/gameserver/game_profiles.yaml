@@ -661,14 +661,14 @@ profiles:
       config_key: "max-players"
 
   hytale:
-    enforce_mode_ports: ENFORCE_BY_CONFIG
+    enforce_mode_ports: ENFORCE_BY_ARGS
     enforce_mode_slots: ENFORCE_BY_CONFIG
     port_roles:
       - role_key: GAME_PORT
-        proto: tcp
-        purpose: Game traffic
+        proto: udp
+        purpose: Game traffic (QUIC)
         allocation_strategy: pool_single
-        pool_tag: GAME_TCP
+        pool_tag: GAME_UDP
         required: true
     slot_rule:
       mode: config

@@ -1,0 +1,34 @@
+shared_storage_ready: 'Game servers: shared storage available'
+source1_and_cs2_supported: 'This agent supports CS2 and compatible Source 1 templates.'
+native_templates_supported: 'This agent also supports the standard Linux templates for %games%.'
+native_game_rust: 'Rust'
+native_game_palworld: 'Palworld'
+native_game_satisfactory: 'Satisfactory'
+native_game_valheim: 'Valheim'
+native_game_project_zomboid: 'Project Zomboid'
+native_game_ark: 'ARK: Survival Evolved'
+native_game_seven_days_to_die: '7 Days to Die'
+native_game_squad: Squad
+native_game_conan_exiles: 'Conan Exiles Enhanced'
+native_game_factorio: Factorio
+native_game_terraria: Terraria
+native_game_fivem: FiveM
+native_game_dayz: DayZ
+native_game_arma3: 'Arma 3'
+native_game_hytale: Hytale
+native_game_windrose: Windrose
+windrose_config_stop_first: 'Stop the Windrose server completely before saving its configuration.'
+native_game_v_rising: 'V Rising'
+native_game_enshrouded: Enshrouded
+cs2_supported: 'This agent supports the CS2 template.'
+tested_directories: 'Directories with a successful reflink test'
+verified_hint: 'The agent verified real reflink copies for these directories. Other installation paths may still require independent copies.'
+update_ready_title: 'Game server update ready'
+update_ready_body: 'Build %build% is ready for game server #%id%. Restart the server in a controlled manner to apply the update.'
+update_ready_palworld_body: 'Build %build% is ready for your Palworld server #%id%. Use /Save and then /Shutdown in the game. Select Restart in the panel once the server has stopped.'
+update_ready_save_body: 'Build %build% is ready for your Satisfactory server #%id%. Save your current game in Satisfactory, then restart the server from the panel.'
+update_ready_zomboid_body: 'Build %build% is ready for your Project Zomboid server #%id%. Use save and then quit in the server console. Restart from the panel once the server has stopped.'
+update_ready_ark_body: 'Build %build% is ready for your ARK server #%id%. Use SaveWorld and then DoExit over RCON. Select Restart in the panel once the server has stopped.'
+update_ready_seven_days_body: 'Build %build% is ready for your 7 Days to Die server #%id%. Use saveworld and then shutdown in the server console. Select Restart in the panel once the server has stopped.'
+update_ready_stop_body: 'Build %build% is ready for your game server #%id%. Save your game and shut down the server. Select Restart in the panel once the server has stopped.'
+update_applying_body: 'Build %build% is being applied automatically to game server #%id%. The server may be temporarily unavailable.'

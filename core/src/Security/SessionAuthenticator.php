@@ -28,6 +28,10 @@ final class SessionAuthenticator
 
     public function authenticate(Request $request): ?User
     {
+        $apiIdentity = ApiTokenIdentity::fromRequest($request);
+        if ($apiIdentity instanceof ApiTokenIdentity) {
+            return $apiIdentity->token?->getCustomer();
+        }
         $path = $request->getPathInfo();
         $token = $this->extractBearerToken($request);
         $candidateTokens = [];

@@ -226,9 +226,12 @@ final class RentalCapacity implements \Symfony\Contracts\Service\ResetInterface
     {
         $kind = $product->getKind();
         $options = $product->getProvisioningOptions();
+        $sharedOfferSizeError = null;
         if ($quote === null) {
             $bookedRamMiB = $product->getRamLimit() * 1024;
-            $quote = array_replace($options, $this->quotes->gameResources($product, $bookedRamMiB), [
+            $templates = $this->quotes->gameTemplates($product);
+            $sharedOfferSizeError = $this->quotes->newSharedOfferSizeError($product, $templates);
+            $quote = array_replace($options, $this->quotes->gameResources($product, $bookedRamMiB, $templates), [
                 'kind' => $kind->value,
                 'node_id' => $product->getProvisioningNode()?->getId() ?? '',
                 'cpu' => $product->getCpuLimit(),
@@ -240,6 +243,9 @@ final class RentalCapacity implements \Symfony\Contracts\Service\ResetInterface
         $target = self::target($quote);
         $required = ShopProductKind::Domain === $kind ? [] : $this->requirements($quote);
         $result = ['state' => 'available', 'orderable' => true, 'label' => 'Kapazität verfügbar', 'detail' => 'Das freigegebene Restbudget deckt diesen Tarif. Die endgültige Reservierung erfolgt bei der Bestellung.', 'target' => $target, 'required' => $required, 'available' => [], 'missing' => []];
+        if ($sharedOfferSizeError !== null) {
+            return array_replace($result, ['state' => 'shared_storage_size_unavailable', 'orderable' => false, 'label' => 'Derzeit nicht zur Bestellung freigegeben', 'detail' => $sharedOfferSizeError]);
+        }
         if (ShopProductKind::Kvm === $kind && !$this->modules->isEnabled('kvm')) {
             return array_replace($result, ['state' => 'module_disabled', 'orderable' => false, 'label' => 'Derzeit nicht zur Bestellung freigegeben', 'detail' => 'Das KVM-Modul ist deaktiviert.']);
         }

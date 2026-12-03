@@ -1,3 +1,4 @@
+{% set canViewDetails = admin_group_can('admin_jobs_show', 'GET') %}
 <div id="jobs-table" class="ng-data-card"
     hx-get="/admin/jobs/table?page={{ pagination.page }}"
     hx-trigger="every 15s"
@@ -15,9 +16,9 @@
             <th>{{ t('admin_jobs_table_id', page_locale()) }}</th>
             <th>{{ t('type', page_locale()) }}</th>
             <th>{{ t('status', page_locale()) }}</th>
-            <th>{{ t('admin_jobs_table_locked_by', page_locale()) }}</th>
+            {% if canViewDetails %}<th>{{ t('admin_jobs_table_locked_by', page_locale()) }}</th>{% endif %}
             <th>{{ t('created', page_locale()) }}</th>
-            <th style="text-align:right;">{{ t('actions', page_locale()) }}</th>
+            {% if canViewDetails %}<th style="text-align:right;">{{ t('actions', page_locale()) }}</th>{% endif %}
         </tr>
         </thead>
         <tbody>
@@ -41,22 +42,22 @@
                     {% endif %}
                     <span class="ui-badge ui-badge--{{ jobBadge }}">{{ job.status|title }}</span>
                 </td>
-                <td>
+                {% if canViewDetails %}<td>
                     {% if job.lockedBy %}
                         <div style="font-size:13px;font-weight:600;">{{ job.lockedBy }}</div>
                         <div style="font-size:11px;color:var(--color-text-muted,#64748b);">{{ job.lockedAt ? job.lockedAt|date('Y-m-d H:i') : '' }}</div>
                     {% else %}
                         <span style="font-size:12px;color:var(--color-text-muted,#64748b);">{{ t('admin_jobs_unassigned', page_locale()) }}</span>
                     {% endif %}
-                </td>
+                </td>{% endif %}
                 <td style="font-size:12px;color:var(--color-text-muted,#64748b);">{{ job.createdAt|date('Y-m-d H:i') }}</td>
-                <td style="text-align:right;">
+                {% if canViewDetails %}<td style="text-align:right;">
                     <a class="ui-button ui-button--ghost ui-button--sm" href="/admin/jobs/{{ job.id }}">{{ t('view', page_locale()) }}</a>
-                </td>
+                </td>{% endif %}
             </tr>
         {% else %}
             <tr>
-                <td colspan="6" class="cust-table__empty">{{ t('admin_jobs_empty', page_locale()) }}</td>
+                <td colspan="{{ canViewDetails ? 6 : 4 }}" class="cust-table__empty">{{ t('admin_jobs_empty', page_locale()) }}</td>
             </tr>
         {% endfor %}
         </tbody>

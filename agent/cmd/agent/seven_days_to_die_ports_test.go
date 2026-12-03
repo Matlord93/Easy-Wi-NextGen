@@ -87,3 +87,55 @@ func TestSevenDaysDoesNotWriteWithoutAllReservationsOrOptIn(t *testing.T) {
 		t.Fatalf("configuration changed: %s, %v", saved, err)
 	}
 }
+
+func TestSevenDaysSharedStartupRequiresPrivateSavesAndFourConsecutivePorts(t *testing.T) {
+	tests := []struct {
+		name        string
+		follower    int
+		extraConfig string
+		wantError   string
+	}{
+		{name: "valid", follower: 27024},
+		{name: "undeclared follower", wantError: "four consecutive ports"},
+		{name: "wrong follower", follower: 27025, wantError: "four consecutive ports"},
+		{name: "external saves", follower: 27024, extraConfig: `<property name="SaveGameFolder" value="/srv/shared-saves"/>`, wantError: "SaveGameFolder"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, sevenDaysConfig)
+			original := `<ServerSettings><property name="SandboxCode" value=""/>` + tt.extraConfig + `</ServerSettings>`
+			if err := os.WriteFile(path, []byte(original), 0o640); err != nil {
+				t.Fatal(err)
+			}
+			payload := sevenDaysPayload()
+			payload["game_depot_cache"] = map[string]any{"require_reflink": true}
+			if tt.follower != 0 {
+				reservations, ok := payload["port_reservations"].([]any)
+				if !ok {
+					t.Fatal("invalid fixture port reservations")
+				}
+				payload["port_reservations"] = append(reservations, map[string]any{"role": "game_follower", "port": tt.follower})
+			}
+			result := ensureSevenDaysToDiePorts(dir, payload)
+			saved, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.wantError != "" {
+				if result == nil || !strings.Contains(result.Error(), tt.wantError) || string(saved) != original {
+					t.Fatalf("expected %q and unchanged configuration, got %v and %s", tt.wantError, result, saved)
+				}
+				return
+			}
+			if result != nil {
+				t.Fatal(result)
+			}
+			for _, port := range []string{`"ServerPort" value="27021"`, `"WebDashboardPort" value="27022"`, `"TelnetPort" value="27023"`} {
+				if !strings.Contains(string(saved), port) {
+					t.Errorf("configuration missing %s", port)
+				}
+			}
+		})
+	}
+}

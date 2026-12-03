@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Repository;
 
+use App\Module\Core\Application\AuditLogFilter;
 use App\Module\Core\Domain\Entity\AuditLog;
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
 use Doctrine\DBAL\ParameterType;
@@ -38,97 +39,54 @@ final class AuditLogRepository extends ServiceEntityRepository implements AuditL
         return ScalarQueryResult::nullableString($result['hashCurrent'] ?? null);
     }
 
-    /**
-     * @return AuditLog[]
-     */
+    /** @return list<array<string, mixed>> */
     #[\Override]
-    public function findRecent(int $limit = 30, ?\App\Module\Core\Domain\Entity\User $actor = null): array
-    {
-        $builder = $this->createQueryBuilder('audit')
-            ->orderBy('audit.createdAt', 'DESC')
-            ->setMaxResults($limit);
-
-        if ($actor !== null) {
-            $builder->andWhere('audit.actor = :actor')
-                ->setParameter('actor', QueryParameter::entityId($actor->getId(), \App\Module\Core\Domain\Entity\User::class));
-        }
-
-        return EntityQueryResult::all($builder->getQuery(), \App\Module\Core\Domain\Entity\AuditLog::class);
-    }
-
-    /**
-     * @return array<int, array<string, mixed>>
-     */
-    #[\Override]
-    public function findRecentSummaries(int $limit = 50): array
-    {
-        $connection = $this->getEntityManager()->getConnection();
-
-        return $connection->fetchAllAssociative(
-            <<<'SQL'
-                SELECT
-                    audit.id,
-                    audit.action,
-                    audit.created_at,
-                    audit.hash_prev,
-                    audit.hash_current,
-                    SUBSTRING(audit.payload, 1, :payloadLimit) AS payload_preview,
-                    actor.email AS actor_email,
-                    actor.type AS actor_type
-                FROM audit_logs audit
-                LEFT JOIN users actor ON actor.id = audit.actor_id
-                ORDER BY audit.id DESC
-                LIMIT :limit
-            SQL,
-            [
-                'payloadLimit' => self::PAYLOAD_PREVIEW_LENGTH,
-                'limit' => $limit,
-            ],
-            [
-                'payloadLimit' => ParameterType::INTEGER,
-                'limit' => ParameterType::INTEGER,
-            ]
-        );
-    }
-
-    /** @return array<int, array<string, mixed>> */
-    #[\Override]
-    public function searchSummaries(?string $action, ?string $actorEmail, ?\DateTimeImmutable $since, int $limit = 100): array
+    public function searchSummaries(AuditLogFilter $filter, int $limit = 100): array
     {
         $limit = max(1, min(10000, $limit));
         $conditions = [];
         $parameters = ['payloadLimit' => self::PAYLOAD_PREVIEW_LENGTH, 'limit' => $limit];
         $types = ['payloadLimit' => ParameterType::INTEGER, 'limit' => ParameterType::INTEGER];
-        if (null !== $action && '' !== trim($action)) {
-            $conditions[] = 'audit.action LIKE :action';
-            $parameters['action'] = str_replace(['%', '_'], ['\\%', '\\_'], trim($action)).'%';
+        if ($filter->action !== null) {
+            $conditions[] = "audit.action LIKE :action ESCAPE '!'";
+            $parameters['action'] = strtr($filter->action, ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
         }
-        if (null !== $actorEmail && '' !== trim($actorEmail)) {
+        if ($filter->actorId !== null) {
+            $conditions[] = 'audit.actor_id = :actorId';
+            $parameters['actorId'] = $filter->actorId;
+            $types['actorId'] = ParameterType::INTEGER;
+        }
+        if ($filter->actorEmail !== null) {
             $conditions[] = 'LOWER(actor.email) = :actorEmail';
-            $parameters['actorEmail'] = strtolower(trim($actorEmail));
+            $parameters['actorEmail'] = strtolower($filter->actorEmail);
         }
-        if (null !== $since) {
+        if ($filter->since !== null) {
             $conditions[] = 'audit.created_at >= :since';
-            $parameters['since'] = $since->format('Y-m-d H:i:s');
+            $parameters['since'] = $filter->since->format('Y-m-d H:i:s');
+        }
+        if ($filter->until !== null) {
+            $conditions[] = 'audit.created_at <= :until';
+            $parameters['until'] = $filter->until->format('Y-m-d H:i:s');
+        }
+        if ($filter->before !== null) {
+            $conditions[] = 'audit.id < :before';
+            $parameters['before'] = $filter->before;
+            $types['before'] = ParameterType::INTEGER;
+        }
+        if ($filter->after !== null) {
+            $conditions[] = 'audit.id > :after';
+            $parameters['after'] = $filter->after;
+            $types['after'] = ParameterType::INTEGER;
         }
         $where = [] === $conditions ? '' : 'WHERE '.implode(' AND ', $conditions);
+        $direction = $filter->after === null ? 'DESC' : 'ASC';
 
         return $this->getEntityManager()->getConnection()->fetchAllAssociative(
-            'SELECT audit.id, audit.action, audit.created_at, audit.hash_prev, audit.hash_current, SUBSTRING(audit.payload, 1, :payloadLimit) AS payload_preview, actor.email AS actor_email, actor.type AS actor_type FROM audit_logs audit LEFT JOIN users actor ON actor.id = audit.actor_id '.$where.' ORDER BY audit.id DESC LIMIT :limit',
+            'SELECT audit.id, audit.action, audit.created_at, audit.hash_prev, audit.hash_current, SUBSTRING(audit.payload, 1, :payloadLimit) AS payload_preview, actor.email AS actor_email, actor.type AS actor_type FROM audit_logs audit LEFT JOIN users actor ON actor.id = audit.actor_id '.$where.' ORDER BY audit.id '.$direction.' LIMIT :limit',
             $parameters,
             $types,
         );
     }
-
-    /**
-     * @return array<int, array<string, mixed>>
-     */
-    #[\Override]
-    public function findRecentActivitySummaries(int $limit = 40): array
-    {
-        return $this->findRecentSummaries($limit);
-    }
-
 
     /** @param list<string> $actions */
     #[\Override]

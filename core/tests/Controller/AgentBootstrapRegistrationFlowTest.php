@@ -30,6 +30,44 @@ use Symfony\Component\RateLimiter\RateLimit;
 
 final class AgentBootstrapRegistrationFlowTest extends TestCase
 {
+    public function testBootstrapRateLimitReportsPositiveDeltaSeconds(): void
+    {
+        $retryAt = time() + 120;
+        $limiter = $this->createStub(LimiterInterface::class);
+        $limiter->method('consume')->willReturn(
+            new RateLimit(0, new DateTimeImmutable('@'.$retryAt), false, 1),
+            new RateLimit(0, new DateTimeImmutable('@'.($retryAt - 180)), false, 1),
+        );
+        $limiterFactory = $this->createStub(LimiterFactoryInterface::class);
+        $limiterFactory->method('create')->willReturn($limiter);
+        $bootstrapRepo = $this->createMock(AgentBootstrapTokenRepositoryInterface::class);
+        $bootstrapRepo->expects(self::never())->method('findActiveByHash');
+
+        $controller = new AgentBootstrapController(
+            $bootstrapRepo,
+            $this->createStub(AgentRepositoryInterface::class),
+            $this->createStub(EntityManagerInterface::class),
+            $this->createStub(TokenGeneratorInterface::class),
+            $this->createStub(AuditLoggerInterface::class),
+            $limiterFactory,
+            300,
+            false,
+        );
+        $request = Request::create('/api/v1/agent/bootstrap', 'POST');
+        $before = time();
+        $response = $controller->bootstrap($request);
+        $remaining = $response->headers->get('Retry-After');
+        self::assertSame(429, $response->getStatusCode());
+        self::assertIsString($remaining);
+        self::assertMatchesRegularExpression('/^[1-9][0-9]*$/', $remaining);
+        self::assertGreaterThanOrEqual(max(1, $retryAt - time()), (int) $remaining);
+        self::assertLessThanOrEqual(max(1, $retryAt - $before), (int) $remaining);
+
+        $expired = $controller->bootstrap($request);
+        self::assertSame(429, $expired->getStatusCode());
+        self::assertSame('1', $expired->headers->get('Retry-After'));
+    }
+
     public function testBootstrapReturns503ForWindowsWhenDisabled(): void
     {
         $bootstrapRepo = $this->createMock(AgentBootstrapTokenRepositoryInterface::class);

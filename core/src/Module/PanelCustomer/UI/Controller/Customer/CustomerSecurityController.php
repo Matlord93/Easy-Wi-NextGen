@@ -361,6 +361,6 @@ final class CustomerSecurityController
                 'recovery_codes' => $overrides['recovery_codes'] ?? [],
                 'success' => $overrides['success'] ?? null,
             ],
-        ]), $status);
+        ]), $status, ['Cache-Control' => 'private, no-store']);
     }
 }

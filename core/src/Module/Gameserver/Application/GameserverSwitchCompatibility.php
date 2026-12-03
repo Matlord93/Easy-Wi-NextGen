@@ -6,6 +6,7 @@ namespace App\Module\Gameserver\Application;
 
 use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Core\Domain\Entity\Template;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 
 final class GameserverSwitchCompatibility
 {
@@ -30,9 +31,9 @@ final class GameserverSwitchCompatibility
         return array_values($ids);
     }
 
-    public static function requiredPortCount(Template $template): int
+    public static function requiredPortCount(Template $template, GameserverStorageMode $storageMode = GameserverStorageMode::Auto): int
     {
-        return count(MinecraftPortPlan::definitions($template, []));
+        return count(MinecraftPortPlan::definitions($template, [], $storageMode));
     }
 
     public static function templatesCompatible(Template $source, Template $target): bool
@@ -59,7 +60,7 @@ final class GameserverSwitchCompatibility
         }
 
         try {
-            return self::portSignature(MinecraftPortPlan::forInstance($source)) === self::portSignature(MinecraftPortPlan::definitions($target, []));
+            return self::portSignature(MinecraftPortPlan::forInstance($source)) === self::portSignature(MinecraftPortPlan::definitions($target, [], $source->getStorageMode()));
         } catch (\InvalidArgumentException) {
             return false;
         }

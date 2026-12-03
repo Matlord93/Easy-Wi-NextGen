@@ -207,8 +207,10 @@ func checkGameSwitchService(service, expectedDirectory string) (bool, error) {
 	switch properties["ActiveState"] {
 	case "active", "reloading", "activating":
 		return true, nil
-	case "inactive", "deactivating", "failed":
+	case "inactive", "failed":
 		return false, nil
+	case "deactivating":
+		return false, errors.New("gameserver service is still stopping")
 	default:
 		return false, errors.New("could not determine the gameserver service status")
 	}

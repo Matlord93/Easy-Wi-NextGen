@@ -2690,8 +2690,9 @@ final class WebinterfaceUpdateService implements WebinterfaceUpdateServiceInterf
     /** @return list<string> */
     private static function matchingDirectories(string $pattern): array
     {
-        $entries = glob($pattern, GLOB_ONLYDIR);
-        return $entries !== false ? $entries : [];
+        $entries = glob($pattern);
+
+        return $entries !== false ? array_values(array_filter($entries, 'is_dir')) : [];
     }
 
     private static function canonicalOrOriginal(string $path): string

@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace App\Tests\Integration;
 
 use App\Module\Core\Application\AppSettingsServiceInterface;
+use App\Module\Core\Application\AuditLoggerInterface;
+use App\Module\Core\Domain\Entity\AuditLog;
 use App\Module\Core\Domain\Entity\User;
+use App\Module\Core\Domain\Enum\ActivityLogMode;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Module\PanelAdmin\UI\Controller\Admin\AdminSettingsController;
 use Doctrine\ORM\EntityManagerInterface;
@@ -56,6 +59,47 @@ final class HistorySettingsFormTest extends KernelTestCase
             self::assertStringContainsString('name="job_history_mode"', $invalid->getContent());
             self::assertStringContainsString('name="_token"', $invalid->getContent());
             self::assertSame('errors', self::getContainer()->get(AppSettingsServiceInterface::class)->getSettings()['job_history_mode']);
+
+            $request->query->set('tab', 'logging');
+            $request->request->set('job_history_mode', 'errors');
+            self::assertStringNotContainsString('name="activity_log_mode"', $controller->index($request)->getContent());
+            $request->request->set('activity_log_mode', 'customers');
+            self::assertSame(403, $controller->update($request)->getStatusCode());
+            self::assertSame('all', self::getContainer()->get(AppSettingsServiceInterface::class)->getSettings()['activity_log_mode']);
+
+            $superadmin = new User('superadmin-history@example.test', UserType::Superadmin);
+            $superadmin->setPasswordHash('fixture-only');
+            $em->persist($superadmin);
+            $em->flush();
+            $request->attributes->set('current_user', $superadmin);
+            self::assertStringContainsString('name="activity_log_mode"', $controller->index($request)->getContent());
+            $request->request->remove('_token');
+            self::assertSame(403, $controller->update($request)->getStatusCode());
+            $request->request->set('_token', $token->getValue());
+            self::assertSame(302, $controller->update($request)->getStatusCode());
+            self::assertSame('customers', self::getContainer()->get(AppSettingsServiceInterface::class)->getSettings()['activity_log_mode']);
+
+            $request->request->set('activity_log_mode', 'unknown');
+            self::assertSame(400, $controller->update($request)->getStatusCode());
+            self::assertSame('customers', self::getContainer()->get(AppSettingsServiceInterface::class)->getSettings()['activity_log_mode']);
+            $request->request->set('activity_log_mode', 'errors');
+            $errorModeResponse = $controller->update($request);
+            self::assertSame(302, $errorModeResponse->getStatusCode());
+            $audit = $em->getRepository(AuditLog::class)->findOneBy(['action' => 'settings.logging.updated'], ['id' => 'DESC']);
+            self::assertNotNull($audit);
+            self::assertSame('customers', $audit->getPayload()['previous_activity_log_mode']);
+            self::assertSame('errors', $audit->getPayload()['activity_log_mode']);
+            self::assertSame($audit->getHashCurrent(), $errorModeResponse->headers->get('X-Audit-Hash'));
+            $settingsService = self::getContainer()->get(AppSettingsServiceInterface::class);
+            self::assertSame('errors', $settingsService->getSettings()['job_history_mode']);
+            $settingsService->reset();
+            self::assertSame(ActivityLogMode::Errors, $settingsService->getActivityLogMode());
+            $auditLogger = self::getContainer()->get(AuditLoggerInterface::class);
+            self::assertNull($auditLogger->log(null, 'agent.job_assigned', []));
+            self::assertNotNull($auditLogger->log(null, 'agent.job.completed', ['status' => 'failed']));
+            $em->flush();
+            self::assertSame(0, $em->getRepository(AuditLog::class)->count(['action' => 'agent.job_assigned']));
+            self::assertSame(1, $em->getRepository(AuditLog::class)->count(['action' => 'agent.job.completed']));
         } finally {
             $stack->pop();
             self::ensureKernelShutdown();

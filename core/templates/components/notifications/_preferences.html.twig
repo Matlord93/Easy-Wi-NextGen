@@ -1,0 +1,26 @@
+<details class="cust-panel p-4" id="notification-preferences"{% if preferences_saved %} open{% endif %}>
+    <summary class="font-semibold cursor-pointer">{{ t('notifications_preferences', locale) }}</summary>
+    <form method="post" action="{{ path(preferences_route) }}" class="space-y-4 mt-4">
+        <input type="hidden" name="_token" value="{{ csrf_token('notifications-preferences') }}">
+        {% if preferences_saved %}<p role="status">{{ t('notifications_preferences_saved', locale) }}</p>{% endif %}
+        <fieldset class="space-y-2">
+            <legend class="font-medium">{{ t('notifications_preferences_in_app', locale) }}</legend>
+            {% for preference in preferences %}
+                <label class="flex items-center gap-2">
+                    <input type="checkbox" name="in_app[]" value="{{ preference.category }}"{% if preference.in_app %} checked{% endif %}>
+                    {{ t('notifications_category_' ~ preference.category, locale) }}
+                </label>
+            {% endfor %}
+        </fieldset>
+        {% for preference in preferences %}
+            {% if preference.rental_email is not null %}
+                <label class="flex items-center gap-2">
+                    <input type="checkbox" name="rental_email" value="1"{% if preference.rental_email %} checked{% endif %} aria-describedby="notification-rental-email-hint">
+                    {{ t('notifications_preferences_rental_email', locale) }}
+                </label>
+                <p id="notification-rental-email-hint" class="text-sm" style="color:var(--ng-text-muted)">{{ t('notifications_preferences_rental_email_hint', locale) }}</p>
+            {% endif %}
+        {% endfor %}
+        <button type="submit" class="ui-button ui-button--primary">{{ 'save'|trans({}, 'panel_modules') }}</button>
+    </form>
+</details>

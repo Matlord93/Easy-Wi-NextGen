@@ -1,0 +1,13 @@
+{% extends 'admin/base.html.twig' %}
+{% set activeNav = 'settings' %}
+{% set pageTitle = t('admin_gameserver_storage_title', page_locale()) %}
+
+{% block content %}
+    <div class="pm-workspace space-y-4">
+        <header class="pm-page-head">
+            <h1>{{ pageTitle }}</h1>
+            <a class="ui-button ui-button--ghost" href="{{ path('admin_settings', {tab: 'gameserver', _fragment: 'storage-check'}) }}">{{ t('admin_gameserver_storage_back', page_locale()) }}</a>
+        </header>
+        {% include 'admin/settings/_gameserver_storage_result.html.twig' %}
+    </div>
+{% endblock %}

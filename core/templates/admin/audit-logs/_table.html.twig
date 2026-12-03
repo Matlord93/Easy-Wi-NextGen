@@ -1,11 +1,17 @@
-{% set auditQuery = {action: filters.action, actor: filters.actor, since: filters.since ? filters.since|date('c') : ''}|url_encode %}
+{% set auditQuery = query %}
+{% if filters.before %}
+    {% set auditQuery = auditQuery|merge({before: filters.before}) %}
+{% elseif filters.after %}
+    {% set auditQuery = auditQuery|merge({after: filters.after}) %}
+{% endif %}
+{% set refreshUrl = path('admin_audit_logs_table', auditQuery) %}
 <div id="audit-logs-table" class="ng-data-card"
-    hx-get="/admin/audit-logs/table?{{ auditQuery }}"
-    hx-trigger="every 60s"
-    hx-swap="outerHTML">
+    {% if not filters.before and not filters.after %}
+        hx-get="{{ refreshUrl }}" hx-trigger="every 60s" hx-swap="outerHTML"
+    {% endif %}>
 <div class="ng-data-card__header">
-    <div><h2 class="ng-data-card__title">{{ t('admin_audit_logs_recent_entries', page_locale()) }}</h2><p class="ng-data-card__sub">{{ 'workspace_audit_limit'|trans({}, 'panel_modules') }}</p></div>
-    <button class="ui-button ui-button--ghost ui-button--sm" hx-get="/admin/audit-logs/table?{{ auditQuery }}" hx-target="#audit-logs-table" hx-swap="outerHTML">{{ t('refresh', page_locale()) }}</button>
+    <div><h2 class="ng-data-card__title">{{ 'workspace_audit_entries'|trans({}, 'panel_modules') }}</h2><p class="ng-data-card__sub">{{ 'workspace_audit_limit'|trans({}, 'panel_modules') }}</p></div>
+    <button class="ui-button ui-button--ghost ui-button--sm" type="button" hx-get="{{ refreshUrl }}" hx-target="#audit-logs-table" hx-swap="outerHTML">{{ t('refresh', page_locale()) }}</button>
 </div>
 <div class="cust-ws-table-wrap">
     <table class="cust-table">
@@ -14,25 +20,25 @@
             <th>{{ t('admin_audit_logs_table_timestamp', page_locale()) }}</th>
             <th>{{ t('admin_audit_logs_table_actor', page_locale()) }}</th>
             <th>{{ t('admin_audit_logs_table_action', page_locale()) }}</th>
-            <th>{{ t('admin_audit_logs_table_payload', page_locale()) }}</th>
+            {% if showPayload %}<th>{{ t('admin_audit_logs_table_payload', page_locale()) }}</th>{% endif %}
             <th>{{ t('admin_audit_logs_table_hash_chain', page_locale()) }}</th>
         </tr>
         </thead>
         <tbody>
-        {% for log in logs %}
-            <tr>
+        {% for log in entries %}
+            <tr data-activity-entry>
                 <td style="white-space:nowrap;font-size:12px;color:var(--color-text-muted,#64748b);">{{ log.createdAt|date('Y-m-d H:i') }}</td>
                 <td>
-                    <div style="font-weight:600;font-size:13px;">{{ log.actor }}</div>
-                    <div style="font-size:11px;color:var(--color-text-muted,#64748b);">{{ log.actorType ?? t('admin_audit_logs_system_actor', page_locale()) }}</div>
+                    <div data-activity-source style="font-weight:600;font-size:13px;">{% include 'components/panel/_activity_source.html.twig' with {entry: log} only %}</div>
+                    {% if log.actorType %}<div style="font-size:11px;color:var(--color-text-muted,#64748b);">{{ log.actorType }}</div>{% endif %}
                 </td>
                 <td style="font-weight:600;font-size:13px;">{% set actionKey = 'audit_event_' ~ log.action|replace({'.':'_'}) %}{% set actionLabel = t(actionKey, page_locale()) %}{{ actionLabel == actionKey ? log.action : actionLabel }}</td>
-                <td>
-                    <details style="font-size:12px;">
+                {% if showPayload %}<td>
+                    {% if log.payload %}<details style="font-size:12px;">
                         <summary style="cursor:pointer;color:#6366f1;font-weight:600;">{{ t('admin_audit_logs_view_payload', page_locale()) }}</summary>
                         <pre style="margin-top:6px;white-space:pre-wrap;background:var(--ng-surface-soft);border:1px solid var(--ng-border);border-radius:4px;padding:8px;font-size:11px;color:var(--color-text-muted,#64748b);">{{ log.payload }}</pre>
-                    </details>
-                </td>
+                    </details>{% else %}—{% endif %}
+                </td>{% endif %}
                 <td style="font-family:monospace;font-size:11px;color:var(--color-text-muted,#64748b);">
                     <div>
                         <span style="color:var(--ng-text-muted);">{{ t('admin_audit_logs_hash_prev', page_locale()) }}</span>
@@ -46,10 +52,11 @@
             </tr>
         {% else %}
             <tr>
-                <td colspan="5" class="cust-table__empty">{{ t('admin_audit_logs_empty', page_locale()) }}</td>
+                <td colspan="{{ showPayload ? 5 : 4 }}" class="cust-table__empty">{{ t('admin_audit_logs_empty', page_locale()) }}</td>
             </tr>
         {% endfor %}
         </tbody>
     </table>
 </div>
+{% include 'components/panel/_activity_pagination.html.twig' with {route: 'admin_audit_logs'} %}
 </div>{# end #audit-logs-table #}

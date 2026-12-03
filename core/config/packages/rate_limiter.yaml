@@ -100,3 +100,7 @@ framework:
             policy: 'fixed_window'
             limit: 3
             interval: '1 minute'
+        api_credential:
+            policy: 'fixed_window'
+            limit: 120
+            interval: '1 minute'

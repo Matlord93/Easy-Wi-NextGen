@@ -1,0 +1,51 @@
+title: Move gameserver storage
+back: Back to the storage check
+identify:
+    title: Identify the installation path and disk
+    pool: >-
+        Set POOL to the gameserver path you selected in the panel. Use findmnt to identify the filesystem and device serving that exact path. The agent checks reflinks and atomic directory exchanges using small temporary files at the selected path.
+    software:
+        title: Linux software RAID
+        body: >-
+            Inspect the identified md array with mdadm --detail. Use the assembled array or the LVM or LUKS volume on top of it. Individual member disks remain part of the array.
+    btrfs:
+        title: Btrfs across multiple devices
+        body: >-
+            Run btrfs filesystem show for the pool to see its member devices and btrfs filesystem usage to see the data and metadata profiles. The device named by findmnt may be just one member.
+    hardware:
+        title: Hardware RAID
+        body: >-
+            Match the logical disk displayed by the operating system by model, size and identifier in the controller management interface or with your provider. Seeing a RAID controller alone does not establish which disk it serves.
+    kvm:
+        title: KVM or QEMU guest
+        body: >-
+            The agent sees the virtual disk. Match its serial number or disk ID in your provider panel. Check the physical drives and any RAID setup on the hypervisor or with your provider.
+move:
+    title: Add a separate Btrfs data pool
+    backup: >-
+        Verify your backups of saves, settings, /etc/fstab and the agent configuration. Schedule downtime. Gracefully stop the affected gameservers before copying, then stop the agent.
+    verify: >-
+        Select a separate empty data partition or an empty logical volume. Replace the example path with the stable device name. Check its size, UUID, mounts and visible signatures before formatting as an administrator. Stop if you cannot identify the target with certainty.
+    format: >-
+        Run mkfs.btrfs only on the verified empty target. This creates a new filesystem. Mount it at a temporary path and record its UUID.
+    copy: >-
+        To add a pool, keep the existing instances running on their current disk. You can copy files for a pool with separate installations. First verify that the source path points to the correct mount, including in Rescue. Plan separately for nested mounts. The second rsync line verifies the copy in a dry run.
+    shared: >-
+        For existing Shared Storage instances, restore game backups into new instances in the new pool. The agent's build receipts contain the identity of the original directory. Keep the old pool until you have verified the restored instances.
+    mount: >-
+        Unmount the temporary volume. Back up the former fstab entry. Add the Btrfs UUID you recorded and the actual pool path to the installed system's fstab. Mount the target and check it with findmnt. Keep the depot and instance on the same mount.
+    agent: >-
+        Add any new path to the node settings in the panel and to file_base_dirs in /etc/easywi/agent.conf. Start easywi-agent.service, repeat the storage check and verify a test instance. To roll back the move, stop the services, back up newer saves and restore the old mount and configuration.
+rescue:
+    title: Convert a separate ext4 data volume in Rescue
+    applies: >-
+        This procedure requires a separate ext4 data volume, an external backup, free space, a compatible btrfs-convert and access to your provider's Rescue environment. If the gameserver path is on the root filesystem, use a separate data pool or plan bootloader and initramfs changes for that installation.
+    device: >-
+        Match the recorded UUID and size in Rescue. Activate the correct md array, LVM or LUKS layer as needed. Set DATA_DEV to the final device that contains the ext4 filesystem. Unmount it completely before checking and converting it.
+    convert: >-
+        Check ext4 with e2fsck. Run btrfs-convert once the filesystem passes the check. If conversion fails due to ext4 features or lack of space, copy to a separate Btrfs data volume. Inspect the converted data through a read-only mount.
+    restart: >-
+        Record the new Btrfs UUID in the installed system's mounted fstab. Verify Btrfs support in the normal operating system. Unmount the temporary volume and boot normally. Verify the production mount and run the storage check again.
+    rollback: >-
+        Keep ext2_saved and avoid Btrfs balance or defragmentation during the rollback period. To roll back, back up newer data separately, unmount the volume in Rescue and run btrfs-convert -r on the verified device. Check ext4 and restore the saved fstab entry.
+    reference: Btrfs conversion and rollback documentation

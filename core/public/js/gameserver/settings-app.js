@@ -52,6 +52,7 @@
     const autoUpdateTime = document.getElementById('gs-auto-update-time');
     const autoUpdateTimeWrap = document.getElementById('gs-auto-update-time-wrap');
     const autoUpdateStatus = document.getElementById('gs-auto-update-status');
+    const versionLockCard = document.getElementById('gs-version-lock-card');
     const versionLockEnabled = document.getElementById('gs-version-lock-enabled');
     const versionLockFields = document.getElementById('gs-version-lock-fields');
     const versionLockVersion = document.getElementById('gs-version-lock-version');
@@ -59,6 +60,7 @@
     const versionLockBuildWrap = document.getElementById('gs-version-lock-build-wrap');
     const minecraftPreviews = document.getElementById('gs-minecraft-previews');
     let minecraftVersionLock = {};
+    let supportsVersionLock = true;
     const updateMinecraftBuilds = (selected = versionLockBuild?.value || '') => {
         if (!versionLockBuild) return;
         const channel = minecraftVersionLock.channel;
@@ -166,7 +168,7 @@
         updateStatusLabel(autoUpdateStatus, Boolean(autoUpdateEnabled?.checked));
         const lockEnabled = Boolean(versionLockEnabled?.checked);
         if (versionLockFields) {
-            versionLockFields.hidden = !lockEnabled;
+            versionLockFields.hidden = !supportsVersionLock || !lockEnabled;
         }
         updateStatusLabel(versionLockStatus, lockEnabled);
     };
@@ -275,8 +277,9 @@
         }
     };
 
-    const applyAutomationUi = (automation) => {
+    const applyAutomationUi = (automation, capabilities) => {
         const data = automation || {};
+        supportsVersionLock = capabilities?.supports_version_lock !== false;
         if (autoBackupEnabled) {
             autoBackupEnabled.checked = Boolean(data.auto_backup?.enabled);
         }
@@ -295,6 +298,9 @@
         if (versionLockEnabled) {
             versionLockEnabled.checked = Boolean(data.version_lock?.enabled);
         }
+        if (versionLockCard) {
+            versionLockCard.hidden = !supportsVersionLock && !data.version_lock?.enabled;
+        }
         minecraftVersionLock = data.version_lock || {};
         populateVersionOptions(minecraftVersionLock.available_versions || [], minecraftVersionLock.version || '');
         updateMinecraftBuilds(minecraftVersionLock.build || '');
@@ -304,6 +310,8 @@
     const saveAutomation = async () => {
         setBusy(automationSaveBtn, true, tr('saving'), tr('saveAutomationBtn'));
         try {
+            const lockEnabled = Boolean(versionLockEnabled?.checked);
+            const sendVersionLock = supportsVersionLock || (minecraftVersionLock.enabled && !lockEnabled);
             const payload = await apiClient.request(mount.dataset.urlAutomation, {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
@@ -322,15 +330,17 @@
                             enabled: Boolean(autoUpdateEnabled?.checked),
                             time: autoUpdateTime?.value || DEFAULT_UPDATE_TIME,
                         },
-                        version_lock: {
-                            enabled: Boolean(versionLockEnabled?.checked),
-                            version: versionLockVersion?.value || null,
-                            build: versionLockBuild?.value || null,
-                        },
+                        ...(sendVersionLock ? {
+                            version_lock: {
+                                enabled: lockEnabled,
+                                version: lockEnabled ? versionLockVersion?.value || null : null,
+                                build: lockEnabled ? versionLockBuild?.value || null : null,
+                            },
+                        } : {}),
                     },
                 }),
             });
-            applyAutomationUi(payload.data?.automation || {});
+            applyAutomationUi(payload.data?.automation, payload.data?.capabilities);
             errors.clearInline(errorPanel);
             errors.showToast({
                 message: tr('automationSaved'),
@@ -478,7 +488,7 @@
             const health = await apiClient.request(mount.dataset.urlHealth);
             const summary = await apiClient.request(mount.dataset.urlSettings);
             errors.clearInline(errorPanel);
-            applyAutomationUi(summary.data?.automation || {});
+            applyAutomationUi(summary.data?.automation, summary.data?.capabilities);
             meta.textContent = `Settings healthy · request_id=${health.request_id || ''}`;
             await loadConfigs(summary.data || {});
         } catch (error) {

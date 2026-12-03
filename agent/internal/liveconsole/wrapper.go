@@ -47,8 +47,7 @@ func RunWrapper(instanceID, socketPath string, args []string) error {
 	defer func() { _ = child.Close() }()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	hub := NewHub()
-	hub.instance = instanceID
+	hub := NewInstanceHub(instanceID)
 	defer hub.Close()
 	go func() { _ = ServeOutput(ctx, output, hub) }()
 	logFile, err := OpenLog(filepath.Join(filepath.Dir(socketPath), "console.log"), true)
@@ -97,9 +96,13 @@ func RunWrapper(instanceID, socketPath string, args []string) error {
 	case err = <-exited:
 	case sig := <-signals:
 		_ = child.signal(sig)
+		grace := 10 * time.Second
+		if sig == os.Interrupt {
+			grace = 120 * time.Second
+		}
 		select {
 		case err = <-exited:
-		case <-time.After(10 * time.Second):
+		case <-time.After(grace):
 			_ = child.Close()
 			err = <-exited
 		}
@@ -108,6 +111,13 @@ func RunWrapper(instanceID, socketPath string, args []string) error {
 	select {
 	case <-readDone:
 	case <-time.After(time.Second):
+	}
+	hub.Close()
+	// Give active sockets a short window to deliver their queued shutdown
+	// output before cancelling their connections.
+	select {
+	case <-hub.drained:
+	case <-time.After(250 * time.Millisecond):
 	}
 	return err
 }

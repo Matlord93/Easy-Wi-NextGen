@@ -1,0 +1,34 @@
+shared_storage_ready: 'Gameserver: gemeinsamer Speicher verfügbar'
+source1_and_cs2_supported: 'Dieser Agent unterstützt CS2 und kompatible Source-1-Vorlagen.'
+native_templates_supported: 'Dieser Agent unterstützt außerdem die Linux-Standardvorlagen für %games%.'
+native_game_rust: 'Rust'
+native_game_palworld: 'Palworld'
+native_game_satisfactory: 'Satisfactory'
+native_game_valheim: 'Valheim'
+native_game_project_zomboid: 'Project Zomboid'
+native_game_ark: 'ARK: Survival Evolved'
+native_game_seven_days_to_die: '7 Days to Die'
+native_game_squad: Squad
+native_game_conan_exiles: 'Conan Exiles Enhanced'
+native_game_factorio: Factorio
+native_game_terraria: Terraria
+native_game_fivem: FiveM
+native_game_dayz: DayZ
+native_game_arma3: 'Arma 3'
+native_game_hytale: Hytale
+native_game_windrose: Windrose
+windrose_config_stop_first: 'Beende den Windrose-Server vollständig, bevor du seine Konfiguration speicherst.'
+native_game_v_rising: 'V Rising'
+native_game_enshrouded: Enshrouded
+cs2_supported: 'Dieser Agent unterstützt die CS2-Vorlage.'
+tested_directories: 'Verzeichnisse mit erfolgreichem Reflink-Test'
+verified_hint: 'Der Agent hat echte Reflink-Kopien für diese Verzeichnisse bestätigt. Andere Installationspfade können weiterhin unabhängige Kopien benötigen.'
+update_ready_title: 'Gameserver-Aktualisierung bereit'
+update_ready_body: 'Für Gameserver #%id% ist Build %build% bereit. Starte den Server kontrolliert neu, um die Aktualisierung anzuwenden.'
+update_ready_palworld_body: 'Für deinen Palworld-Server #%id% ist Build %build% bereit. Speichere die Welt im Spiel mit /Save und beende den Server mit /Shutdown. Wähle im Panel Neustart, sobald der Server gestoppt ist.'
+update_ready_save_body: 'Für deinen Satisfactory-Server #%id% ist Build %build% bereit. Speichere zuerst den aktuellen Spielstand im Spiel und starte den Server anschließend im Panel neu.'
+update_ready_zomboid_body: 'Für deinen Project-Zomboid-Server #%id% ist Build %build% bereit. Speichere mit save und beende den Server mit quit in der Serverkonsole. Starte ihn danach im Panel neu.'
+update_ready_ark_body: 'Für deinen ARK-Server #%id% ist Build %build% bereit. Speichere die Welt per RCON mit SaveWorld und beende den Server mit DoExit. Wähle im Panel Neustart, sobald der Server gestoppt ist.'
+update_ready_seven_days_body: 'Für deinen 7-Days-to-Die-Server #%id% ist Build %build% bereit. Speichere mit saveworld und beende den Server mit shutdown in der Serverkonsole. Wähle im Panel Neustart, sobald der Server gestoppt ist.'
+update_ready_stop_body: 'Für deinen Gameserver #%id% ist Build %build% bereit. Speichere den Spielstand und beende den Server. Wähle im Panel Neustart, sobald der Server gestoppt ist.'
+update_applying_body: 'Build %build% wird für Gameserver #%id% automatisch angewendet. Der Server kann dabei vorübergehend nicht erreichbar sein.'

@@ -455,10 +455,20 @@ func rolePackages(role, family string) []string {
 	switch role {
 	case "game":
 		if family == "debian" {
-			return []string{"ca-certificates", "curl", "tar", "xz-utils", "unzip", "tmux", "screen", "lib32gcc-s1", "lib32stdc++6", "libc6-i386", "gnupg", "proftpd-basic", "proftpd-mod-crypto"}
+			return []string{
+				"ca-certificates", "curl", "tar", "xz-utils", "unzip", "tmux", "screen",
+				"lib32gcc-s1", "lib32stdc++6", "libc6-i386",
+				"libatomic1", "libpulse0", "libpulse-dev", // Valheim native server
+				"gnupg", "proftpd-basic", "proftpd-mod-crypto",
+			}
 		}
 		if family == "rhel" {
-			return []string{"ca-certificates", "curl", "tar", "xz", "unzip", "tmux", "screen", "glibc.i686", "libstdc++.i686", "proftpd", "proftpd-utils", "proftpd-mod_sftp"}
+			return []string{
+				"ca-certificates", "curl", "tar", "xz", "unzip", "tmux", "screen",
+				"glibc.i686", "libstdc++.i686",
+				"libatomic", "pulseaudio-libs", "pulseaudio-libs-devel", // Valheim native server
+				"proftpd", "proftpd-utils", "proftpd-mod_sftp",
+			}
 		}
 	case "web":
 		if family == "debian" {

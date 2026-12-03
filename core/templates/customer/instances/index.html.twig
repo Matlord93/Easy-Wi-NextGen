@@ -12,7 +12,7 @@
 {% set onlineCount = instances|filter(instance => (instance.display_status ?? instance.status) in ['running', 'online'])|length %}
 {% set offlineCount = instances|filter(instance => (instance.display_status ?? instance.status) in ['stopped', 'offline'])|length %}
 {% set queryLabels = {} %}
-{% for status in ['online', 'offline', 'lan', 'crashed', 'unknown'] %}
+{% for status in ['online', 'offline', 'unreachable', 'lan', 'crashed', 'unknown'] %}
     {% set queryLabels = queryLabels|merge({(status): t('customer_instance_query_status_' ~ status, locale)}) %}
 {% endfor %}
 {% set queryLabels = queryLabels|merge({'unsupported': t('customer_instance_query_unsupported', locale)}) %}

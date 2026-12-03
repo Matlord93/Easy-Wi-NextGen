@@ -7,16 +7,23 @@ namespace App\Tests\Controller;
 use App\Module\Core\Application\AppSettingsServiceInterface;
 use App\Module\Core\Application\EncryptionServiceInterface;
 use App\Module\Core\Application\FileServiceClient;
+use App\Module\Core\Application\GameTemplateSeedCatalog;
 use App\Module\Core\Application\InstanceFilesystemResolver;
+use App\Module\Core\Domain\Entity\Job;
 use App\Module\Core\Domain\Entity\User;
+use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Gameserver\Application\Configuration\StructuredGameConfiguration;
 use App\Module\Gameserver\Application\GameServerPathResolver;
 use App\Module\Gameserver\Application\MinecraftConfigurationPolicy;
+use App\Module\Gameserver\Application\SquadSharedConfiguration;
+use App\Module\Gameserver\Application\WindroseSharedConfiguration;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Module\Gameserver\UI\Controller\Customer\CustomerGameConfigurationController;
 use App\Repository\InstanceRepositoryInterface;
 use Doctrine\ORM\EntityManagerInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use Psr\Log\NullLogger;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
@@ -116,6 +123,215 @@ final class CustomerGameConfigurationTest extends AbstractWebTestCase
         }
         $client->request('GET', '/instances/'.$id.'/files/legacy?path=config');
         self::assertResponseRedirects('/instances/'.$id.'/files?path=config', 303);
+    }
+
+    public function testStockSquadSetupPreservesTheRconAddressAndPort(): void
+    {
+        $this->seedSite();
+        $instance = $this->seedInstance();
+        $stock = array_find((new GameTemplateSeedCatalog())->listTemplates(), static fn (array $candidate): bool => $candidate['game_key'] === 'squad');
+        self::assertNotNull($stock);
+        $template = $instance->getTemplate();
+        $template->setGameKey('squad');
+        $template->setSteamAppId($stock['steam_app_id']);
+        $template->setSupportedOs(['linux']);
+        $template->setSniperProfile($stock['sniper_profile']);
+        $template->setStartParams($stock['start_params']);
+        $template->setInstallCommand($stock['install_command']);
+        $template->setUpdateCommand($stock['update_command']);
+        $template->setRequiredPorts($stock['required_ports']);
+        $template->setConfigFiles($stock['config_files']);
+        $instance->setInstallPath('/srv/games/squad');
+        $instance->setAssignedPort(27021);
+        $instance->getNode()->setServiceBaseUrl('https://agent.example.test');
+        self::getContainer()->get(EntityManagerInterface::class)->flush();
+
+        $path = SquadSharedConfiguration::RCON_CONFIG_PATH;
+        $content = "// Local comment\r\nIP=0.0.0.0 # bind address\r\nPort=21114 ; default port\r\nPassword=\r\nMaxConnections=5\r\nMaxConnectionsFromSameHost=3\r\nConnectionTimeout=300 ; idle timeout\r\nSecondsBeforeTimeoutCheck=120\r\nAuthenticationTimeout=5\r\n";
+        $writes = 0;
+        $http = new MockHttpClient(static function (string $method, string $url, array $options) use (&$content, &$writes, $path): MockResponse {
+            if ('PUT' === $method) {
+                $data = json_decode($options['body'], true, flags: JSON_THROW_ON_ERROR);
+                self::assertSame($path, $data['path']);
+                self::assertSame(hash('sha256', $content), $data['etag']);
+                $content = $data['content'];
+                ++$writes;
+
+                return new MockResponse(json_encode(['saved' => true, 'new_etag' => hash('sha256', $content), 'path' => $path], JSON_THROW_ON_ERROR));
+            }
+
+            return new MockResponse(json_encode(['content' => $content, 'etag' => hash('sha256', $content), 'path' => $path], JSON_THROW_ON_ERROR));
+        });
+        $controller = $this->controllerFor($http);
+        $call = static function (string $method, string $file, array $values = []) use ($controller, $instance, &$content) {
+            $request = Request::create('/configuration?file='.rawurlencode($file), $method, server: ['CONTENT_TYPE' => 'application/json'], content: json_encode([
+                'file' => $file,
+                'etag' => hash('sha256', $content),
+                'values' => $values,
+            ], JSON_THROW_ON_ERROR));
+            $request->attributes->set('current_user', $instance->getCustomer());
+            $request->headers->set('X-CSRF-TOKEN', 'valid');
+
+            return $controller->configuration($request, $instance->getId());
+        };
+
+        $files = json_decode($call('GET', '')->getContent(), true, flags: JSON_THROW_ON_ERROR)['files'];
+        self::assertContains($path, array_column($files, 'path'));
+        $response = $call('GET', $path);
+        self::assertSame(200, $response->getStatusCode());
+        $fields = array_column(json_decode($response->getContent(), true, flags: JSON_THROW_ON_ERROR)['fields'], null, 'key');
+        self::assertSame(['Password', 'MaxConnections', 'MaxConnectionsFromSameHost', 'ConnectionTimeout', 'SecondsBeforeTimeoutCheck', 'AuthenticationTimeout'], array_keys($fields));
+        self::assertSame('password', $fields['Password']['type']);
+        self::assertSame('', $fields['Password']['value']);
+        self::assertSame(86400, $fields['ConnectionTimeout']['max']);
+        self::assertSame(30, $fields['SecondsBeforeTimeoutCheck']['min']);
+        self::assertSame(3600, $fields['AuthenticationTimeout']['max']);
+
+        foreach ([['IP' => '203.0.113.1'], ['port' => '21115'], ['ConnectionTimeout' => '86401'], ['SecondsBeforeTimeoutCheck' => '29'], ['AuthenticationTimeout' => '-1'], ['Password' => "test\nPort=21115"]] as $values) {
+            self::assertSame(422, $call('PUT', $path, $values)->getStatusCode());
+        }
+        self::assertSame(0, $writes);
+        $saved = $call('PUT', $path, ['Password' => 'synthetic-password', 'ConnectionTimeout' => '0', 'MaxConnections' => '10']);
+        self::assertSame(200, $saved->getStatusCode());
+        self::assertStringNotContainsString('synthetic-password', (string) $saved->getContent());
+        self::assertStringContainsString("// Local comment\r\nIP=0.0.0.0 # bind address\r\nPort=21114 ; default port\r\nPassword=synthetic-password\r\n", $content);
+        self::assertStringContainsString("MaxConnections=10\r\nMaxConnectionsFromSameHost=3\r\nConnectionTimeout=0 ; idle timeout\r\n", $content);
+        self::assertSame(27021, $instance->getAssignedPort());
+        self::assertSame([], $instance->getSetupVars());
+        self::assertArrayNotHasKey($path, $instance->getConfigOverrides());
+
+        self::assertSame(200, $call('PUT', $path, ['Password' => ''])->getStatusCode());
+        self::assertStringContainsString("Password=\r\n", $content);
+        self::assertSame(2, $writes);
+
+        $rawPath = './SquadGame//ServerConfig/Rcon.cfg';
+        $rawBefore = str_replace(['IP=', 'Port='], ['ip=', 'pOrT='], $content);
+        foreach ([str_replace('0.0.0.0', '203.0.113.1', $rawBefore), str_replace('21114', '21115', $rawBefore), "pOrT=21115\r\n".$rawBefore] as $tampered) {
+            try {
+                MinecraftConfigurationPolicy::assertEditable($instance, $rawPath, $rawBefore, $tampered);
+                self::fail('A raw text edit changed a managed RCON setting.');
+            } catch (\InvalidArgumentException $exception) {
+                self::assertStringContainsString('RCON-Port', $exception->getMessage());
+            }
+        }
+        MinecraftConfigurationPolicy::assertEditable($instance, $rawPath, $rawBefore, str_replace('MaxConnections=10', 'MaxConnections=11', $rawBefore));
+
+        $template->setStartParams('exec ./custom-squad.sh');
+        self::assertSame(404, $call('GET', $path)->getStatusCode());
+        $template->setGameKey('squad_windows');
+        $template->setStartParams($stock['start_params']);
+        self::assertSame(404, $call('GET', $path)->getStatusCode());
+        self::assertSame(2, $writes);
+    }
+
+    #[TestWith([GameserverStorageMode::Shared])]
+    #[TestWith([GameserverStorageMode::Dedicated])]
+    #[TestWith([GameserverStorageMode::Auto])]
+    public function testManagedWindroseSetupSavesOnlyAfterStopping(GameserverStorageMode $mode): void
+    {
+        $this->seedSite();
+        $instance = $this->seedInstance();
+        $stock = array_find((new GameTemplateSeedCatalog())->listTemplates(), static fn (array $candidate): bool => $candidate['game_key'] === 'windrose');
+        self::assertNotNull($stock);
+        $template = $instance->getTemplate();
+        $template->setGameKey('windrose');
+        $template->setSteamAppId($stock['steam_app_id']);
+        $template->setSupportedOs(['linux']);
+        $template->setStartParams($stock['start_params']);
+        $template->setSniperProfile($stock['sniper_profile']);
+        $template->setInstallCommand($stock['install_command']);
+        $template->setUpdateCommand($stock['update_command']);
+        $template->setRequiredPorts($stock['required_ports']);
+        $template->setConfigFiles($stock['config_files']);
+        $instance->setInstallPath('/srv/games/windrose');
+        $instance->getNode()->setServiceBaseUrl('https://agent.example.test');
+        $instance->setStorageMode($mode);
+        $instance->setStatus(InstanceStatus::Running);
+        $entityManager = self::getContainer()->get(EntityManagerInterface::class);
+        $entityManager->flush();
+
+        $content = '{"Version":1,"DeploymentId":"vendor","ServerDescription_Persistent":{"ServerName":"Old","MaxPlayerCount":12,"PersistentServerId":"identity","DirectConnectionServerPort":7780,"DirectConnectionProxyAddress":"0.0.0.0","CanLaunchMultipleServerInstances":true}}';
+        $writes = 0;
+        $path = WindroseSharedConfiguration::CONFIG_PATH;
+        $controller = $this->controllerFor(new MockHttpClient(static function (string $method, string $url, array $options) use (&$content, &$writes, $path): MockResponse {
+            if ($method === 'PUT') {
+                $content = json_decode($options['body'], true, flags: JSON_THROW_ON_ERROR)['content'];
+                ++$writes;
+
+                return new MockResponse(json_encode(['saved' => true, 'new_etag' => hash('sha256', $content), 'path' => $path], JSON_THROW_ON_ERROR));
+            }
+
+            return new MockResponse(json_encode(['content' => $content, 'etag' => hash('sha256', $content), 'path' => $path], JSON_THROW_ON_ERROR));
+        }));
+        $call = static function (string $method, array $values = ['ServerDescription_Persistent.ServerName' => 'New session']) use ($controller, $instance, $path, &$content) {
+            $request = Request::create('/configuration?file='.rawurlencode($path), $method, server: ['CONTENT_TYPE' => 'application/json'], content: json_encode([
+                'file' => $path,
+                'etag' => hash('sha256', $content),
+                'values' => $values,
+            ], JSON_THROW_ON_ERROR));
+            $request->attributes->set('current_user', $instance->getCustomer());
+            $request->headers->set('X-CSRF-TOKEN', 'valid');
+
+            return $controller->configuration($request, $instance->getId());
+        };
+        $view = $call('GET');
+        self::assertSame(200, $view->getStatusCode());
+        $readonly = array_column(json_decode($view->getContent(), true, flags: JSON_THROW_ON_ERROR)['fields'], 'readonly', 'key');
+        self::assertTrue($readonly['Version']);
+        self::assertTrue($readonly['DeploymentId']);
+        self::assertTrue($readonly['ServerDescription_Persistent.PersistentServerId']);
+        self::assertTrue($readonly['ServerDescription_Persistent.DirectConnectionProxyAddress']);
+        self::assertTrue($readonly['ServerDescription_Persistent.CanLaunchMultipleServerInstances']);
+        self::assertFalse($readonly['ServerDescription_Persistent.ServerName']);
+        self::assertSame(409, $call('PUT')->getStatusCode());
+        self::assertSame(0, $writes);
+
+        $instance->setStatus(InstanceStatus::Stopped);
+        $start = new Job('instance.start', ['instance_id' => (string) $instance->getId()]);
+        $entityManager->persist($start);
+        $entityManager->flush();
+        self::assertSame(409, $call('PUT')->getStatusCode());
+        $entityManager->remove($start);
+        $entityManager->flush();
+        self::assertSame(422, $call('PUT', ['ServerDescription_Persistent.DirectConnectionProxyAddress' => '127.0.0.1'])->getStatusCode());
+        self::assertSame(0, $writes);
+
+        self::assertSame(200, $call('PUT')->getStatusCode());
+        self::assertSame(1, $writes);
+        $settings = json_decode($content, true, flags: JSON_THROW_ON_ERROR)['ServerDescription_Persistent'];
+        self::assertSame('New session', $settings['ServerName']);
+        self::assertSame(7780, $settings['DirectConnectionServerPort']);
+
+        $template->setStartParams('wine ./custom-windrose.exe');
+        $instance->setStatus(InstanceStatus::Running);
+        $view = $call('GET');
+        self::assertSame(200, $view->getStatusCode());
+        $readonly = array_column(json_decode($view->getContent(), true, flags: JSON_THROW_ON_ERROR)['fields'], 'readonly', 'key');
+        self::assertFalse($readonly['ServerDescription_Persistent.DirectConnectionProxyAddress']);
+        self::assertSame(200, $call('PUT')->getStatusCode());
+        self::assertSame(2, $writes);
+    }
+
+    public function testSevenDaysSandboxCodeReplacesTheLegacySetupOptionsOnlyInModernFiles(): void
+    {
+        $this->seedSite();
+        $instance = $this->seedInstance();
+        $instance->getTemplate()->setGameKey('seven_days_to_die');
+        $configuration = self::getContainer()->get(StructuredGameConfiguration::class);
+        $file = ['path' => 'serverconfig.xml', 'label' => 'Server configuration', 'format' => 'xml', 'schema' => []];
+        $legacy = '<ServerSettings><property name="ServerName" value="Example"/></ServerSettings>';
+        $modern = '<ServerSettings><property name="SandboxCode" value=""/></ServerSettings>';
+
+        self::assertContains('GameDifficulty', array_column($configuration->availableFields($instance, $file, $legacy), 'key'));
+        $available = array_column($configuration->availableFields($instance, $file, $modern), 'key');
+        self::assertNotContains('GameDifficulty', $available);
+        self::assertNotContains('DayNightLength', $available);
+        self::assertNotContains('BloodMoonFrequency', $available);
+        self::assertNotContains('LootAbundance', $available);
+        self::assertContains('ServerName', $available);
+        $fields = $configuration->fields($instance, $file, $modern);
+        self::assertSame('Sandbox-Code', $fields[0]['label']);
+        self::assertSame(['SandboxCode' => 'AAAJABJACJADJARFBNC'], $configuration->validate($fields, ['SandboxCode' => 'AAAJABJACJADJARFBNC']));
     }
 
     public function testNumericSchemasAcceptDecimalsAndEnforceTheirBounds(): void

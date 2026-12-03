@@ -16,23 +16,48 @@ use App\Module\Core\Domain\Enum\UserType;
 use App\Module\PanelCustomer\UI\Controller\Api\AgentApiController;
 use App\Repository\InstanceRepositoryInterface;
 use Doctrine\ORM\EntityManagerInterface;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 final class AgentApiControllerQueryFallbackContractTest extends TestCase
 {
-    public function testControllerContainsA2sFallbackRetryGuardAndQueue(): void
+    #[TestWith([['query_port' => '27681', 'fallback_query_ports' => []], JobResultStatus::Succeeded, null])]
+    #[TestWith([['query_port' => '27680', 'fallback_query_ports' => [27680, 27681]], JobResultStatus::Succeeded, 27681])]
+    #[TestWith([['query_port' => '27681'], JobResultStatus::Succeeded, 27680])]
+    #[TestWith([['query_port' => '27681', 'fallback_query_ports' => [99999]], JobResultStatus::Succeeded, null])]
+    #[TestWith([['query_port' => '27681', 'fallback_query_ports' => [27680]], JobResultStatus::Cancelled, null])]
+    #[TestWith([['query_port' => '27681', 'fallback_query_ports' => [27680], 'fallback_attempted' => true], JobResultStatus::Failed, null])]
+    public function testQueryRetriesOnlyAnEligibleAlternatePort(array $ports, JobResultStatus $result, ?int $fallback): void
     {
-        $controller = (string) file_get_contents(__DIR__.'/../../src/Module/PanelCustomer/UI/Controller/Api/AgentApiController.php');
+        $instance = $this->createInstance();
+        $payload = $ports + ['instance_id' => '1', 'query_type' => 'steam_a2s', 'game_port' => '27680'];
+        $job = new Job('instance.query.check', $payload);
+        $completedAt = new \DateTimeImmutable();
+        $queued = [];
+        $em = $this->createMock(EntityManagerInterface::class);
+        $em->expects(self::exactly($fallback === null ? 1 : 2))->method('persist')->willReturnCallback(static function (object $entity) use (&$queued): void {
+            if ($entity instanceof Job) {
+                $queued[] = $entity;
+            }
+        });
+        $method = new \ReflectionMethod(AgentApiController::class, 'applyInstanceQueryUpdatesFromJob');
 
-        self::assertStringContainsString('shouldQueueA2sFallbackAttempt', $controller);
-        self::assertStringContainsString("new Job('instance.query.check', \$fallbackPayload)", $controller);
-        self::assertStringContainsString("'fallback_attempted'", $controller);
-        self::assertStringContainsString("'instance.query.retry_queued'", $controller);
-        self::assertStringContainsString("['steam_a2s', 'a2s']", $controller);
-        self::assertStringContainsString('resolveFallbackQueryPort', $controller);
-        self::assertStringContainsString('fallback_query_ports', $controller);
-        self::assertStringContainsString('query_timeout', $controller);
-        self::assertStringContainsString('i/o timeout', $controller);
+        $method->invoke($this->createQueryController($instance, $em), $job, $result, 'node-1', [
+            'status' => 'offline',
+            'message' => 'read response: i/o timeout',
+        ], $completedAt);
+
+        if ($fallback === null) {
+            self::assertSame([], $queued);
+            self::assertSame($completedAt, $instance->getQueryCheckedAt());
+        } else {
+            self::assertCount(1, $queued);
+            $retry = $queued[0]->getPayload();
+            self::assertSame((string) $fallback, $retry['query_port']);
+            self::assertSame($ports['query_port'], $retry['fallback_from_query_port']);
+            self::assertTrue($retry['fallback_attempted']);
+            self::assertNull($instance->getQueryCheckedAt());
+        }
     }
 
     public function testJobStartEndpointIsIdempotentForTerminalStates(): void
@@ -142,13 +167,13 @@ final class AgentApiControllerQueryFallbackContractTest extends TestCase
         );
     }
 
-    private function createQueryController(Instance $instance): AgentApiController
+    private function createQueryController(Instance $instance, ?EntityManagerInterface $entityManager = null): AgentApiController
     {
         $controller = (new \ReflectionClass(AgentApiController::class))->newInstanceWithoutConstructor();
         $repository = $this->createStub(InstanceRepositoryInterface::class);
         $repository->method('find')->willReturn($instance);
         new \ReflectionProperty($controller, 'instanceRepository')->setValue($controller, $repository);
-        new \ReflectionProperty($controller, 'entityManager')->setValue($controller, $this->createStub(EntityManagerInterface::class));
+        new \ReflectionProperty($controller, 'entityManager')->setValue($controller, $entityManager ?? $this->createStub(EntityManagerInterface::class));
         new \ReflectionProperty($controller, 'auditLogger')->setValue($controller, $this->createStub(AuditLoggerInterface::class));
 
         return $controller;

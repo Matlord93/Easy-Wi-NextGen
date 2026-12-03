@@ -1,0 +1,8 @@
+{% if storage_mode in ['shared', 'dedicated'] %}
+    <p data-gameserver-storage-mode="{{ storage_mode }}">
+        {{ ('workspace_shop_gameserver_storage_' ~ storage_mode)|trans({}, 'panel_modules') }}
+        {% if explain|default(false) %}
+            <small class="block pm-cell-sub">{{ ('workspace_shop_gameserver_storage_' ~ storage_mode ~ '_details')|trans({}, 'panel_modules') }}</small>
+        {% endif %}
+    </p>
+{% endif %}

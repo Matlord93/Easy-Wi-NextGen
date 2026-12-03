@@ -38,9 +38,10 @@ final class PostLoginRedirectResolver
 
         return match ($user->getType()) {
             UserType::Admin, UserType::Superadmin => '/admin',
+            UserType::AdminStaff => '/admin/staff',
             UserType::Reseller => '/reseller',
+            UserType::ShopStaff => '/staff/shop',
             UserType::Customer => $user->isCustomerAccessEnabled() ? '/customer' : '/',
-            default => '/',
         };
     }
 
@@ -50,6 +51,21 @@ final class PostLoginRedirectResolver
             return false;
         }
         $path = rawurldecode(explode('#', explode('?', $target, 2)[0], 2)[0]);
+
+        if ($user->getType() === UserType::AdminStaff) {
+            return $path === '/admin/staff' || $path === '/account/security';
+        }
+        if ($path === '/admin/staff') {
+            return false;
+        }
+
+        $staffShop = $path === '/staff/shop' || str_starts_with($path, '/staff/shop/');
+        if ($user->getType() === UserType::ShopStaff) {
+            return $staffShop || $path === '/account/security';
+        }
+        if ($staffShop) {
+            return false;
+        }
 
         if (str_starts_with($path, '/admin') && !$user->isAdmin()) {
             return false;

@@ -1,8 +1,10 @@
 <div class="pm-stat" data-disk-measurement="{{ instance.disk_measurement_state }}" hx-get="{{ path('customer_instance_disk_usage', {id: instance.id}) }}" hx-trigger="every 60s" hx-swap="outerHTML">
     <div>
         <span>{{ 'workspace_storage'|trans({}, 'panel_modules') }}</span>
-        <strong>{{ instance.disk_used_human }} <small>/ {{ instance.disk_limit_human }}</small></strong>
-        {% if instance.disk_measurement_state != 'unknown' and instance.disk_limit_bytes > 0 %}
+        <strong>{{ instance.disk_used_human }}{% if not instance.disk_is_exclusive %} <small>/ {{ instance.disk_limit_human }}</small>{% endif %}</strong>
+        {% if instance.disk_is_exclusive and instance.disk_limit_bytes > 0 %}
+            <small class="pm-cell-sub">{{ 'workspace_disk_booked'|trans({'%amount%': instance.disk_limit_human}, 'panel_modules') }}</small>
+        {% elseif instance.disk_measurement_state != 'unknown' and instance.disk_limit_bytes > 0 %}
             <meter class="pm-meter" min="0" max="100" value="{{ min(100, max(0, instance.disk_percent)) }}" aria-label="{{ 'workspace_storage'|trans({}, 'panel_modules') }}"></meter>
         {% endif %}
         {% if instance.disk_measurement_state != 'current' %}

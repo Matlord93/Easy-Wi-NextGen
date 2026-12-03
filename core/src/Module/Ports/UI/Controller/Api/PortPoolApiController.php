@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Module\Ports\UI\Controller\Api;
 
+use App\Infrastructure\Http\ApiReadPage;
 use App\Infrastructure\Http\RequestActor;
 
 use App\Module\Core\Application\AuditLoggerInterface;
@@ -14,6 +15,7 @@ use App\Repository\AgentRepositoryInterface;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\Routing\Attribute\Route;
 
 final class PortPoolApiController
@@ -32,10 +34,16 @@ final class PortPoolApiController
     {
         $this->requireAdmin($request);
 
-        $pools = $this->portPoolRepository->findBy([], ['createdAt' => 'DESC']);
+        $page = ApiReadPage::forToken($request);
+        if ($page !== null && $request->attributes->getString('_route') !== 'admin_port_pools_list_v1') {
+            throw new AccessDeniedHttpException();
+        }
+        $pools = $page === null
+            ? $this->portPoolRepository->findBy([], ['createdAt' => 'DESC'])
+            : $this->portPoolRepository->findBy([], ['id' => 'DESC'], $page->limit + 1, $page->offset);
         $payload = [];
 
-        foreach ($pools as $pool) {
+        foreach ($page === null ? $pools : array_slice($pools, 0, $page->limit) as $pool) {
             $node = $pool->getNode();
             $payload[] = [
                 'id' => $pool->getId(),
@@ -54,7 +62,12 @@ final class PortPoolApiController
             ];
         }
 
-        return new JsonResponse(['port_pools' => $payload]);
+        $response = ['port_pools' => $payload];
+        if ($page !== null) {
+            $response['next_offset'] = $page->nextOffset(count($pools));
+        }
+
+        return new JsonResponse($response);
     }
 
     #[Route(path: '/api/admin/port-pools', name: 'admin_port_pools_create', methods: ['POST'])]

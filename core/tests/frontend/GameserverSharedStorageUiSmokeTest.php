@@ -8,33 +8,34 @@ use PHPUnit\Framework\TestCase;
 
 final class GameserverSharedStorageUiSmokeTest extends TestCase
 {
-    public function testReinstallAppSendsUseSharedStorageFlag(): void
+    public function testReinstallAppDoesNotSendStorageControls(): void
     {
         $script = file_get_contents(__DIR__.'/../../public/js/gameserver/reinstall-app.js');
         self::assertIsString($script);
 
-        self::assertStringContainsString('use_shared_storage', $script);
-        self::assertStringContainsString('gs-reinstall-use-shared-storage', $script);
-        self::assertStringContainsString('shared_storage', $script);
+        self::assertStringNotContainsString('shared_storage', $script);
+        self::assertStringNotContainsString('gs-reinstall-use-shared-storage', $script);
     }
 
-    public function testReinstallTemplateRendersSharedStorageControls(): void
+    public function testReinstallTemplateShowsConfirmationWithoutStorageControls(): void
     {
         $template = file_get_contents(__DIR__.'/../../templates/customer/instances/tabs/reinstall.html.twig');
         self::assertIsString($template);
 
-        self::assertStringContainsString('gs-reinstall-use-shared-storage', $template);
-        self::assertStringContainsString('gs-reinstall-shared-storage-hint', $template);
+        self::assertStringContainsString('gs-reinstall-confirm', $template);
+        self::assertStringNotContainsString('shared-storage', $template);
     }
 
-    public function testAdminCreateFormRendersSharedStorageControls(): void
+    public function testAdminCreateFormGatesSharedStorageOnReportedDirectories(): void
     {
         $template = file_get_contents(__DIR__.'/../../templates/admin/instances/_form.html.twig');
         self::assertIsString($template);
 
-        self::assertStringContainsString('name="use_shared_storage"', $template);
-        self::assertStringContainsString('data-shared-storage-supported', $template);
-        self::assertStringContainsString("admin_instances_shared_storage_hint_unsupported", $template);
+        self::assertStringContainsString('name="gameserver_storage_mode" type="checkbox" value="shared"', $template);
+        self::assertStringContainsString('data-shared-storage-directories', $template);
+        self::assertStringContainsString('data-shared-storage-row hidden', $template);
+        self::assertStringContainsString('sharedStorageCheckbox.disabled = !supported', $template);
+        self::assertStringNotContainsString('name="use_shared_storage"', $template);
     }
 
     public function testInstanceEntityTracksSharedStorageFlag(): void

@@ -7,6 +7,7 @@ namespace App\Tests\Security;
 use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Security\PortalAccessPolicy;
+use App\Module\Core\Application\TraceContext;
 use App\Security\PortalAccessResponse;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpFoundation\Request;
@@ -18,7 +19,7 @@ final class SessionGuardSubscriberCmsAccessTest extends TestCase
     public function testAnonymousBrowserAndAjaxGetTheAppropriateSignInResponse(): void
     {
         $templates = new \Twig\Loader\ArrayLoader(['public/auth/access_problem.html.twig' => '{{ destination }}']);
-        $responses = new PortalAccessResponse($this->createStub(TranslatorInterface::class), new \Twig\Environment($templates));
+        $responses = new PortalAccessResponse($this->createStub(TranslatorInterface::class), new \Twig\Environment($templates), new TraceContext());
         $response = $responses->signIn(Request::create('/admin/cms/pages'));
         self::assertSame(Response::HTTP_UNAUTHORIZED, $response->getStatusCode());
         self::assertSame('login_required', $response->headers->get('X-EasyWi-Problem'));

@@ -36,6 +36,7 @@
     <div class="ng-alert ng-alert--danger">{{ error }}</div>
   {% endif %}
 
+  {% include 'admin/nodes/_depot_cache.html.twig' with {depotNode: selectedNode} only %}
   {% set statusClass = statusMap[selectedNode.status] ?? 'ui-badge--neutral' %}
   <div class="ng-data-card">
     <div class="ng-data-card__header">

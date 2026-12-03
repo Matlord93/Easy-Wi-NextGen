@@ -1,0 +1,16 @@
+{% if depotNode.depotCacheAvailable|default(false) %}
+<div class="nodes-node__meta">
+    <span class="ui-badge ui-badge--success">{{ 'shared_storage_ready'|trans({}, 'gameserver_depot') }}</span>
+    <details>
+        <summary>{{ 'tested_directories'|trans({}, 'gameserver_depot') }}</summary>
+        <ul>{% for directory in depotNode.depotReflinkDirectories %}<li><code>{{ directory }}</code></li>{% endfor %}</ul>
+        <p>{{ (depotNode.depotCacheSource1Available|default(false) ? 'source1_and_cs2_supported' : 'cs2_supported')|trans({}, 'gameserver_depot') }}</p>
+        {% set nativeTemplates = depotNode.depotCacheNativeTemplates|default([]) %}
+        {% if nativeTemplates is not empty %}
+        {% set gameNames = nativeTemplates|map(gameKey => ('native_game_' ~ gameKey)|trans({}, 'gameserver_depot')) %}
+        <p>{{ 'native_templates_supported'|trans({'%games%': gameNames|join(', ')}, 'gameserver_depot') }}</p>
+        {% endif %}
+        <p>{{ 'verified_hint'|trans({}, 'gameserver_depot') }}</p>
+    </details>
+</div>
+{% endif %}

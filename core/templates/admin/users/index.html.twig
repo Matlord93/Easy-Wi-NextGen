@@ -20,7 +20,15 @@
         </div>
     {% endif %}
 
-    <header class="pm-page-head"><div><h1>{{ t('user_management_title',locale) }}</h1><p>{{ t('admin_users_workbench_intro',locale) }}</p></div>{% if canManageUsers %}<a href="#pm-users-create" class="ui-button ui-button--primary" data-panel-reveal="create">+ {{ t('user_management_create_action',locale) }}</a>{% endif %}</header>
+    <header class="pm-page-head">
+        <div><h1>{{ t('user_management_title', locale) }}</h1><p>{{ t('admin_users_workbench_intro', locale) }}</p></div>
+        {% if canManageUsers %}
+            <div class="pm-page-head__actions">
+                <a class="ui-button ui-button--ghost" href="{{ path('admin_permission_groups') }}">{{ t('admin_nav_permission_groups', locale) }}</a>
+                <a href="#pm-users-create" class="ui-button ui-button--primary" data-panel-reveal="create">+ {{ t('user_management_create_action', locale) }}</a>
+            </div>
+        {% endif %}
+    </header>
     <div class="pm-stats pm-stats--four">
 {% include 'components/panel/_stat.html.twig' with {value:users|length,label:t('users',locale)} only %}
 {% include 'components/panel/_stat.html.twig' with {value:users|filter(u => u.type == 'customer')|length,label:t('user_type_customer',locale)} only %}
@@ -46,6 +54,7 @@
             </div>
         </div>
         <form method="post" action="/admin/users" style="padding:16px 20px 20px;">
+            <input type="hidden" name="_token" value="{{ csrf_token('admin-user-create') }}">
             <div class="pm-user-form-grid">
                 <div class="form-field" style="grid-column:1/3;">
                     <label class="form-label">{{ t('email', locale) }}</label>
@@ -56,6 +65,8 @@
                     <select name="type" class="form-input">
                         <option value="customer" {{ createForm.type == 'customer' ? 'selected' : '' }}>{{ t('user_type_customer', locale) }}</option>
                         <option value="reseller" {{ createForm.type == 'reseller' ? 'selected' : '' }}>{{ t('user_type_reseller', locale) }}</option>
+                        <option value="shop_staff" {{ createForm.type == 'shop_staff' ? 'selected' : '' }}>{{ t('user_type_shop_staff', locale) }}</option>
+                        <option value="admin_staff" {{ createForm.type == 'admin_staff' ? 'selected' : '' }}>{{ t('user_type_admin_staff', locale) }}</option>
                         <option value="admin"    {{ createForm.type == 'admin'    ? 'selected' : '' }}>{{ t('user_type_admin', locale) }}</option>
                     </select>
                 </div>
@@ -112,9 +123,11 @@
                             <p style="font-size:13px;font-weight:600;color:var(--ng-text);margin:0;">{{ pending.email }}</p>
                             <div style="display:flex;gap:8px;">
                                 <form method="post" action="/admin/users/{{ pending.id }}/ssh-key/approve">
+                                    <input type="hidden" name="_token" value="{{ csrf_token('admin-user-ssh-approve-' ~ pending.id) }}">
                                     <button type="submit" class="ui-button ui-button--sm" style="background:rgba(34,197,94,0.15);color:var(--aw-status-success, #4ade80);border-color:rgba(34,197,94,0.35);">{{ t('user_management_ssh_pending_approve', locale) }}</button>
                                 </form>
                                 <form method="post" action="/admin/users/{{ pending.id }}/ssh-key/reject">
+                                    <input type="hidden" name="_token" value="{{ csrf_token('admin-user-ssh-reject-' ~ pending.id) }}">
                                     <button type="submit" class="ui-button ui-button--ghost ui-button--sm">{{ t('user_management_ssh_pending_reject', locale) }}</button>
                                 </form>
                             </div>
@@ -147,6 +160,8 @@
                         <option value="">{{ t('admin_users_filter_all_types', locale) }}</option>
                         <option value="customer">{{ t('user_type_customer', locale) }}</option>
                         <option value="reseller">{{ t('user_type_reseller', locale) }}</option>
+                        <option value="shop_staff">{{ t('user_type_shop_staff', locale) }}</option>
+                        <option value="admin_staff">{{ t('user_type_admin_staff', locale) }}</option>
                         <option value="admin">{{ t('user_type_admin', locale) }}</option>
                         <option value="superadmin">Superadmin</option>
                     </select>
@@ -178,6 +193,14 @@
                                     <span class="ui-badge ui-badge--primary">{{ user.type }}</span>
                                 {% elseif user.type == 'reseller' %}
                                     <span class="ui-badge ui-badge--warning">{{ user.type }}</span>
+                                {% elseif user.type == 'shop_staff' %}
+                                    {% if canManageUsers %}
+                                        <a class="ui-badge ui-badge--neutral" href="{{ path('admin_shop_catalog_access') }}">{{ t('user_type_shop_staff', locale) }}</a>
+                                    {% else %}
+                                        <span class="ui-badge ui-badge--neutral">{{ t('user_type_shop_staff', locale) }}</span>
+                                    {% endif %}
+                                {% elseif user.type == 'admin_staff' %}
+                                    <span class="ui-badge ui-badge--neutral">{{ t('user_type_admin_staff', locale) }}</span>
                                 {% else %}
                                     <span class="ui-badge ui-badge--neutral">{{ user.type }}</span>
                                 {% endif %}
@@ -202,6 +225,7 @@
                                     </summary>
                                     <div class="ng-overflow__menu pm-user-menu" style="min-width:340px;right:0;padding:14px;display:flex;flex-direction:column;gap:12px;">
                                         <form method="post" action="/admin/users/{{ user.id }}/details" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+                                            <input type="hidden" name="_token" value="{{ csrf_token('admin-user-details-' ~ user.id) }}">
                                             <div class="form-field" style="grid-column:1/-1;">
                                                 <label class="form-label">{{ t('email', locale) }}</label>
                                                 <input type="email" name="email" value="{{ user.email }}" class="form-input">
@@ -209,8 +233,13 @@
                                             <div class="form-field">
                                                 <label class="form-label">{{ t('type', locale) }}</label>
                                                 <select name="type" class="form-input">
+                                                    {% if user.type == 'superadmin' %}
+                                                        <option value="superadmin" selected>{{ t('user_type_superadmin', locale) }}</option>
+                                                    {% endif %}
                                                     <option value="customer" {{ user.type == 'customer' ? 'selected' : '' }}>{{ t('user_type_customer', locale) }}</option>
                                                     <option value="reseller" {{ user.type == 'reseller' ? 'selected' : '' }}>{{ t('user_type_reseller', locale) }}</option>
+                                                    <option value="shop_staff" {{ user.type == 'shop_staff' ? 'selected' : '' }}>{{ t('user_type_shop_staff', locale) }}</option>
+                                                    <option value="admin_staff" {{ user.type == 'admin_staff' ? 'selected' : '' }}>{{ t('user_type_admin_staff', locale) }}</option>
                                                     <option value="admin"    {{ user.type == 'admin'    ? 'selected' : '' }}>{{ t('user_type_admin', locale) }}</option>
                                                 </select>
                                             </div>
@@ -241,12 +270,18 @@
                                             <div style="grid-column:1/-1;display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
                                                 <button type="submit" class="ui-button ui-button--ghost ui-button--sm">{{ t('user_management_update_action', locale) }}</button>
                                                 {% if canImpersonate and user.type == 'customer' %}
-                                                    <button type="submit" formaction="/admin/users/{{ user.id }}/impersonate" formmethod="post" formtarget="_blank" class="ui-button ui-button--primary ui-button--sm">{{ t('user_management_impersonate_action', locale) }}</button>
+                                                    <button type="submit" form="impersonate-user-{{ user.id }}" class="ui-button ui-button--primary ui-button--sm">{{ t('user_management_impersonate_action', locale) }}</button>
                                                 {% endif %}
                                             </div>
                                         </form>
+                                        {% if canImpersonate and user.type == 'customer' %}
+                                            <form id="impersonate-user-{{ user.id }}" method="post" action="{{ path('admin_users_impersonate', {id: user.id}) }}" target="_blank" hidden>
+                                                <input type="hidden" name="_token" value="{{ csrf_token('admin-user-impersonate-' ~ user.id) }}">
+                                            </form>
+                                        {% endif %}
 
                                         <form method="post" action="/admin/users/{{ user.id }}/preferences" style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;padding-top:10px;border-top:1px solid var(--ng-border);">
+                                            <input type="hidden" name="_token" value="{{ csrf_token('admin-user-preferences-' ~ user.id) }}">
                                             <div class="form-field" style="min-width:120px;">
                                                 <label class="form-label">{{ t('portal_language', locale) }}</label>
                                                 <select name="portal_language" class="form-input form-input--slim">
