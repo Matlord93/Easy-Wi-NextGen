@@ -799,7 +799,7 @@ ensure_system_user() {
 
 ensure_git_safe_dir() {
   local repo_dir="$1"
-  git config --global --get-all safe.directory 2>/dev/null | grep -Fxq "${repo_dir}" \
+  git config --global --get-all safe.directory 2>/dev/null | grep -Fx -- "${repo_dir}" >/dev/null \
     || git config --global --add safe.directory "${repo_dir}"
 }
 
@@ -4725,9 +4725,9 @@ php_module_present_in_list() {
   local module="$1" modules="$2" normalized
   normalized="$(printf '%s\n' "${modules}" | tr '[:upper:]' '[:lower:]')"
   case "${module,,}" in
-    opcache)   printf '%s\n' "${normalized}" | grep -Eq '^(opcache|zend opcache)$' ;;
-    simplexml) printf '%s\n' "${normalized}" | grep -Eq '^(simplexml)$' ;;
-    *)         printf '%s\n' "${normalized}" | grep -Fxq "${module,,}" ;;
+    opcache)   grep -Eq '^(opcache|zend opcache)$' <<< "${normalized}" ;;
+    simplexml) grep -Fxq 'simplexml' <<< "${normalized}" ;;
+    *)         grep -Fxq -- "${module,,}" <<< "${normalized}" ;;
   esac
 }
 
@@ -4771,7 +4771,7 @@ verify_opcache() {
     fi
   fi
 
-  if php -i 2>/dev/null | grep -iq 'opcache.enable'; then
+  if php -i 2>/dev/null | grep -Fi 'opcache.enable' >/dev/null; then
     record_pass "OPcache-Konfiguration ist in php -i sichtbar."
   else
     record_warn "opcache.enable ist in php -i nicht sichtbar."
@@ -4953,7 +4953,7 @@ LOCALE
   update-locale LANG=C.UTF-8 LC_ALL=C.UTF-8 >/dev/null 2>&1 || true
   locale >>"${LOG_FILE}" 2>&1 || true
   locale -a >>"${LOG_FILE}" 2>&1 || true
-  if locale | grep -E '^(LANG|LC_ALL)=' | grep -qi 'utf-8'; then record_pass "UTF-8-Locale aktiv/konfiguriert."; else record_warn "Aktuelle Shell-Locale ist nicht UTF-8; neue Sessions nutzen /etc/default/locale."; fi
+  if locale | grep -E '^(LANG|LC_ALL)=' | grep -i 'utf-8' >/dev/null; then record_pass "UTF-8-Locale aktiv/konfiguriert."; else record_warn "Aktuelle Shell-Locale ist nicht UTF-8; neue Sessions nutzen /etc/default/locale."; fi
 }
 
 configure_php() {
@@ -5454,7 +5454,7 @@ run_check_mode() {
   fi
   for cmd in apt-get dpkg curl wget gpg lsb_release systemctl find file iconv php; do require_command "${cmd}" || true; done
   check_php_modules || true
-  if locale | grep -qi 'utf-8'; then
+  if locale | grep -i 'utf-8' >/dev/null; then
     record_pass "Aktuelle Locale ist UTF-8."
   else
     record_warn "Aktuelle Locale ist nicht UTF-8; --fix setzt C.UTF-8."

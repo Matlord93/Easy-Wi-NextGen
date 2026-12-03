@@ -10,8 +10,8 @@ func licensedBohemiaDepotProfile(source string) (gameDepotUpdateProfile, bool) {
 			RequiredFiles: []string{
 				"libsteam_api.so", "steamclient.so", battleye, "addons/worlds_chernarusplus.pbo", "serverDZ.cfg",
 			},
-			MutablePaths:          []string{"serverDZ.cfg", "profiles", "mpmissions", "mods", "keys", "battleye", "steamapps/workshop"},
-			UnmodifiedPaths:       []string{"DayZServer", "libsteam_api.so", "steamclient.so", battleye},
+			MutablePaths:    []string{"serverDZ.cfg", "profiles", "mpmissions", "mods", "keys", "battleye", "steamapps/workshop"},
+			UnmodifiedPaths: []string{"DayZServer", "libsteam_api.so", "steamclient.so", battleye},
 			ImportForbiddenPaths: []string{
 				"profiles", "mods", "steamapps/workshop", "priority.txt", "whitelist.txt",
 				"battleye/beserver_x64.cfg", "battleye/bans.txt",
@@ -30,7 +30,7 @@ func licensedBohemiaDepotProfile(source string) (gameDepotUpdateProfile, bool) {
 				"server.cfg", "basic.cfg", ".local/share/Arma 3", ".local/share/Arma 3 - Other Profiles",
 				"mpmissions", "mods", "keys", "battleye", "steamapps/workshop",
 			},
-			UnmodifiedPaths:       []string{"arma3server_x64", "linux64/libsteam_api.so", "linux64/steamclient.so", battleye},
+			UnmodifiedPaths: []string{"arma3server_x64", "linux64/libsteam_api.so", "linux64/steamclient.so", battleye},
 			ImportForbiddenPaths: []string{
 				"server.cfg", "basic.cfg", ".local/share/Arma 3", ".local/share/Arma 3 - Other Profiles",
 				"mods", "steamapps/workshop", "battleye/beserver_x64.cfg", "battleye/bans.txt",

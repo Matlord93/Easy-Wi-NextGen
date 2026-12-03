@@ -55,7 +55,7 @@ for pseudo in ['json', 'posix', 'fileinfo', 'dom', 'simplexml', 'tokenizer', 'ct
     if re.search(r'php\$\{php_version\}-' + pseudo + r'|php-' + pseudo, script):
         raise SystemExit(f'pseudo/integrated module {pseudo} must not be forced as an apt package')
 require(r'php -r \'exit\(extension_loaded\("Zend OPcache"\) \|\| extension_loaded\("opcache"\) \? 0 : 1\);\'', 'OPcache extension_loaded runtime check missing')
-require(r"grep -iq 'opcache\.enable'", 'OPcache verification via php -i missing')
+require(r"grep -Fi 'opcache\.enable' >/dev/null", 'OPcache verification via php -i missing')
 require(r'php-fpm\$\{php_version\}', 'versioned php-fpm check missing')
 require(r'update-alternatives --display php', 'php update-alternatives diagnostic missing')
 require(r'/etc/php/\$\{php_version\}/cli/php\.ini', 'versioned PHP CLI ini path missing')
