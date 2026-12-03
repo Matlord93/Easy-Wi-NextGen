@@ -35,6 +35,9 @@ const (
 var consoleCommandRateLimiter = newTokenBucketLimiter(5, time.Second)
 
 func handleInstanceCreate(job jobs.Job, senders ...JobLogSender) (jobs.Result, func() error) {
+	if gameDepotRequiresReflink(job.Payload) {
+		return failureResult(job.ID, errors.New("required shared gameserver storage cannot use this installation path"))
+	}
 	if runtime.GOOS == "windows" {
 		return handleInstanceCreateWindows(job)
 	}
@@ -144,7 +147,7 @@ func handleInstanceCreate(job jobs.Job, senders ...JobLogSender) (jobs.Result, f
 		return failureResult(job.ID, err)
 	}
 	templateValues := buildInstanceTemplateValues(instanceDir, instanceDir, requiredPortsRaw, allocatedPorts, job.Payload)
-	sharedSpecs, err := parseSharedPathSpecs(job.Payload)
+	sharedSpecs, err := selectedSharedPathSpecs(job.Payload, "instance_create")
 	if err != nil {
 		return failureResult(job.ID, err)
 	}
@@ -158,7 +161,7 @@ func handleInstanceCreate(job jobs.Job, senders ...JobLogSender) (jobs.Result, f
 	}
 	startCommand := startScriptPath
 	startParams = ""
-	sharedActive := shouldUseSharedStorage(job.Payload, "instance_create")
+	sharedActive := len(sharedSpecs) > 0
 	sharedRoot := payloadValue(job.Payload, "shared_server_dir")
 	if sharedRoot == "" {
 		sharedKey := payloadValue(job.Payload, "shared_key")
@@ -845,11 +848,11 @@ func handleInstanceReinstall(job jobs.Job, logSender JobLogSender) (jobs.Result,
 	} else if !os.IsNotExist(err) {
 		return failureResult(job.ID, fmt.Errorf("inspect gameserver profiles before reinstalling: %w", err))
 	}
-	sharedSpecs, err := parseSharedPathSpecs(job.Payload)
+	sharedSpecs, err := selectedSharedPathSpecs(job.Payload, "instance_reinstall")
 	if err != nil {
 		return failureResult(job.ID, err)
 	}
-	sharedActive := len(sharedSpecs) > 0 && shouldUseSharedStorage(job.Payload, "instance_reinstall")
+	sharedActive := len(sharedSpecs) > 0
 	sharedRoot := payloadValue(job.Payload, "shared_server_dir")
 	if sharedActive && sharedRoot == "" {
 		sharedKey := payloadValue(job.Payload, "shared_key")
@@ -1194,20 +1197,16 @@ func handleInstanceReinstall(job jobs.Job, logSender JobLogSender) (jobs.Result,
 var reinstallGameDepot = installFromGameDepotCache
 
 func stageGameDepotForReinstall(job jobs.Job, pool string, uid, gid int, logSender JobLogSender) (gameDepotCacheResult, string, error) {
-	required := gameDepotRequiresReflink(job.Payload)
+	if !gameDepotRequiresReflink(job.Payload) {
+		return gameDepotCacheResult{}, "", nil
+	}
 	_, eligible := readGameDepotRecipe(job.Payload)
 	if !eligible {
-		if required {
-			return gameDepotCacheResult{}, "", errors.New("shared gameserver build requirements are invalid")
-		}
-		return gameDepotCacheResult{}, "", nil
+		return gameDepotCacheResult{}, "", errors.New("shared gameserver build requirements are invalid")
 	}
 	staging, err := os.MkdirTemp(pool, ".easywi-reinstall-")
 	if err != nil {
-		if required {
-			return gameDepotCacheResult{}, "", err
-		}
-		return gameDepotCacheResult{}, "", nil
+		return gameDepotCacheResult{}, "", err
 	}
 	server := filepath.Join(staging, "server")
 	if err := os.Mkdir(server, instanceDirMode); err != nil {
@@ -1218,7 +1217,7 @@ func stageGameDepotForReinstall(job jobs.Job, pool string, uid, gid int, logSend
 	if err != nil || result.buildID == "" {
 		forgetGameDepotReceipt(pool, server)
 		_ = os.RemoveAll(staging)
-		if err == nil && required {
+		if err == nil {
 			err = errors.New("shared gameserver build was not prepared")
 		}
 		return gameDepotCacheResult{}, "", err

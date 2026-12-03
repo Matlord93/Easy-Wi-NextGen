@@ -125,7 +125,7 @@ final readonly class GameserverGameSwitcher
             }
             $draft = $instance->draftForGame($template, $targetPath);
             $this->validateTarget($instance, $draft);
-            $payload = $this->payloads->buildSniperInstallPayload($draft, allowDepotCache: true);
+            $payload = $this->payloads->buildSniperInstallPayload($draft);
             $job = new Job(self::JOB_TYPE, array_replace($payload, [
                 'game_switch_root' => $root,
                 'game_switch_original_template_id' => (string) $originalId,

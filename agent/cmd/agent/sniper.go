@@ -595,11 +595,11 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 	if baseDir == "" {
 		baseDir = defaultInstanceBaseDir()
 	}
-	sharedSpecs, err := parseSharedPathSpecs(job.Payload)
+	sharedSpecs, err := selectedSharedPathSpecs(job.Payload, "sniper_"+action)
 	if err != nil {
 		return failureResult(job.ID, err)
 	}
-	sharedContextActive := shouldUseSharedStorage(job.Payload, "sniper_"+action) && len(sharedSpecs) > 0
+	sharedContextActive := len(sharedSpecs) > 0
 	sharedEnabled := sharedContextActive && action == "install"
 	if serviceName == "" {
 		serviceName = fmt.Sprintf("gs-%s", instanceID)
@@ -894,12 +894,12 @@ func handleSniperAction(job jobs.Job, action string, logSender JobLogSender) (jo
 		}
 		archiveBuild = build
 	}
-	recipe, _ := readGameDepotRecipe(job.Payload)
-	canUseDepot := archiveSource == "" && action == "install" && (usesSteamCmd || recipe.Source != "") && !sharedEnabled && !prepareMinecraft
-	if gameDepotRequiresReflink(job.Payload) && !canUseDepot {
-		return failureResult(job.ID, errors.New("required shared gameserver storage cannot use this installation path"))
-	}
-	if canUseDepot {
+	if gameDepotRequiresReflink(job.Payload) {
+		recipe, _ := readGameDepotRecipe(job.Payload)
+		canUseDepot := archiveSource == "" && action == "install" && (usesSteamCmd || recipe.Source != "") && !sharedEnabled && !prepareMinecraft
+		if !canUseDepot {
+			return failureResult(job.ID, errors.New("required shared gameserver storage cannot use this installation path"))
+		}
 		depotResult, err = installFromGameDepotCache(job, filepath.Dir(userHomeDir), instanceDir, uid, gid, logSender)
 		if err != nil {
 			return failureResult(job.ID, err)

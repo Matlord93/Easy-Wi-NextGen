@@ -206,7 +206,7 @@ final class InstanceApiController
         }
 
         $minecraftPortSettings = \App\Module\Gameserver\Application\MinecraftPortPlan::settings($template, (bool) ($payload['minecraft_rcon'] ?? false), (bool) ($payload['minecraft_query'] ?? false));
-        $requiredPorts = \App\Module\Gameserver\Application\MinecraftPortPlan::definitions($template, $minecraftPortSettings);
+        $requiredPorts = \App\Module\Gameserver\Application\MinecraftPortPlan::definitions($template, $minecraftPortSettings, GameserverStorageMode::Dedicated);
         $requiredCount = count($requiredPorts);
 
         if ($portBlock !== null) {
@@ -234,6 +234,7 @@ final class InstanceApiController
         );
 
         $instance->setInstanceBaseDir($instanceBaseDir);
+        $instance->setStorageMode(GameserverStorageMode::Dedicated);
         $instance->setSetupVars($minecraftPortSettings);
         try { $this->minecraftCatalog?->pinSelection($instance, (string) ($payload['minecraft_version'] ?? ''), (string) ($payload['minecraft_build'] ?? '')); }
         catch (\InvalidArgumentException $error) { return new JsonResponse(['error' => $error->getMessage()], 422); }

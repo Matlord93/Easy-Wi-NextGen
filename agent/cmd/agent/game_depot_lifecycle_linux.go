@@ -45,6 +45,11 @@ type gameDepotRecoveryOptions struct {
 
 var errGameDepotRequiresStopped = errors.New("save and stop the server before applying the update")
 
+func gameDepotUsesInstallationReceipt(payload map[string]any) bool {
+	mode := gameserverStorageMode(payload)
+	return mode == "" || mode == "shared"
+}
+
 func gameDepotInstancePaths(job jobs.Job) (string, string, string, error) {
 	id, customer := payloadValue(job.Payload, "instance_id"), payloadValue(job.Payload, "customer_id")
 	if id == "" || customer == "" {
@@ -62,7 +67,7 @@ func gameDepotInstancePaths(job jobs.Job) (string, string, string, error) {
 // Adopt the stop policy for a previously installed service only after the
 // Panel has prepared the direct engine start script and the old child is gone.
 func adoptSatisfactorySharedStopPolicy(job jobs.Job, serviceName, startScript, unitDir string) error {
-	if payloadValue(job.Payload, "satisfactory_shared_stop_policy") != "true" || startScript == "" ||
+	if !gameDepotUsesInstallationReceipt(job.Payload) || payloadValue(job.Payload, "satisfactory_shared_stop_policy") != "true" || startScript == "" ||
 		payloadValue(job.Payload, "game_key") != "satisfactory" || payloadValue(job.Payload, "steam_app_id") != "1690800" {
 		return nil
 	}
@@ -295,6 +300,9 @@ func writeDurableGameDepotFile(path string, data []byte) error {
 }
 
 func recoverGameDepotBeforeStart(job jobs.Job, serviceName string) error {
+	if !gameDepotUsesInstallationReceipt(job.Payload) {
+		return nil
+	}
 	pool, instanceDir, _, err := gameDepotInstancePaths(job)
 	if err != nil {
 		return nil
@@ -325,6 +333,9 @@ func recoverGameDepotBeforeStart(job jobs.Job, serviceName string) error {
 // refresh the public Steam build when no exact build was queued.
 func applyGameDepotUpdate(job jobs.Job, serviceName string, prepareRestart func() error, logSender JobLogSender) (gameDepotCacheResult, error) {
 	restart := prepareRestart != nil
+	if restart && !gameDepotUsesInstallationReceipt(job.Payload) {
+		return gameDepotCacheResult{}, prepareRestart()
+	}
 	if !restart && !gameDepotCacheSupported() {
 		if gameDepotRequiresReflink(job.Payload) {
 			return gameDepotCacheResult{}, errors.New("shared gameserver updates require a compatible agent")

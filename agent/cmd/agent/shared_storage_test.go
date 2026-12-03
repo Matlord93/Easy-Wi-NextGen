@@ -557,6 +557,28 @@ func TestShouldUseSharedStorage_SharedPathsAloneDoesNotActivate(t *testing.T) {
 	}
 }
 
+func TestSharedPathSpecsAreParsedOnlyForSelectedLegacyStorage(t *testing.T) {
+	for _, action := range []string{"instance_create", "sniper_install", "instance_reinstall"} {
+		payload := map[string]any{"shared_runtime_mode": "bind", "shared_paths": "stale metadata"}
+		if specs, err := selectedSharedPathSpecs(payload, action); len(specs) != 0 || err != nil {
+			t.Fatalf("%s activated legacy storage using only a runtime hint: %+v, %v", action, specs, err)
+		}
+		payload["gameserver_storage_mode"] = "dedicated"
+		payload["use_shared_storage"] = true
+		if specs, err := selectedSharedPathSpecs(payload, action); len(specs) != 0 || err != nil {
+			t.Fatalf("%s did not override stale metadata with Dedicated: %+v, %v", action, specs, err)
+		}
+		payload["gameserver_storage_mode"] = "auto"
+		if _, err := selectedSharedPathSpecs(payload, action); err == nil {
+			t.Fatalf("%s no longer validates specs for an explicit legacy Shared job", action)
+		}
+		payload["shared_paths"] = []any{map[string]any{"path": "maps", "mode": "bind", "readonly": true}}
+		if specs, err := selectedSharedPathSpecs(payload, action); len(specs) != 1 || err != nil {
+			t.Fatalf("%s lost legacy Shared selection: %+v, %v", action, specs, err)
+		}
+	}
+}
+
 func TestShouldUseSharedStorage_ActivatesForSharedFlagsAndModes(t *testing.T) {
 	cases := []map[string]any{
 		{"shared_enabled": true},

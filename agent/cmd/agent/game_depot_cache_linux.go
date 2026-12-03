@@ -71,57 +71,40 @@ func gameDepotBuilderCanTraverse(path string) bool {
 }
 
 func installFromGameDepotCache(job jobs.Job, pool, instanceDir string, uid, gid int, logSender JobLogSender) (gameDepotCacheResult, error) {
+	if !gameDepotRequiresReflink(job.Payload) {
+		return gameDepotCacheResult{}, nil
+	}
 	recipe, eligible := readGameDepotRecipe(job.Payload)
 	if !eligible || !gameDepotCacheSupported() {
-		if gameDepotRequiresReflink(job.Payload) {
-			return gameDepotCacheResult{}, errors.New("shared gameserver storage is unavailable or the depot recipe is invalid")
-		}
-		return gameDepotCacheResult{}, nil
+		return gameDepotCacheResult{}, errors.New("shared gameserver storage is unavailable or the depot recipe is invalid")
 	}
 	// Never replace an existing installation or data created before provisioning.
 	empty, err := emptyGameDepotDirectory(instanceDir)
 	if err != nil || !empty {
-		if recipe.RequireReflink {
-			if cache, err := findGameDepotPool(pool); err == nil {
-				if _, existing, err := readGameDepotInstallation(cache, pool, instanceDir); err == nil && existing.Pending == nil && existing.Recipe.matches(recipe) {
-					return gameDepotCacheResult{buildID: existing.Build, mode: "reflink", reused: true}, nil
-				}
+		if cache, err := findGameDepotPool(pool); err == nil {
+			if _, existing, err := readGameDepotInstallation(cache, pool, instanceDir); err == nil && existing.Pending == nil && existing.Recipe.matches(recipe) {
+				return gameDepotCacheResult{buildID: existing.Build, mode: "reflink", reused: true}, nil
 			}
-			return gameDepotCacheResult{}, errors.New("shared gameserver storage requires an empty instance directory")
 		}
-		return gameDepotCacheResult{}, nil
+		return gameDepotCacheResult{}, errors.New("shared gameserver storage requires an empty instance directory")
 	}
-	if recipe.RequireReflink {
-		if !probeSharedGameDepot(pool) {
-			return gameDepotCacheResult{}, errors.New("shared gameserver storage requires reflinks and safe build exchanges in the instance storage pool")
-		}
-		if gameDepotCrossesMount(pool, instanceDir) {
-			return gameDepotCacheResult{}, errors.New("shared gameserver storage requires the depot pool and the instance directory to be on the same mount")
-		}
+	if !probeSharedGameDepot(pool) {
+		return gameDepotCacheResult{}, errors.New("shared gameserver storage requires reflinks and safe build exchanges in the instance storage pool")
+	}
+	if gameDepotCrossesMount(pool, instanceDir) {
+		return gameDepotCacheResult{}, errors.New("shared gameserver storage requires the depot pool and the instance directory to be on the same mount")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Hour)
 	defer cancel()
 	cache, err := openGameDepotPool(pool)
 	if err != nil {
-		if recipe.RequireReflink {
-			return gameDepotCacheResult{}, fmt.Errorf("shared gameserver storage unavailable: %w", err)
-		}
-		log.Printf("game depot cache unavailable job=%s: %v", job.ID, err)
-		return gameDepotCacheResult{}, nil
+		return gameDepotCacheResult{}, fmt.Errorf("shared gameserver storage unavailable: %w", err)
 	}
 	build, err := resolveGameDepotBuild(ctx, cache, recipe, time.Time{}, job.ID, logSender)
 	if err != nil {
-		if recipe.RequireReflink {
-			return gameDepotCacheResult{}, fmt.Errorf("shared gameserver build unavailable: %w", err)
-		}
-		log.Printf("game depot cache unavailable job=%s: %v", job.ID, err)
-		return gameDepotCacheResult{}, nil
+		return gameDepotCacheResult{}, fmt.Errorf("shared gameserver build unavailable: %w", err)
 	}
-	mode, err := materializeGameDepot(ctx, pool, cache, build.tree, instanceDir, uid, gid, recipe.RequireReflink)
-	if !recipe.RequireReflink && (errors.Is(err, unix.EXDEV) || errors.Is(err, unix.ENOTEMPTY) || errors.Is(err, unix.EEXIST)) {
-		log.Printf("game depot cache could not publish job=%s; using the regular installation: %v", job.ID, err)
-		return gameDepotCacheResult{}, nil
-	}
+	mode, err := materializeGameDepot(ctx, pool, cache, build.tree, instanceDir, uid, gid, true)
 	if err != nil {
 		return gameDepotCacheResult{}, fmt.Errorf("materialize game depot: %w", err)
 	}

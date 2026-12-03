@@ -15,7 +15,9 @@ use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Core\Domain\Enum\InstanceUpdatePolicy;
 use App\Module\Core\Domain\Enum\UserType;
+use App\Module\Gameserver\Application\GameserverInstallDirectory;
 use App\Module\Gameserver\Application\GameServerInstallPathManager;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Module\Ports\Infrastructure\Repository\PortBlockRepositoryInterface;
 use App\Repository\AgentRepositoryInterface;
 use App\Repository\TemplateRepository;
@@ -40,6 +42,7 @@ final class AdminShopProvisioningController
         private readonly AppSettingsServiceInterface $appSettingsService,
         private readonly EntityManagerInterface $entityManager,
         private readonly GameServerInstallPathManager $installPathManager,
+        private readonly GameserverInstallDirectory $installDirectories,
         private readonly TranslatorInterface $translator,
     ) {
     }
@@ -120,7 +123,11 @@ final class AdminShopProvisioningController
         }
 
         if ($instanceBaseDir === '') {
-            $instanceBaseDir = $this->resolveDefaultInstanceBaseDir($node);
+            try {
+                $instanceBaseDir = $this->installDirectories->configured($node)[0] ?? $this->resolveDefaultInstanceBaseDir($node);
+            } catch (\InvalidArgumentException $exception) {
+                return new JsonResponse(['error' => $exception->getMessage()], JsonResponse::HTTP_BAD_REQUEST);
+            }
         }
         if (!$this->isAbsolutePath($instanceBaseDir)) {
             return new JsonResponse(['error' => 'Instance base dir must be an absolute path.'], JsonResponse::HTTP_BAD_REQUEST);
@@ -163,6 +170,7 @@ final class AdminShopProvisioningController
             InstanceUpdatePolicy::Manual,
         );
         $instance->setInstanceBaseDir($instanceBaseDir);
+        $instance->setStorageMode(GameserverStorageMode::Dedicated);
 
         $this->entityManager->persist($instance);
         $this->entityManager->flush();

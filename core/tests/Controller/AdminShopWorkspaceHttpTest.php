@@ -6,6 +6,7 @@ namespace App\Tests\Controller;
 
 use App\Module\Core\Application\Contracts\RentalCapacity;
 use App\Module\Core\Application\GameTemplateSeedCatalog;
+use App\Module\Core\Domain\Entity\Instance;
 use App\Module\Core\Domain\Entity\ModuleSetting;
 use App\Module\Core\Domain\Entity\RentalCapacityPool;
 use App\Module\Core\Domain\Entity\ShopCategory;
@@ -18,6 +19,7 @@ use App\Module\Core\Domain\Entity\Ts6Node;
 use App\Module\Core\Domain\Enum\ShopProductKind;
 use Doctrine\ORM\EntityManagerInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 
 final class AdminShopWorkspaceHttpTest extends AbstractWebTestCase
 {
@@ -111,6 +113,38 @@ final class AdminShopWorkspaceHttpTest extends AbstractWebTestCase
         self::assertSame(in_array($kind, ['kvm', 'proxmox'], true) ? 'pool' : null, $saved->getProvisioningOptions()['address_mode'] ?? null);
         self::assertSame('proxmox' === $kind ? 900 : null, $saved->getProvisioningOptions()['proxmox_template_id'] ?? null);
         self::assertSame($jobsBefore, (int) self::getContainer()->get(EntityManagerInterface::class)->getConnection()->fetchOne('SELECT COUNT(*) FROM jobs'));
+    }
+
+    #[TestWith([null, '/srv/node-games'])]
+    #[TestWith(['/srv/selected-games', '/srv/selected-games'])]
+    public function testManualShopProvisioningCreatesDedicatedInstanceAtTheNodeDirectory(?string $selected, string $expected): void
+    {
+        $client = self::createClient();
+        $this->loginAsRole($client, 'admin');
+        $fixture = $this->seedInstance();
+        $node = $fixture->getNode();
+        $node->setMetadata(['os' => 'linux', 'instance_base_dirs' => ['/srv/node-games', '/srv/selected-games'], 'gameserver_depot_cache' => true]);
+        self::getContainer()->get(EntityManagerInterface::class)->flush();
+
+        $payload = [
+            'email' => $fixture->getCustomer()->getEmail(),
+            'template_id' => $fixture->getTemplate()->getId(),
+            'node_id' => $node->getId(),
+            'cpu_limit' => 100,
+            'ram_limit' => 2048,
+            'disk_limit' => 10240,
+        ];
+        if ($selected !== null) {
+            $payload['instance_base_dir'] = $selected;
+        }
+        $client->jsonRequest('POST', '/api/v1/admin/shop/provision', $payload);
+        self::assertResponseStatusCodeSame(201);
+        $result = json_decode((string) $client->getResponse()->getContent(), true, 512, JSON_THROW_ON_ERROR);
+        $created = self::getContainer()->get(EntityManagerInterface::class)->find(Instance::class, $result['instance_id']);
+        self::assertNotNull($created);
+        self::assertSame('dedicated', $created->getStorageMode()->value);
+        self::assertSame($expected, $created->getInstanceBaseDir());
+        self::assertStringStartsWith($expected.'/gs', $result['install_path']);
     }
 
     public function testMissingDisabledAndExhaustedPoolsBlockCheckoutIncludingSelectedVariants(): void

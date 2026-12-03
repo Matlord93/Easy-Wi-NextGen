@@ -1246,6 +1246,17 @@ final class AgentApiController
     private function resolveDispatchPayload(Job $job): array
     {
         $payload = $job->getPayload();
+        if (array_key_exists(GameserverDepotCache::PAYLOAD_KEY, $payload)) {
+            $mode = strtolower(trim(ScalarValue::text($payload['gameserver_storage_mode'] ?? null)));
+            $recipe = JsonArray::orEmpty($payload[GameserverDepotCache::PAYLOAD_KEY]);
+            if ($mode !== 'shared' && ($mode !== '' || ($recipe['require_reflink'] ?? false) !== true)) {
+                // Older queued Auto jobs must also use the standalone installer on older agents.
+                unset($payload[GameserverDepotCache::PAYLOAD_KEY]);
+                if ($mode === 'dedicated' || !filter_var($payload['shared_enabled'] ?? $payload['use_shared_storage'] ?? false, FILTER_VALIDATE_BOOL)) {
+                    $payload['shared_runtime_mode'] = 'none';
+                }
+            }
+        }
         if ($job->getType() !== 'instance.sftp.credentials.reset') {
             return $payload;
         }

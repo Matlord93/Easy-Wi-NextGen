@@ -182,7 +182,7 @@ workspace_shop_billing_policy_choice: Auswahl zwischen minutengenauer Abrechnung
 workspace_shop_billing_policy_help: "Bei Vorkasse erhält der Kunde bei der Bestellung die Rechnung für 30 Tage. Sobald sie bezahlt ist, beginnt die Bereitstellung."
 workspace_shop_billing_policy_invalid: Die gewählte Abrechnung ist ungültig.
 workspace_shop_gameserver_storage: Installationsart
-workspace_shop_gameserver_storage_auto: Automatisch
+workspace_shop_gameserver_storage_auto: Standard (Einzelinstallation)
 workspace_shop_gameserver_storage_choose: Installationsart auswählen
 workspace_shop_gameserver_storage_shared: Shared Storage
 workspace_shop_gameserver_storage_dedicated: Separate Vollinstallation

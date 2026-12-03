@@ -979,11 +979,12 @@ final class AdminInstanceController
         $steamPassword = (string) $request->request->get('steam_password', '');
         $instanceBaseDir = trim((string) $request->request->get('instance_base_dir', ''));
         /** @var mixed $rawStorageMode */
-        $rawStorageMode = $request->request->all()['gameserver_storage_mode'] ?? GameserverStorageMode::Auto->value;
-        if (!in_array($rawStorageMode, [GameserverStorageMode::Auto->value, GameserverStorageMode::Shared->value], true)) {
+        $rawStorageMode = $request->request->all()['gameserver_storage_mode'] ?? GameserverStorageMode::Dedicated->value;
+        $storageMode = is_string($rawStorageMode) ? GameserverStorageMode::tryFrom($rawStorageMode) : null;
+        if ($storageMode === null) {
             $errors[] = $this->translator->trans('admin_instances_shared_storage_invalid', [], 'portal');
+            $storageMode = GameserverStorageMode::Dedicated;
         }
-        $storageMode = $rawStorageMode === GameserverStorageMode::Shared->value ? GameserverStorageMode::Shared : GameserverStorageMode::Auto;
 
         if ($customerId === null || $templateId === null || $nodeId === '' || $cpuLimitValue === null || $ramLimitValue === null || $diskLimitValue === null) {
             $errors[] = 'Customer, template, node, and resource limits are required.';
@@ -1185,7 +1186,7 @@ final class AdminInstanceController
             'steam_account' => '',
             'steam_password' => '',
             'instance_base_dir' => $this->appSettingsService->getInstanceBaseDir(),
-            'gameserver_storage_mode' => GameserverStorageMode::Auto->value,
+            'gameserver_storage_mode' => GameserverStorageMode::Dedicated->value,
             'instance_base_dirs' => $this->getKnownInstanceBaseDirs(),
             'errors' => [],
             'port_pool_notice' => $portPoolNotice,

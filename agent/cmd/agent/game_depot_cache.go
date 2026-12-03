@@ -261,20 +261,30 @@ type gameDepotCacheResult struct {
 }
 
 func gameDepotRequiresReflink(payload map[string]any) bool {
+	switch gameserverStorageMode(payload) {
+	case "shared":
+		return true
+	case "":
+		// In older jobs the recipe itself carried the explicit Shared choice.
+	default:
+		return false
+	}
 	raw, _ := payload["game_depot_cache"].(map[string]any)
 	required, _ := raw["require_reflink"].(bool)
 	return required
 }
 
 func readGameDepotRecipe(payload map[string]any) (gameDepotRecipe, bool) {
-	if payloadValue(payload, "minecraft_managed") == "true" || payloadValue(payload, "target_build_id", "target_version") != "" {
+	if !gameDepotRequiresReflink(payload) || payloadValue(payload, "minecraft_managed") == "true" ||
+		payloadValue(payload, "target_build_id", "target_version") != "" {
 		return gameDepotRecipe{}, false
 	}
 	if gameType, _ := resolveGameType(payload); strings.Contains(gameType, "minecraft") {
 		return gameDepotRecipe{}, false
 	}
-	raw, ok := payload["game_depot_cache"].(map[string]any)
-	if !ok {
+	raw, _ := payload["game_depot_cache"].(map[string]any)
+	required, _ := raw["require_reflink"].(bool)
+	if !required {
 		return gameDepotRecipe{}, false
 	}
 	var platforms []string
@@ -293,7 +303,6 @@ func readGameDepotRecipe(payload map[string]any) (gameDepotRecipe, bool) {
 	case []string:
 		platforms = values
 	}
-	required, _ := raw["require_reflink"].(bool)
 	if rawSource, isArchive := raw["source"]; isArchive {
 		source, ok := rawSource.(string)
 		recipe := gameDepotRecipe{Source: source, Platforms: platforms, RequireReflink: required}
@@ -311,21 +320,9 @@ func readGameDepotRecipe(payload map[string]any) (gameDepotRecipe, bool) {
 	if _, err := strconv.ParseUint(appID, 10, 32); err != nil {
 		return gameDepotRecipe{}, false
 	}
-	if isWineSharedDepotApp(appID) {
-		recipe := gameDepotRecipe{AppID: appID, Platforms: platforms, RequireReflink: required}
-		_, supported := recipe.sharedUpdateProfile()
-		return recipe, supported
-	}
-	if len(platforms) == 1 && platforms[0] == "linux" ||
-		appID == "222860" && len(platforms) == 2 && platforms[0] == "windows" && platforms[1] == "linux" {
-		recipe := gameDepotRecipe{AppID: appID, Platforms: platforms, RequireReflink: required}
-		if required {
-			_, supported := recipe.sharedUpdateProfile()
-			return recipe, supported
-		}
-		return recipe, true
-	}
-	return gameDepotRecipe{}, false
+	recipe := gameDepotRecipe{AppID: appID, Platforms: platforms, RequireReflink: required}
+	_, supported := recipe.sharedUpdateProfile()
+	return recipe, supported
 }
 
 func (result gameDepotCacheResult) apply(output map[string]string) {

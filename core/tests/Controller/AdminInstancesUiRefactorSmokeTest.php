@@ -78,7 +78,7 @@ final class AdminInstancesUiRefactorSmokeTest extends AbstractWebTestCase
         self::assertStringContainsString('hx-post="/admin/instances/', $table);
     }
 
-    public function testDirectSharedStorageRequiresTrustedCS2AndAReportedDirectory(): void
+    public function testDirectCreationRequiresOptInAndAReportedDirectoryForSharedStorage(): void
     {
         $this->seedSite();
         $client = static::createClient();
@@ -161,12 +161,27 @@ final class AdminInstancesUiRefactorSmokeTest extends AbstractWebTestCase
         self::assertInstanceOf(Instance::class, $created);
         self::assertSame(GameserverStorageMode::Shared, $created->getStorageMode());
         self::assertFalse($created->isSharedStorageEnabled());
-        $job = $em->getRepository(Job::class)->findOneBy(['type' => 'sniper.install'], ['id' => 'DESC']);
+        $job = array_find($em->getRepository(Job::class)->findBy(['type' => 'sniper.install']), static fn (Job $job): bool => ($job->getPayload()['instance_id'] ?? null) === (string) $created->getId());
         self::assertInstanceOf(Job::class, $job);
         self::assertSame(
             ['steam_app_id' => '730', 'platforms' => ['linux'], 'require_reflink' => true],
             $job->getPayload()['game_depot_cache'] ?? null,
         );
+        self::assertArrayNotHasKey('use_shared_storage', $job->getPayload());
+
+        unset($values['gameserver_storage_mode']);
+        $values['server_name'] = 'Dedicated CS2 from admin';
+        $client->request('POST', '/admin/instances', $values + ['instance_base_dir' => '/srv/game-builds']);
+        self::assertResponseStatusCodeSame(303);
+        self::assertStringContainsString('install=queued', (string) $client->getResponse()->headers->get('Location'));
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $created = $em->getRepository(Instance::class)->findOneBy(['serverName' => 'Dedicated CS2 from admin']);
+        self::assertInstanceOf(Instance::class, $created);
+        self::assertSame(GameserverStorageMode::Dedicated, $created->getStorageMode());
+        self::assertFalse($created->isSharedStorageEnabled());
+        $job = array_find($em->getRepository(Job::class)->findBy(['type' => 'sniper.install']), static fn (Job $job): bool => ($job->getPayload()['instance_id'] ?? null) === (string) $created->getId());
+        self::assertInstanceOf(Job::class, $job);
+        self::assertArrayNotHasKey('game_depot_cache', $job->getPayload());
         self::assertArrayNotHasKey('use_shared_storage', $job->getPayload());
 
         $list = $client->request('GET', '/admin/instances/table');

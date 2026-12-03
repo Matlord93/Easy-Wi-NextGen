@@ -182,7 +182,7 @@ workspace_shop_billing_policy_choice: Choice of per-minute billing or advance pa
 workspace_shop_billing_policy_help: "With advance payment, customers receive an invoice for 30 days when they order. Provisioning begins as soon as the invoice is paid."
 workspace_shop_billing_policy_invalid: The selected billing option is invalid.
 workspace_shop_gameserver_storage: Installation type
-workspace_shop_gameserver_storage_auto: Automatic
+workspace_shop_gameserver_storage_auto: Standard (separate installation)
 workspace_shop_gameserver_storage_choose: Select installation type
 workspace_shop_gameserver_storage_shared: Shared storage
 workspace_shop_gameserver_storage_dedicated: Separate full installation

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Tests\Controller;
 
 use App\Module\Core\Domain\Entity\Instance;
+use App\Module\Gameserver\Domain\Enum\GameserverStorageMode;
 use App\Module\Gameserver\Infrastructure\Client\AgentGameServerClient;
 use App\Module\Gameserver\Infrastructure\Client\AgentGameServerClientInterface;
 use App\Module\Ports\Application\GamePortPoolPolicy;
@@ -136,6 +137,7 @@ final class GamePortAllocationTest extends AbstractWebTestCase
         $id = json_decode($client->getResponse()->getContent(), true)['id'];
         $em = self::getContainer()->get(EntityManagerInterface::class);
         $created = $em->find(Instance::class, $id);
+        self::assertSame(GameserverStorageMode::Dedicated, $created->getStorageMode());
         $block = $em->find(PortBlock::class, $created->getPortBlockId());
         self::assertSame(32001, $block->getStartPort());
         self::assertSame('minecraft', $block->getPool()->getGameScope());

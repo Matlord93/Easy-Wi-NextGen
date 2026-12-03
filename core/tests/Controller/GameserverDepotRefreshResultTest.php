@@ -362,6 +362,36 @@ final class GameserverDepotRefreshResultTest extends AbstractWebTestCase
         self::assertNull($job->getLastErrorCode());
     }
 
+    #[TestWith([null, false])]
+    #[TestWith([GameserverStorageMode::Auto, true])]
+    #[TestWith([GameserverStorageMode::Dedicated, true])]
+    public function testQueuedStandaloneInstallDoesNotSendStaleDepotToAgent(?GameserverStorageMode $mode, bool $requiresReflink): void
+    {
+        [$instance, $em, $payload] = $this->fixture('cs2');
+        $instance->setStorageMode($mode ?? GameserverStorageMode::Auto);
+        $payload[GameserverDepotCache::PAYLOAD_KEY]['require_reflink'] = $requiresReflink;
+        if ($mode === null) {
+            unset($payload['gameserver_storage_mode']);
+        } else {
+            $payload['gameserver_storage_mode'] = $mode->value;
+        }
+        $payload['install_command'] = 'steamcmd +app_update 730 validate +quit';
+        $payload['shared_runtime_mode'] = 'bind';
+        $job = new Job('sniper.install', $payload);
+        $em->persist($job);
+        $em->flush();
+
+        $controller = self::getContainer()->get(AgentApiController::class);
+        $dispatch = (new \ReflectionMethod($controller, 'buildJobsResponse'))->getClosure($controller);
+        $response = $em->getConnection()->transactional(static fn () => $dispatch($instance->getNode()));
+        $dispatched = json_decode((string) $response->getContent(), true, flags: JSON_THROW_ON_ERROR)['jobs'];
+
+        self::assertSame([$job->getId()], array_column($dispatched, 'id'));
+        self::assertArrayNotHasKey(GameserverDepotCache::PAYLOAD_KEY, $dispatched[0]['payload']);
+        self::assertSame('none', $dispatched[0]['payload']['shared_runtime_mode']);
+        self::assertSame($payload['install_command'], $dispatched[0]['payload']['install_command']);
+    }
+
     /** @return iterable<string, array{string, array<string, bool|list<string|int>>, array<string, bool|list<string|int>>}> */
     public static function mandatoryReflinkCapabilities(): iterable
     {

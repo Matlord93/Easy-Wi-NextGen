@@ -251,7 +251,7 @@ final class InstanceInstallServiceTest extends TestCase
             ? 'cd -- {{arg:INSTANCE_DIR}} && exec /bin/sh ./SquadGameServer.sh Port={{PORT_GAME}} QueryPort={{PORT_QUERY}} RCONPort={{PORT_RCON}} -log -MaxPlayers={{MAX_PLAYERS}}'
             : 'cd -- {{arg:INSTANCE_DIR}} && exec /bin/sh ./SquadGameServer.sh Port={{PORT_GAME}} QueryPort={{PORT_QUERY}}'
                 .' RCONPORT={{PORT_RCON}} beaconport={{PORT_BEACON}} FIXEDMAXPLAYERS=42 RANDOM=NONE -log';
-        foreach ([$install['payload'], $builder->buildRuntimePayload($instance), $builder->buildSniperUpdatePayload($instance), $builder->buildSniperInstallPayload($instance, allowDepotCache: true)] as $payload) {
+        foreach ([$install['payload'], $builder->buildRuntimePayload($instance), $builder->buildSniperUpdatePayload($instance), $builder->buildSniperInstallPayload($instance)] as $payload) {
             self::assertSame(range(27021, $legacyBlock ? 27023 : 27026), $payload['ports']);
             self::assertSame($expectedReservations, array_column($payload['port_reservations'], 'port', 'role'));
             self::assertSame($expectedStart, $payload['start_params']);
@@ -325,7 +325,7 @@ final class InstanceInstallServiceTest extends TestCase
         $builder = new InstanceJobPayloadBuilder($this->createStub(TemplateInstallResolverInterface::class), $blocks, $this->createStub(SharedStorageTemplateLocatorInterface::class));
         $install = $this->buildService(portBlocks: $blocks)->prepareInstall($instance);
         self::assertTrue($install['ok']);
-        $payloads = [$install['payload'], $builder->buildRuntimePayload($instance), $builder->buildSniperUpdatePayload($instance), $builder->buildSniperInstallPayload($instance, allowDepotCache: true)];
+        $payloads = [$install['payload'], $builder->buildRuntimePayload($instance), $builder->buildSniperUpdatePayload($instance), $builder->buildSniperInstallPayload($instance)];
         foreach ($payloads as $payload) {
             self::assertSame('v_rising', $payload['game_key']);
             self::assertSame('1829350', $payload['steam_app_id']);
@@ -357,7 +357,7 @@ final class InstanceInstallServiceTest extends TestCase
         $builder = new InstanceJobPayloadBuilder($this->createStub(TemplateInstallResolverInterface::class), $blocks, $this->createStub(SharedStorageTemplateLocatorInterface::class));
         $install = $this->buildService(portBlocks: $blocks)->prepareInstall($instance);
         self::assertTrue($install['ok']);
-        $payloads = [$install['payload'], $builder->buildRuntimePayload($instance), $builder->buildSniperUpdatePayload($instance), $builder->buildSniperInstallPayload($instance, allowDepotCache: true)];
+        $payloads = [$install['payload'], $builder->buildRuntimePayload($instance), $builder->buildSniperUpdatePayload($instance), $builder->buildSniperInstallPayload($instance)];
         foreach ($payloads as $payload) {
             self::assertSame('enshrouded', $payload['game_key']);
             self::assertSame('2278520', $payload['steam_app_id']);
@@ -384,7 +384,7 @@ final class InstanceInstallServiceTest extends TestCase
         $builder = new InstanceJobPayloadBuilder($this->createStub(TemplateInstallResolverInterface::class), $blocks, $this->createStub(SharedStorageTemplateLocatorInterface::class));
         $install = $this->buildService(portBlocks: $blocks)->prepareInstall($instance);
         self::assertTrue($install['ok']);
-        foreach ([$install['payload'], $builder->buildRuntimePayload($instance), $builder->buildSniperUpdatePayload($instance), $builder->buildSniperInstallPayload($instance, allowDepotCache: true)] as $payload) {
+        foreach ([$install['payload'], $builder->buildRuntimePayload($instance), $builder->buildSniperUpdatePayload($instance), $builder->buildSniperInstallPayload($instance)] as $payload) {
             self::assertSame('windrose', $payload['game_key']);
             self::assertSame('4129620', $payload['steam_app_id']);
             self::assertSame(WindroseSharedConfiguration::WINE_START, $payload['start_params']);
@@ -549,7 +549,7 @@ final class InstanceInstallServiceTest extends TestCase
         self::assertNotEmpty($result['payload']['shared_paths'] ?? []);
     }
 
-    public function testInitialInstallationAndGameSwitchCanUseAnAnonymousDepotCache(): void
+    public function testInstallAndReinstallUseTheDepotOnlyWhenSharedStorageIsSelected(): void
     {
         $instance = $this->buildInstance([], ['linux'], 'linux',
             'steamcmd +force_install_dir {{INSTANCE_DIR}} +login {{STEAM_LOGIN}} +app_update 730 validate +quit',
@@ -560,66 +560,60 @@ final class InstanceInstallServiceTest extends TestCase
         $template->setSniperProfile('steam');
         $template->setUpdateCommand('steamcmd +force_install_dir {{INSTANCE_DIR}} +login {{STEAM_LOGIN}} +app_update 730 +quit');
         $template->setRequirements(['shared_paths' => [['source' => 'game/bin', 'target' => 'bin', 'mode' => 'bind', 'readonly' => true]]]);
-        $instance->getNode()->recordHeartbeat(['os' => 'linux'], 'cache-agent', null, [], ['gameserver_depot_cache' => true]);
+        $instance->setInstanceBaseDir('/srv/games');
+        $instance->setInstallPath('/srv/games/cs2/customer');
+        $node = $instance->getNode();
+        $capabilities = [GameserverDepotCache::CAPABILITY => true, 'gameserver_depot_reflink_dirs' => ['/srv/games']];
+        $node->recordHeartbeat(['os' => 'linux'], 'cache-agent', null, [], $capabilities);
 
         $resolver = $this->createStub(TemplateInstallResolverInterface::class);
         $builder = new InstanceJobPayloadBuilder($resolver, $this->createStub(PortBlockRepositoryInterface::class), $this->createStub(SharedStorageTemplateLocatorInterface::class));
         $service = $this->buildService();
-        $cacheRecipe = ['steam_app_id' => '730', 'platforms' => ['linux']];
+        $requiredRecipe = ['steam_app_id' => '730', 'platforms' => ['linux'], 'require_reflink' => true];
 
-        $install = $service->prepareInstall($instance, true);
-        self::assertTrue($install['ok']);
-        self::assertSame($cacheRecipe, $install['payload']['game_depot_cache']);
-        self::assertSame('cs2', $install['payload']['game_key']);
-        self::assertArrayNotHasKey('use_shared_storage', $install['payload']);
-        self::assertArrayNotHasKey('shared_paths', $install['payload']);
-        $switch = $builder->buildSniperInstallPayload($instance, allowDepotCache: true);
-        self::assertSame($cacheRecipe, $switch['game_depot_cache']);
-        self::assertArrayNotHasKey('game_depot_cache', $builder->buildSniperInstallPayload($instance));
-        self::assertArrayNotHasKey('game_depot_cache', $builder->buildSniperUpdatePayload($instance));
+        foreach ([GameserverStorageMode::Auto, GameserverStorageMode::Dedicated] as $mode) {
+            $instance->setStorageMode($mode);
+            $install = $service->prepareInstall($instance);
+            self::assertTrue($install['ok']);
+            foreach ([$install['payload'], $builder->buildSniperInstallPayload($instance), $builder->buildSniperUpdatePayload($instance)] as $payload) {
+                self::assertSame($mode->value, $payload['gameserver_storage_mode']);
+                self::assertSame('/srv/games/cs2/customer', $payload['install_path']);
+                self::assertArrayNotHasKey('game_depot_cache', $payload);
+                self::assertArrayNotHasKey('use_shared_storage', $payload);
+                self::assertArrayNotHasKey('shared_paths', $payload);
+                self::assertSame('none', $payload['shared_runtime_mode'] ?? 'none');
+            }
+        }
 
-        $instance->setSteamAccount('customer-steam');
-        $instance->setSetupVars(['STEAM_PASSWORD' => 'account-password']);
-        self::assertArrayNotHasKey('game_depot_cache', $service->prepareInstall($instance)['payload']);
-        $instance->setSteamAccount(null);
-        $instance->setSetupVars([]);
-        $instance->setLockedBuildId('12345');
-        self::assertArrayNotHasKey('game_depot_cache', $service->prepareInstall($instance)['payload']);
-        $instance->setLockedBuildId(null);
-
+        $instance->setStorageMode(GameserverStorageMode::Auto);
         $instance->setSharedStorageEnabled(true);
         $legacy = $service->prepareInstall($instance, true);
         self::assertArrayNotHasKey('game_depot_cache', $legacy['payload']);
         self::assertSame('true', $legacy['payload']['use_shared_storage']);
+        self::assertSame('bind', $legacy['payload']['shared_runtime_mode']);
+        self::assertSame('cs2', $legacy['payload']['game_type']);
         $instance->setSharedStorageEnabled(false);
 
-        $instance->setStorageMode(GameserverStorageMode::Dedicated);
-        $dedicated = $service->prepareInstall($instance, true);
-        self::assertTrue($dedicated['ok']);
-        self::assertArrayNotHasKey('game_depot_cache', $dedicated['payload']);
-        self::assertArrayNotHasKey('shared_paths', $dedicated['payload']);
-
         $instance->setStorageMode(GameserverStorageMode::Shared);
-        $instance->setInstanceBaseDir('/srv/games');
-        $instance->setInstallPath('/srv/games/cs2/customer');
-        self::assertSame('GAMESERVER_SHARED_STORAGE_UNAVAILABLE', $service->prepareInstall($instance)['error_code']);
-        $instance->getNode()->recordHeartbeat(['os' => 'linux'], 'cache-agent', null, [], [
-            'gameserver_depot_cache' => true,
-            'gameserver_depot_reflink_dirs' => ['/srv/games'],
-        ]);
         $shared = $service->prepareInstall($instance);
         self::assertTrue($shared['ok']);
-        $requiredRecipe = $cacheRecipe + ['require_reflink' => true];
+        self::assertSame('shared', $shared['payload']['gameserver_storage_mode']);
         self::assertSame($requiredRecipe, $shared['payload']['game_depot_cache']);
+        self::assertSame($requiredRecipe, $builder->buildSniperInstallPayload($instance)['game_depot_cache']);
         self::assertSame($requiredRecipe, $builder->buildSniperUpdatePayload($instance)['game_depot_cache']);
         self::assertSame(GameserverStorageMode::Shared, $instance->draftForGame($template, '/srv/games/cs2/switch')->getStorageMode());
 
+        $node->recordHeartbeat(['os' => 'linux'], 'old-agent', null);
+        self::assertSame('GAMESERVER_SHARED_STORAGE_UNAVAILABLE', $service->prepareInstall($instance)['error_code']);
+        $node->recordHeartbeat(['os' => 'linux'], 'cache-agent', null, [], $capabilities);
         $instance->setInstallPath('/srv/games-private/cs2');
         self::assertSame('GAMESERVER_SHARED_STORAGE_UNAVAILABLE', $service->prepareInstall($instance)['error_code']);
-        $instance->setStorageMode(GameserverStorageMode::Auto);
 
-        $instance->getNode()->recordHeartbeat(['os' => 'linux'], 'old-agent', null);
-        self::assertArrayNotHasKey('game_depot_cache', $service->prepareInstall($instance)['payload']);
+        $instance->setStorageMode(GameserverStorageMode::Auto);
+        $direct = $service->prepareInstall($instance);
+        self::assertTrue($direct['ok']);
+        self::assertSame('/srv/games-private/cs2', $direct['payload']['install_path']);
+        self::assertArrayNotHasKey('game_depot_cache', $direct['payload']);
     }
 
     public function testSeparatelyProbedNestedPoolControlsSharedStorageEligibility(): void
@@ -739,10 +733,9 @@ final class InstanceInstallServiceTest extends TestCase
             self::assertSame([], $cache->sharedInstallationDirectories([$node], [$template]));
             self::assertSame('GAMESERVER_SHARED_STORAGE_UNAVAILABLE', $service->prepareInstall($instance)['error_code']);
             $instance->setStorageMode(GameserverStorageMode::Auto);
-            self::assertSame(
-                $newSharedAllowed ? ['steam_app_id' => (string) $appId, 'platforms' => $platforms] : null,
-                $service->prepareInstall($instance)['payload']['game_depot_cache'] ?? null,
-            );
+            $direct = $service->prepareInstall($instance);
+            self::assertTrue($direct['ok']);
+            self::assertArrayNotHasKey('game_depot_cache', $direct['payload']);
             $template->setStartParams($seed['start_params']);
             $instance->setStorageMode(GameserverStorageMode::Shared);
         }
@@ -773,7 +766,7 @@ final class InstanceInstallServiceTest extends TestCase
         self::assertTrue($install['ok']);
         self::assertFalse(GameserverDepotCache::allowsNewSharedStorage($instance->getTemplate()));
 
-        foreach ([$install['payload'], $builder->buildSniperInstallPayload($instance, allowDepotCache: true), $builder->buildSniperUpdatePayload($instance), $builder->buildRuntimePayload($instance)] as $payload) {
+        foreach ([$install['payload'], $builder->buildSniperInstallPayload($instance), $builder->buildSniperUpdatePayload($instance), $builder->buildRuntimePayload($instance)] as $payload) {
             self::assertSame($game, $payload['game_key']);
             self::assertSame((string) $seed['steam_app_id'], $payload['steam_app_id']);
             self::assertSame($game, $payload['official_game_archive']);

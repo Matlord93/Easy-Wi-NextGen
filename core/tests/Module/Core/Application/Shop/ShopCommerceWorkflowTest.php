@@ -27,9 +27,11 @@ use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Core\Domain\Enum\InvoiceStatus;
 use App\Module\Core\Domain\Enum\PaymentStatus;
 use App\Module\Core\Domain\Enum\ShopOrderStatus;
+use App\Module\Core\Domain\Enum\ShopProductKind;
 use App\Module\Core\Domain\Enum\UserType;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\SchemaTool;
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\HttpFoundation\Request;
 
@@ -167,6 +169,41 @@ final class ShopCommerceWorkflowTest extends KernelTestCase
         self::assertSame(0, $coupon->getUsedCount());
         self::assertSame(ShopOrderStatus::Cancelled, $order->getStatus());
         self::assertNull($order->getInstance());
+    }
+
+    #[TestWith(['dedicated'])]
+    #[TestWith(['auto'])]
+    public function testOrdinaryPaidOrderKeepsTheBookedInstallDirectory(string $mode): void
+    {
+        $node = $this->product->getNode();
+        $node->setMetadata(['os' => 'linux', 'instance_base_dirs' => ['/srv/game-default', '/srv/game-custom']]);
+        $this->product->configureKind(ShopProductKind::Gameserver, [
+            'gameserver_storage_mode' => $mode,
+            'instance_base_dir' => '/srv/game-custom',
+        ]);
+        $this->em->flush();
+
+        $order = $this->order();
+        self::assertSame($mode, $order->getConfiguration()['gameserver_storage_mode']);
+        self::assertSame('/srv/game-custom', $order->getConfiguration()['instance_base_dir'] ?? null);
+        $this->pay($order);
+        $this->product->configureKind(ShopProductKind::Gameserver, [
+            'gameserver_storage_mode' => 'shared',
+            'instance_base_dir' => '/srv/game-default',
+        ]);
+        $this->em->flush();
+
+        self::getContainer()->get(ShopProvisioningService::class)->fulfill($order);
+        self::assertSame(ShopOrderStatus::Provisioned, $order->getStatus());
+        $instance = $order->getInstance();
+        self::assertNotNull($instance);
+        self::assertSame($mode, $instance->getStorageMode()->value);
+        self::assertSame('/srv/game-custom', $instance->getInstanceBaseDir());
+        $job = $this->em->getRepository(Job::class)->findOneBy(['type' => 'sniper.install']);
+        self::assertNotNull($job);
+        self::assertSame('/srv/game-custom', $job->getPayload()['base_dir']);
+        self::assertStringStartsWith('/srv/game-custom/gs', $job->getPayload()['install_path']);
+        self::assertArrayNotHasKey('game_depot_cache', $job->getPayload());
     }
 
     public function testFreeCouponOrderDoesNotCreateAZeroValueInvoice(): void

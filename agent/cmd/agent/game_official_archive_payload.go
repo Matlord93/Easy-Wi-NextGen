@@ -32,11 +32,11 @@ func readStandaloneOfficialArchive(payload map[string]any) (string, error) {
 	if game != source || payloadValue(payload, "steam_app_id") != appID {
 		return "", errors.New("official archive does not match the game identity")
 	}
-	if _, cached := payload["game_depot_cache"]; cached ||
+	if _, cached := payload["game_depot_cache"]; gameserverStorageMode(payload) != "dedicated" && (cached ||
 		parsePayloadBool(payloadValue(payload, "use_shared_storage"), false) ||
 		parsePayloadBool(payloadValue(payload, "shared_enabled"), false) ||
 		shouldUseSharedStorage(payload, "sniper_install") ||
-		strings.EqualFold(strings.TrimSpace(payloadValue(payload, "gameserver_storage_mode")), "shared") {
+		gameDepotRequiresReflink(payload)) {
 		return "", errors.New("standalone official archives cannot use shared gameserver storage")
 	}
 	if _, err := standaloneOfficialArchiveSlots(payload); err != nil {

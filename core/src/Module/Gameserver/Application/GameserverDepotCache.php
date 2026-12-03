@@ -113,29 +113,22 @@ final readonly class GameserverDepotCache
     public function recipeFor(Instance $instance, array $envVars, ?string $targetVersion = null): ?array
     {
         $node = $instance->getNode();
-        $mode = $instance->getStorageMode();
-        if ($mode === GameserverStorageMode::Dedicated || !self::supportsCache($node)
+        if ($instance->getStorageMode() !== GameserverStorageMode::Shared
             || $instance->isSharedStorageEnabled() || $instance->getLockedVersion() !== null
             || $instance->getLockedBuildId() !== null || $targetVersion !== null) {
             return null;
         }
         $template = $instance->getTemplate();
-        // Auto can also materialize reflinks. Only use it for verified large base installs.
-        if ($mode === GameserverStorageMode::Auto && !self::allowsNewSharedStorage($template)) {
+        $appId = self::sharedIdentity($template);
+        $baseDirectory = $instance->getInstanceBaseDir();
+        if ($appId === null || $baseDirectory === null || !self::supportsSharedProfile($node, $appId, $baseDirectory)
+            || !self::supportsInstallationDirectories($node, $baseDirectory, $instance->getInstallPath())) {
             return null;
         }
-        if ($mode === GameserverStorageMode::Shared) {
-            $appId = self::sharedIdentity($template);
-            $baseDirectory = $instance->getInstanceBaseDir();
-            if ($appId === null || $baseDirectory === null || !self::supportsSharedProfile($node, $appId, $baseDirectory)
-                || !self::supportsInstallationDirectories($node, $baseDirectory, $instance->getInstallPath())) {
-                return null;
-            }
-            if (isset(self::PUBLISHER_ARCHIVES[$appId])) {
-                return $this->catalog->matchesOfficialArchiveTemplate($template)
-                    ? ['source' => $appId, 'platforms' => ['linux'], 'require_reflink' => true]
-                    : null;
-            }
+        if (isset(self::PUBLISHER_ARCHIVES[$appId])) {
+            return $this->catalog->matchesOfficialArchiveTemplate($template)
+                ? ['source' => $appId, 'platforms' => ['linux'], 'require_reflink' => true]
+                : null;
         }
 
         // The normal install must handle account credentials and private depots.
@@ -143,20 +136,16 @@ final readonly class GameserverDepotCache
             return null;
         }
 
-        $recipe = $this->catalog->trustedDepotCacheRecipe($template, self::usesNativeSharedProfile($instance));
+        $recipe = $this->catalog->trustedDepotCacheRecipe($template, self::isNativeSharedIdentity($appId));
 
         if ($recipe === null) {
             return null;
         }
-        $result = [
+        return [
             'steam_app_id' => (string) $recipe['steam_app_id'],
             'platforms' => $recipe['platforms'],
+            'require_reflink' => true,
         ];
-        if ($mode === GameserverStorageMode::Shared) {
-            $result['require_reflink'] = true;
-        }
-
-        return $result;
     }
 
     public static function allowsNewSharedStorage(Template $template): bool

@@ -1585,7 +1585,7 @@ final class CustomerInstanceActionApiController
         }
 
         try {
-            $jobPayload = $this->instanceJobPayloadBuilder->buildSniperInstallPayload($instance, $instance->isSharedStorageEnabled(), $targetVersion, allowDepotCache: true);
+            $jobPayload = $this->instanceJobPayloadBuilder->buildSniperInstallPayload($instance, $instance->isSharedStorageEnabled(), $targetVersion);
         } catch (\RuntimeException $exception) {
             if ($exception->getMessage() !== 'GAMESERVER_SHARED_STORAGE_UNAVAILABLE') {
                 throw $exception;

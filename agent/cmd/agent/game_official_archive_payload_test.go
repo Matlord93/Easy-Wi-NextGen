@@ -32,6 +32,17 @@ func TestStandaloneOfficialArchivePayload(t *testing.T) {
 	}
 }
 
+func TestDedicatedOfficialArchiveIgnoresStaleSharedStorageMetadata(t *testing.T) {
+	payload := map[string]any{
+		"official_game_archive": "factorio", "official_game_archive_slots": "8",
+		"game_key": "factorio", "steam_app_id": "427520", "gameserver_storage_mode": "dedicated",
+		"use_shared_storage": true, "game_depot_cache": map[string]any{"require_reflink": true},
+	}
+	if source, err := readStandaloneOfficialArchive(payload); source != "factorio" || err != nil {
+		t.Fatalf("the independent publisher install rejected stale Shared metadata: %q, %v", source, err)
+	}
+}
+
 func TestStandaloneOfficialArchiveRejectsInvalidMarkersAndSharedPayloads(t *testing.T) {
 	base := map[string]any{
 		"official_game_archive": "factorio", "official_game_archive_slots": float64(8),

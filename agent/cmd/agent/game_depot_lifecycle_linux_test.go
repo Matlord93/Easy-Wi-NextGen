@@ -66,8 +66,37 @@ func TestGameDepotSharedUpdateProfiles(t *testing.T) {
 	if _, ok := readGameDepotRecipe(gameDepotTestPayload("223350", []any{"linux"}, true)); ok {
 		t.Fatal("unsupported game was eligible for shared updates")
 	}
-	if _, ok := readGameDepotRecipe(gameDepotTestPayload("223350", []any{"linux"}, false)); !ok {
-		t.Fatal("automatic depot caching failed on a non-Source game")
+}
+
+func TestGameDepotRecipesRequireExplicitSharedStorage(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		mode        string
+		rawRequired bool
+		required    bool
+		eligible    bool
+	}{
+		{name: "old optional recipe", rawRequired: false},
+		{name: "legacy explicit Shared", rawRequired: true, required: true, eligible: true},
+		{name: "normal Auto", mode: "auto"},
+		{name: "Auto with stale Shared recipe", mode: "auto", rawRequired: true},
+		{name: "Dedicated with stale Shared recipe", mode: "dedicated", rawRequired: true},
+		{name: "Shared with required recipe", mode: "shared", rawRequired: true, required: true, eligible: true},
+		{name: "Shared with invalid optional recipe", mode: "shared", required: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			payload := gameDepotTestPayload("730", []any{"linux"}, tt.rawRequired)
+			if tt.mode != "" {
+				payload["gameserver_storage_mode"] = tt.mode
+			}
+			recipe, eligible := readGameDepotRecipe(payload)
+			if required := gameDepotRequiresReflink(payload); required != tt.required || eligible != tt.eligible {
+				t.Fatalf("required=%t eligible=%t, want required=%t eligible=%t", required, eligible, tt.required, tt.eligible)
+			}
+			if eligible && !recipe.RequireReflink {
+				t.Fatal("eligible recipe did not require a complete Reflink installation")
+			}
+		})
 	}
 }
 
@@ -697,6 +726,48 @@ func TestGameDepotExchangeKeepsOldInstanceAvailableForRollback(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(instance, "old.marker")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGameDepotRuntimeIgnoresStaleReceiptsOnlyForIndependentModes(t *testing.T) {
+	pool := t.TempDir()
+	instance := filepath.Join(pool, buildInstanceUsername("1", "7"), "server")
+	writeCS2BuildFixture(t, instance, "save.marker", "private save")
+	cache, err := openGameDepotPool(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := gameDepotReceiptPath(cache, pool, instance)
+	const stale = "invalid receipt"
+	writeCS2BuildFixture(t, filepath.Dir(path), filepath.Base(path), stale)
+
+	for _, tt := range []struct {
+		mode        string
+		independent bool
+	}{
+		{mode: "auto", independent: true},
+		{mode: "dedicated", independent: true},
+		{mode: "shared"},
+		{},
+	} {
+		job := jobs.Job{Payload: map[string]any{
+			"base_dir": pool, "install_path": instance, "customer_id": "1", "instance_id": "7",
+			"gameserver_storage_mode": tt.mode,
+		}}
+		if err := recoverGameDepotBeforeStart(job, "gs-7"); (err == nil) != tt.independent {
+			t.Fatalf("unexpected start recovery in %q mode: %v", tt.mode, err)
+		}
+		prepared := false
+		result, err := applyGameDepotUpdate(job, "gs-7", func() error {
+			prepared = true
+			return nil
+		}, nil)
+		if (err == nil) != tt.independent || prepared != tt.independent || result.buildID != "" {
+			t.Fatalf("unexpected restart in %q mode: %+v, prepared=%t, err=%v", tt.mode, result, prepared, err)
+		}
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != stale {
+		t.Fatalf("the stored receipt was modified by the runtime checks: %q, err=%v", data, err)
 	}
 }
 

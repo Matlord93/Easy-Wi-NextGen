@@ -199,6 +199,7 @@ final class InstanceInstallService
         $payload = [
             'install_command' => $installCommand,
             'start_params' => $startParams,
+            'gameserver_storage_mode' => $instance->getStorageMode()->value,
             'ports' => $portAllocation['ports'],
             'port_reservations' => $portAllocation['reservations'],
             'env_vars' => $envVars,
@@ -262,7 +263,9 @@ final class InstanceInstallService
                 ];
             }
             $payload['template_id'] = (string) ($sharedTemplate->getId() ?? '');
+            $payload['game_type'] = $template->getGameKey();
             $payload['shared_paths'] = $sharedPaths;
+            $payload['shared_runtime_mode'] = InstanceJobPayloadBuilder::resolveSharedRuntimeMode($template->getGameKey(), $sharedPaths);
             $payload['use_shared_storage'] = 'true';
         }
 

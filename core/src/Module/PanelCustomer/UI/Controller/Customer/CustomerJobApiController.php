@@ -175,7 +175,7 @@ final class CustomerJobApiController
         } elseif ($jobType === 'instance.reinstall') {
             $reinstallOptions = array_intersect_key($extraPayload, ['backup_old' => true, 'backup' => true, 'autostart' => true, 'auto_start' => true]);
             try {
-                $installPayload = $this->instanceJobPayloadBuilder->buildSniperInstallPayload($instance, $instance->isSharedStorageEnabled(), allowDepotCache: true);
+                $installPayload = $this->instanceJobPayloadBuilder->buildSniperInstallPayload($instance, $instance->isSharedStorageEnabled());
             } catch (\RuntimeException $exception) {
                 if ($exception->getMessage() !== 'GAMESERVER_SHARED_STORAGE_UNAVAILABLE') {
                     throw $exception;

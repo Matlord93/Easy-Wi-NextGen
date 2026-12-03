@@ -49,19 +49,27 @@ func TestGameserverReinstallStagesDepotBeforeReplacingTheInstance(t *testing.T) 
 	}
 }
 
-func TestGameserverReinstallOnlyFallsBackAfterAnOptionalMiss(t *testing.T) {
+func TestGameserverReinstallDoesNotStageNonSharedBuilds(t *testing.T) {
 	pool := t.TempDir()
 	originalInstaller := reinstallGameDepot
 	t.Cleanup(func() { reinstallGameDepot = originalInstaller })
+	stages := 0
 	reinstallGameDepot = func(_ jobs.Job, _, _ string, _, _ int, _ JobLogSender) (gameDepotCacheResult, error) {
+		stages++
 		return gameDepotCacheResult{}, nil
 	}
 
-	for _, required := range []bool{false, true} {
-		result, stage, err := stageGameDepotForReinstall(testReinstallDepotJob(required), pool, 123, 123, nil)
-		if (err != nil) != required || result.buildID != "" || stage != "" {
-			t.Fatalf("unexpected result with required=%t: %+v %q %v", required, result, stage, err)
+	for _, mode := range []string{"", "auto", "dedicated"} {
+		job := testReinstallDepotJob(mode != "")
+		job.Payload["gameserver_storage_mode"] = mode
+		result, stage, err := stageGameDepotForReinstall(job, pool, 123, 123, nil)
+		if err != nil || result.buildID != "" || stage != "" || stages != 0 {
+			t.Fatalf("reinstall in %q mode must skip the depot, got %+v %q %v with %d attempts", mode, result, stage, err, stages)
 		}
+	}
+	result, stage, err := stageGameDepotForReinstall(testReinstallDepotJob(true), pool, 123, 123, nil)
+	if err == nil || result.buildID != "" || stage != "" || stages != 1 {
+		t.Fatalf("required depot cannot fall back: %+v %q %v with %d attempts", result, stage, err, stages)
 	}
 	entries, err := os.ReadDir(pool)
 	if err != nil || len(entries) != 0 {
@@ -75,6 +83,10 @@ func TestGameserverReinstallRejectsIncompleteRequiredDepot(t *testing.T) {
 	}}
 	if cached, staged, err := stageGameDepotForReinstall(job, t.TempDir(), 123, 123, nil); err == nil || cached.buildID != "" || staged != "" {
 		t.Fatalf("required shared storage was bypassed: %+v %q %v", cached, staged, err)
+	}
+	job.Payload = map[string]any{"gameserver_storage_mode": "shared"}
+	if cached, staged, err := stageGameDepotForReinstall(job, t.TempDir(), 123, 123, nil); err == nil || cached.buildID != "" || staged != "" {
+		t.Fatalf("Shared reinstall succeeded without its recipe: %+v %q %v", cached, staged, err)
 	}
 }
 

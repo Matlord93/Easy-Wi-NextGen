@@ -6,11 +6,12 @@
 
 ### Gameserver und Shop
 
+- Gameserver werden standardmäßig direkt in ihrem eigenen Installationsordner eingerichtet. Der gemeinsame Depot-Pool wird bei Installation, Neuinstallation und Spielwechsel nur mit ausdrücklich gewähltem Shared Storage genutzt. Bereits eingeplante automatische Einzelinstallationen verwenden beim Abruf durch den Agenten ebenfalls den direkten Installationspfad.
 - Die Speicheranzeige zählt bei Reflink-Instanzen auf Btrfs und XFS die exklusiv belegten Dateibereiche. Das Panel prüft das gebuchte Kontingent weiterhin anhand der vollständigen sichtbaren Dateigröße.
 - Der Agent prüft bei Startbefehlen mit vorangestellten Umgebungsvariablen die eigentliche Serverdatei. Dadurch kann die Installation von 7 Days to Die mit `LD_LIBRARY_PATH=. exec …` nach dem Download abgeschlossen werden.
 - Die Live-Konsole nutzt bei fehlendem Ausgabe-Socket das Systemjournal derselben Instanz. Der Wrapper gibt beim Beenden noch ausstehende Ausgabe weiter. Die Oberfläche puffert während einer Pause und zeigt Verbindungsfehler an.
 - 7 Days to Die schreibt auf Linux seine Spiel- und Engine-Ausgabe in die Live-Konsole und in die bisherige `output_log__*.txt`. Der reguläre Start übernimmt die Änderung für bestehende Standardinstallationen mit Einzel- oder Shared-Speicher.
-- Neue Gameserver mit bis zu 5 GB installierten Serverdateien verwenden eine Einzelinstallation. Shared Storage und der gemeinsame Cache im Modus „Automatisch“ sind für geprüfte Standardvorlagen oberhalb der Grenze verfügbar. Bereits gebuchte Shared-Server behalten ihre Installation und den bisherigen Updatepfad.
+- Neue Gameserver mit bis zu 5 GB installierten Serverdateien verwenden eine Einzelinstallation. Shared Storage ist für geprüfte Standardvorlagen oberhalb der Grenze auswählbar. Bereits gebuchte Shared-Server behalten ihre Installation und den bisherigen Updatepfad.
 - Der Shop erklärt, wenn ein vorhandenes Angebot wegen seiner Vorlage oder der für den Spielwechsel freigegebenen Titel nicht mehr als Shared-Tarif bestellbar ist. Gespeicherte Preise und laufende Verträge behalten ihre Werte.
 - Factorio und Terraria verwenden bei neuen Einzelinstallationen mit passendem Agenten die offiziellen Linux-Archive. Ihre privaten Spielstände und Einstellungen bleiben beim Update erhalten.
 - Die Linux-Standardvorlage von Satisfactory verwendet auch bei Einzelinstallationen die reservierten Ports. Der Agent liest Status und Buildnummer über das native UDP-Protokoll des Spielports. Der zweite reservierte Port bleibt für den zuverlässigen TCP-Verkehr verfügbar.
@@ -30,7 +31,7 @@
 - Die Konfiguration der Linux-Standardvorlage von Squad unterstützt die RCON-Einstellungen aus `Rcon.cfg`. Kunden können Passwort, Verbindungslimits und Zeitlimits ändern. Die zugewiesene IP-Adresse und der RCON-Port sind auch im Texteditor geschützt.
 - Die Statusabfrage von ARK: Survival Evolved verwendet bei Linux-Standardvorlagen denselben UDP-Port, den das Panel beim Start übergibt. Die bestehenden Portblöcke bleiben reserviert.
 - Die Linux-Einzelvorlage von Windrose verwendet den reservierten Spielport für TCP und UDP. Der Agent übernimmt ältere Konfigurationen in das aktuelle JSON-Format. Die Serveridentität und Spielstände bleiben erhalten. Änderungen an verwalteten Einstellungen erfordern einen gestoppten Server.
-- Der Linux-Agent kann vorbereitete Steam-Depots für kompatible Vorlagen wiederverwenden. Jede Instanz erhält ihren eigenen Serverbaum am konfigurierten Installationspfad. Minecraft verwendet die bisherige Installation.
+- Der Linux-Agent kann im Shared-Tarif vorbereitete Steam-Depots für kompatible Vorlagen wiederverwenden. Jede Instanz erhält ihren eigenen Serverbaum am konfigurierten Installationspfad.
 - Im Shop können CS2 und acht Source-1-Spiele mit gemeinsam belegten Reflink-Datenblöcken oder einer separaten Vollinstallation angeboten werden. Die Speicherart erscheint beim Bestellen und wird im Vertrag gespeichert. Der Admin sieht die vom Agenten geprüften Reflink-Pfade.
 - Gemeinsame Source-1- und CS2-Builds werden zu einer einstellbaren Uhrzeit geprüft. Das Panel meldet einen bereitstehenden Build im Kundenbereich. Der Wechsel erfolgt beim Neustart im Panel oder sofort, wenn der Betreiber das automatische Anwenden aktiviert. Der Agent übernimmt dabei private Konfigurationen, eigene Karten und Add-ons.
 - Die tägliche Shared-Storage-Prüfung holt die Prüfung für einen vorübergehend offline gewesenen Node nach, sobald er am selben Tag wieder erreichbar ist. Bereits geprüfte Nodes erhalten keine doppelten Aufträge.

@@ -308,7 +308,22 @@ func parseSharedPathSpecs(payload map[string]any) ([]sharedPathSpec, error) {
 	return specs, nil
 }
 
+func gameserverStorageMode(payload map[string]any) string {
+	return strings.ToLower(strings.TrimSpace(payloadValue(payload, "gameserver_storage_mode")))
+}
+
+func selectedSharedPathSpecs(payload map[string]any, action string) ([]sharedPathSpec, error) {
+	if !shouldUseSharedStorage(payload, action) {
+		return nil, nil
+	}
+	return parseSharedPathSpecs(payload)
+}
+
 func shouldUseSharedStorage(payload map[string]any, action string) bool {
+	// Legacy symlinks and mounts are separate from the modern Reflink mode.
+	if mode := gameserverStorageMode(payload); mode != "" && mode != "auto" {
+		return false
+	}
 	sharedEnabled := parsePayloadBool(payloadValue(payload, "shared_enabled", "use_shared_storage"), false)
 	installMode := strings.ToLower(strings.TrimSpace(payloadValue(payload, "install_mode", "mode")))
 
@@ -316,15 +331,12 @@ func shouldUseSharedStorage(payload map[string]any, action string) bool {
 	if action == "sniper_update" && !isSharedAction {
 		return false
 	}
-	if action == "sniper_install" && !isSharedAction && !sharedEnabled {
-		return false
-	}
 	mode := strings.ToLower(strings.TrimSpace(payloadValue(payload, "shared_runtime_mode")))
 	gameType, _ := resolveGameType(payload)
 	if mode == "none" || strings.Contains(gameType, "minecraft") {
 		return false
 	}
-	return sharedEnabled || isSharedAction || mode == "bind" || mode == "overlay" || mode == "bind_overlay"
+	return sharedEnabled || isSharedAction
 }
 
 func resolveGameType(payload map[string]any) (string, string) {

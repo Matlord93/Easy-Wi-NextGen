@@ -149,26 +149,32 @@ final readonly class ContractQuote
     public function gameserverStorage(ShopProduct $product, array $templates): array
     {
         $mode = $product->getGameserverStorageMode();
+        $selection = ['gameserver_storage_mode' => $mode->value];
+        $selectedDirectory = trim((string) ($product->getProvisioningOptions()['instance_base_dir'] ?? ''));
+        $node = $product->getProvisioningNode();
         if ($mode !== GameserverStorageMode::Shared) {
-            return ['gameserver_storage_mode' => $mode->value];
+            if ($selectedDirectory !== '' && $node !== null) {
+                $selection['instance_base_dir'] = $this->installDirectories->resolve($node, $selectedDirectory);
+            }
+
+            return $selection;
         }
         $sizeError = $this->newSharedOfferSizeError($product, $templates);
         if ($sizeError !== null) {
             throw new \DomainException($sizeError);
         }
 
-        $node = $product->getProvisioningNode();
         if ($node === null || $templates === []) {
             throw new \DomainException('Der gewählte Speicher ist zurzeit nicht verfügbar.');
         }
-        $baseDir = $this->installDirectories->resolve($node, (string) ($product->getProvisioningOptions()['instance_base_dir'] ?? ''));
+        $baseDir = $this->installDirectories->resolve($node, $selectedDirectory);
         foreach ($templates as $template) {
             if (!$this->depotCache->supportsNewSharedStorage($node, $template, $baseDir)) {
                 throw new \DomainException('Der gewählte Speicher ist zurzeit nicht verfügbar.');
             }
         }
 
-        return ['gameserver_storage_mode' => $mode->value, 'instance_base_dir' => $baseDir];
+        return $selection + ['instance_base_dir' => $baseDir];
     }
 
     /** @param list<Template> $templates */

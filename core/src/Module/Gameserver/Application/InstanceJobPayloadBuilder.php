@@ -80,12 +80,12 @@ final class InstanceJobPayloadBuilder
     /**
      * @return JobPayload
      */
-    public function buildSniperInstallPayload(Instance $instance, bool $useSharedStorage = false, ?string $targetVersion = null, bool $allowDepotCache = false): array
+    public function buildSniperInstallPayload(Instance $instance, bool $useSharedStorage = false, ?string $targetVersion = null): array
     {
         $payload = $this->buildBasePayload($instance, targetVersion: $targetVersion);
-        if ($allowDepotCache && ($recipe = $this->depotCache->recipeFor($instance, $payload['env_vars'], $targetVersion)) !== null) {
+        if (($recipe = $this->depotCache->recipeFor($instance, $payload['env_vars'], $targetVersion)) !== null) {
             $payload[GameserverDepotCache::PAYLOAD_KEY] = $recipe;
-        } elseif ($allowDepotCache && $instance->getStorageMode() === GameserverStorageMode::Shared) {
+        } elseif ($instance->getStorageMode() === GameserverStorageMode::Shared) {
             throw new \RuntimeException('GAMESERVER_SHARED_STORAGE_UNAVAILABLE');
         } elseif ($useSharedStorage && $instance->getStorageMode() === GameserverStorageMode::Auto) {
             $template = $instance->getTemplate();
@@ -98,6 +98,7 @@ final class InstanceJobPayloadBuilder
             }
             $payload['template_id'] = (string) ($sharedTemplate->getId() ?? '');
             $payload['shared_paths'] = $sharedPaths;
+            $payload['shared_runtime_mode'] = self::resolveSharedRuntimeMode($template->getGameKey(), $sharedPaths);
             $payload['use_shared_storage'] = 'true';
         }
 
@@ -192,6 +193,7 @@ final class InstanceJobPayloadBuilder
             'template_id' => (string) $template->getId(),
             'game_key' => $template->getGameKey(),
             'game_type' => $template->getGameKey(),
+            'gameserver_storage_mode' => $instance->getStorageMode()->value,
             'display_name' => $template->getDisplayName(),
             'steam_app_id' => $template->getSteamAppId() !== null ? (string) $template->getSteamAppId() : '',
             'sniper_profile' => $template->getSniperProfile() ?? '',
@@ -213,7 +215,9 @@ final class InstanceJobPayloadBuilder
             pinned: $install && ($installVersion !== null || $installBuild !== null),
             runtime: !$install,
         );
-        $payload['shared_runtime_mode'] = $this->resolveSharedRuntimeMode($template->getGameKey(), $template->getSharedPaths());
+        $payload['shared_runtime_mode'] = $instance->getStorageMode() === GameserverStorageMode::Auto && $instance->isSharedStorageEnabled()
+            ? self::resolveSharedRuntimeMode($template->getGameKey(), $template->getSharedPaths())
+            : 'none';
 
         if (($value = $instance->getInstanceBaseDir()) !== null) {
             $payload['base_dir'] = $value;
@@ -327,7 +331,7 @@ final class InstanceJobPayloadBuilder
     /**
      * @param array<int, array<string, mixed>> $sharedPaths
      */
-    private function resolveSharedRuntimeMode(string $gameKey, array $sharedPaths): string
+    public static function resolveSharedRuntimeMode(string $gameKey, array $sharedPaths): string
     {
         if (str_contains(strtolower($gameKey), 'minecraft')) {
             return 'none';
