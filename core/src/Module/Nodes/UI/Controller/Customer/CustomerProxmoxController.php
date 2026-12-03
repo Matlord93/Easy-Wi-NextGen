@@ -17,6 +17,7 @@ use App\Module\Nodes\Application\VmPasswordDelivery;
 use App\Module\Nodes\Application\VmRootPassword;
 use App\Module\Nodes\Domain\Entity\ProxmoxGuestAssignment;
 use App\Module\Nodes\Domain\Entity\ProxmoxTask;
+use App\Module\PanelCustomer\Application\CustomerSubaccountPermission;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -36,8 +37,7 @@ final class CustomerProxmoxController extends AbstractController
     #[Route('', name: 'customer_proxmox', methods: ['GET'])]
     public function index(Request $request): Response
     {
-        $actor = $this->actor($request);
-        $guests = $this->manager->customerGuests($actor);
+        $guests = $this->manager->customerGuests($this->tenant($request));
 
         return $this->render('customer/proxmox/index.html.twig', ['guests' => $guests, 'activeNav' => 'proxmox']);
     }
@@ -45,39 +45,51 @@ final class CustomerProxmoxController extends AbstractController
     #[Route('/{id<\d+>}', name: 'customer_proxmox_guest', methods: ['GET'])]
     public function guest(Request $request, int $id): Response
     {
-        $actor = $this->actor($request);
-        $assignment = $this->owned($actor, $id);
+        $customer = $this->tenant($request);
+        $actor = RequestActor::user($request) ?? throw new AccessDeniedHttpException();
+        $delegated = $actor->isCustomerSubaccount();
+        $assignment = $this->owned($customer, $id);
         $detail = null;
         $consoleGuest = null;
         $error = null;
         try {
-            $consoleGuest = $this->manager->assignedGuest($assignment, $actor);
-            $detail = $this->manager->detail($assignment->getCluster(), $assignment->getKind(), $assignment->getVmId(), $assignment->getBackupStorage(), true, $assignment->getIdentityTag());
+            $consoleGuest = $this->manager->assignedGuest($assignment, $customer);
+            $detail = $delegated
+                ? ['guest' => $consoleGuest, 'status' => $consoleGuest]
+                : $this->manager->detail($assignment->getCluster(), $assignment->getKind(), $assignment->getVmId(), $assignment->getBackupStorage(), true, $assignment->getIdentityTag());
         } catch (\Throwable) {
             $error = 'pve.error.guest_unavailable';
         }
 
-        $consoleReason = $this->console->unavailableReason($consoleGuest);
+        $consoleReason = $delegated ? null : $this->console->unavailableReason($consoleGuest);
         $reinstallation = null;
-        $tasks = $this->tasks($assignment);
+        $tasks = $this->tasks($assignment, $delegated);
         if (null === $detail) {
             // PVE may temporarily omit the guest while its data is being replaced.
             $tasks = array_values(array_filter($tasks, static fn (ProxmoxTask $task): bool => self::isOwnRestore($task, $actor)));
         }
-        if ('qemu' === $assignment->getKind() && 'stopped' === ($detail['status']['status'] ?? null)
+        if (!$delegated && 'qemu' === $assignment->getKind() && 'stopped' === ($detail['status']['status'] ?? null)
             && !array_any($tasks, static fn (ProxmoxTask $task): bool => $task->isActive())
             && !array_any(JsonArray::orEmpty($detail['snapshots'] ?? null), static fn (mixed $snapshot): bool => !is_array($snapshot) || 'current' !== ($snapshot['name'] ?? null))) {
             $siteId = $this->sites->resolve($request)?->getId() ?? 0;
             try {
-                $reinstallation = $this->manager->reinstallationChoices($assignment, $actor, $siteId);
+                $reinstallation = $this->manager->reinstallationChoices($assignment, $customer, $siteId);
             } catch (\InvalidArgumentException|\App\Module\Nodes\Domain\Proxmox\ProxmoxApiException) {
                 // Keep the guest page usable if reinstallation cannot be offered.
             }
         }
 
-        $passwordState = $this->passwords->state($assignment, fn (string $operation): string => $this->manager->passwordState($assignment, $actor, $operation));
+        $passwordState = $delegated ? null : $this->passwords->state($assignment, fn (string $operation): string => $this->manager->passwordState($assignment, $customer, $operation));
 
-        return $this->render('customer/proxmox/guest.html.twig', ['assignment' => $assignment, 'kind' => $assignment->getKind(), 'vmId' => $assignment->getVmId(), 'detail' => $detail, 'error' => $error, 'tasks' => $tasks, 'passwordState' => $passwordState, 'requestKey' => bin2hex(random_bytes(16)), 'reinstallation' => $reinstallation, 'reinstallationRequestKey' => bin2hex(random_bytes(16)), 'addressSwitchRequestKey' => bin2hex(random_bytes(16)), 'actionUrl' => $this->generateUrl('customer_proxmox_action', ['id' => $id]), 'csrfId' => 'proxmox-customer-'.$id, 'admin' => false, 'consoleConfigured' => null === $consoleReason, 'consoleUnavailableReason' => $consoleReason, 'activeNav' => 'proxmox'], new Response(headers: ['Cache-Control' => 'private, no-store']));
+        return $this->render('customer/proxmox/guest.html.twig', [
+            'assignment' => $assignment, 'kind' => $assignment->getKind(), 'vmId' => $assignment->getVmId(),
+            'detail' => $detail, 'error' => $error, 'tasks' => $tasks, 'passwordState' => $passwordState,
+            'requestKey' => bin2hex(random_bytes(16)), 'reinstallation' => $reinstallation, 'reinstallationRequestKey' => bin2hex(random_bytes(16)),
+            'addressSwitchRequestKey' => bin2hex(random_bytes(16)), 'actionUrl' => $this->generateUrl('customer_proxmox_action', ['id' => $id]),
+            'csrfId' => 'proxmox-customer-'.$id, 'admin' => false, 'consoleConfigured' => !$delegated && null === $consoleReason,
+            'consoleUnavailableReason' => $consoleReason, 'activeNav' => 'proxmox', 'ownerManagement' => !$delegated,
+            'canPower' => !$delegated || $actor->hasCustomerSubaccountPermission(CustomerSubaccountPermission::VirtualizationPower->value),
+        ], new Response(headers: ['Cache-Control' => 'private, no-store']));
     }
 
     #[Route('/{id<\d+>}/guest-agent', name: 'customer_proxmox_guest_agent', methods: ['POST'])]
@@ -102,7 +114,7 @@ final class CustomerProxmoxController extends AbstractController
     #[Route('/{id<\d+>}/usage', name: 'customer_proxmox_usage', methods: ['GET'])]
     public function usage(Request $request, int $id, InfrastructureUsage $usage): JsonResponse
     {
-        $assignment = $this->owned($this->actor($request), $id);
+        $assignment = $this->owned($this->tenant($request), $id);
         $summary = 'summary' === $request->query->getString('view');
         try {
             $rows = $this->manager->usage($assignment->getCluster(), $assignment->getKind(), $assignment->getVmId(), $assignment->getIdentityTag(), !$summary);
@@ -120,13 +132,13 @@ final class CustomerProxmoxController extends AbstractController
     #[Route('/{id<\d+>}/action', name: 'customer_proxmox_action', methods: ['POST'])]
     public function action(Request $request, int $id): Response
     {
-        $actor = $this->actor($request);
-        $assignment = $this->owned($actor, $id);
+        $actor = RequestActor::user($request) ?? throw new AccessDeniedHttpException();
+        $assignment = $this->owned($this->tenant($request), $id);
         if (!$this->isCsrfTokenValid('proxmox-customer-'.$id, (string) $request->request->get('_token', ''))) {
             throw new AccessDeniedHttpException();
         }
         $action = $request->request->getString('action');
-        if ('root-password' === $action) {
+        if ('root-password' === $action || ($actor->isCustomerSubaccount() && !in_array($action, ProxmoxManager::CUSTOMER_POWER_ACTIONS, true))) {
             throw new AccessDeniedHttpException();
         }
         $submitted = false;
@@ -240,15 +252,18 @@ final class CustomerProxmoxController extends AbstractController
     #[Route('/{id<\d+>}/tasks/{taskId<\d+>}', name: 'customer_proxmox_task', methods: ['GET'])]
     public function task(Request $request, int $id, int $taskId): JsonResponse
     {
-        $actor = $this->actor($request);
-        $assignment = $this->owned($actor, $id);
+        $customer = $this->tenant($request);
+        $delegated = RequestActor::user($request)?->isCustomerSubaccount() ?? false;
+        $assignment = $this->owned($customer, $id);
         $task = $this->em->find(ProxmoxTask::class, $taskId);
-        if (!$task instanceof ProxmoxTask || $task->getCluster()->getId() !== $assignment->getCluster()->getId() || $task->getVmId() !== $assignment->getVmId() || $task->getKind() !== $assignment->getKind()) {
+        if (!$task instanceof ProxmoxTask || $task->getCluster()->getId() !== $assignment->getCluster()->getId()
+            || $task->getVmId() !== $assignment->getVmId() || $task->getKind() !== $assignment->getKind()
+            || ($delegated && !in_array($task->getAction(), ProxmoxManager::CUSTOMER_POWER_ACTIONS, true))) {
             throw $this->createNotFoundException();
         }
         try {
-            if (!self::isOwnRestore($task, $actor)) {
-                $this->manager->assignedGuest($assignment, $actor);
+            if (!self::isOwnRestore($task, $customer)) {
+                $this->manager->assignedGuest($assignment, $customer);
             }
             $this->manager->refreshTask($task);
         } catch (\Throwable) {
@@ -268,6 +283,16 @@ final class CustomerProxmoxController extends AbstractController
         return $actor;
     }
 
+    private function tenant(Request $request): User
+    {
+        $customer = RequestActor::customerTenant($request);
+        if (!$customer?->isCustomer()) {
+            throw new AccessDeniedHttpException();
+        }
+
+        return $customer;
+    }
+
     private function owned(User $actor, int $id): ProxmoxGuestAssignment
     {
         $assignment = $this->em->find(ProxmoxGuestAssignment::class, $id);
@@ -284,8 +309,13 @@ final class CustomerProxmoxController extends AbstractController
     }
 
     /** @return list<\App\Module\Nodes\Domain\Entity\ProxmoxTask> */
-    private function tasks(ProxmoxGuestAssignment $assignment): array
+    private function tasks(ProxmoxGuestAssignment $assignment, bool $powerOnly): array
     {
-        return $this->em->getRepository(ProxmoxTask::class)->findBy(['cluster' => $assignment->getCluster(), 'vmId' => $assignment->getVmId(), 'kind' => $assignment->getKind()], ['id' => 'DESC'], 20);
+        $criteria = ['cluster' => $assignment->getCluster(), 'vmId' => $assignment->getVmId(), 'kind' => $assignment->getKind()];
+        if ($powerOnly) {
+            $criteria['action'] = ProxmoxManager::CUSTOMER_POWER_ACTIONS;
+        }
+
+        return $this->em->getRepository(ProxmoxTask::class)->findBy($criteria, ['id' => 'DESC'], 20);
     }
 }

@@ -17,6 +17,7 @@ use App\Module\Nodes\Domain\Entity\ProxmoxGuestAssignment;
 use App\Module\Nodes\Domain\Entity\ProxmoxTask;
 use App\Module\Nodes\Domain\Proxmox\ProxmoxApiException;
 use App\Module\Nodes\Domain\Proxmox\ProxmoxConnection;
+use App\Module\PanelCustomer\Application\CustomerSubaccountPermission;
 use Doctrine\ORM\EntityManagerInterface;
 
 /**
@@ -26,11 +27,9 @@ use Doctrine\ORM\EntityManagerInterface;
  */
 final readonly class ProxmoxManager
 {
-    private const CUSTOMER_ACTIONS = [
-        'start' => true,
-        'shutdown' => true,
-        'stop' => true,
-        'reboot' => true,
+    public const CUSTOMER_POWER_ACTIONS = ['start', 'shutdown', 'stop', 'reboot'];
+
+    private const CUSTOMER_MANAGEMENT_ACTIONS = [
         'snapshot-create' => true,
         'snapshot-delete' => true,
         'snapshot-rollback' => true,
@@ -471,14 +470,20 @@ final readonly class ProxmoxManager
             throw new \InvalidArgumentException('pve.error.request_key');
         }
         if (!$actor->isAdmin()) {
-            if (!$actor->isCustomer() || !isset(self::CUSTOMER_ACTIONS[$action])) {
+            $customerOwner = $actor->getEffectiveCustomer();
+            $powerAction = in_array($action, self::CUSTOMER_POWER_ACTIONS, true);
+            if (!$customerOwner->isCustomer() || (!$powerAction && !isset(self::CUSTOMER_MANAGEMENT_ACTIONS[$action]))) {
                 throw new \InvalidArgumentException('pve.error.forbidden');
             }
-            $assignment = $this->em->getRepository(ProxmoxGuestAssignment::class)->findOneBy(['cluster' => $cluster, 'vmId' => $vmId, 'kind' => $kind, 'customer' => $actor]);
+            if ($actor->isCustomerSubaccount() && (!$powerAction || !$actor->isCustomerAccessEnabled()
+                || !$actor->hasCustomerSubaccountPermission(CustomerSubaccountPermission::VirtualizationPower->value))) {
+                throw new \InvalidArgumentException('pve.error.forbidden');
+            }
+            $assignment = $this->em->getRepository(ProxmoxGuestAssignment::class)->findOneBy(['cluster' => $cluster, 'vmId' => $vmId, 'kind' => $kind, 'customer' => $customerOwner]);
             if (!$assignment instanceof ProxmoxGuestAssignment) {
                 throw new \InvalidArgumentException('pve.error.forbidden');
             }
-            $this->assignedGuest($assignment, $actor);
+            $this->assignedGuest($assignment, $customerOwner);
             $allowedBackupStorage = $assignment->getBackupStorage();
             $identityTag = $assignment->getIdentityTag();
         }

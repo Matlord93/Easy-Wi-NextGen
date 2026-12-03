@@ -80,11 +80,12 @@ final class CustomerVoiceLegacyApiController
         }
 
         $viewer = null;
+        $delegated = RequestActor::user($request)?->isCustomerSubaccount() === true;
 
         if ($type === 'ts3' && $server instanceof Ts3VirtualServer) {
-            $tokenEntity = $this->ts3Tokens->findOneBy(['virtualServer' => $server, 'active' => true]);
+            $tokenEntity = $delegated ? null : $this->ts3Tokens->findOneBy(['virtualServer' => $server, 'active' => true]);
             $activeToken = $tokenEntity ? $tokenEntity->getToken($this->crypto) : null;
-            $viewerEntity = $this->ts3Viewers->findOneBy(['virtualServer' => $server]);
+            $viewerEntity = $delegated ? null : $this->ts3Viewers->findOneBy(['virtualServer' => $server]);
             if ($viewerEntity !== null) {
                 $viewer = $this->serializeViewer($viewerEntity);
             }
@@ -94,9 +95,9 @@ final class CustomerVoiceLegacyApiController
             ];
         } else {
             assert($server instanceof Ts6VirtualServer);
-            $tokenEntity = $this->ts6Tokens->findOneBy(['virtualServer' => $server, 'active' => true]);
+            $tokenEntity = $delegated ? null : $this->ts6Tokens->findOneBy(['virtualServer' => $server, 'active' => true]);
             $activeToken = $tokenEntity ? $tokenEntity->getToken($this->crypto) : null;
-            $viewerEntity = $this->ts6Viewers->findOneBy(['virtualServer' => $server]);
+            $viewerEntity = $delegated ? null : $this->ts6Viewers->findOneBy(['virtualServer' => $server]);
             if ($viewerEntity !== null) {
                 $viewer = $this->serializeViewer($viewerEntity);
             }
@@ -151,7 +152,7 @@ final class CustomerVoiceLegacyApiController
         } catch (VoiceActionConflict $conflict) {
             return $this->responseEnvelopeFactory->error($request, $conflict->getMessage(), 'voice_action_in_progress', 409, 10, ['job_id' => $conflict->jobId]);
         }
-        $this->auditLogger->log($customer, 'voice.legacy.' . $type . '.' . $action, ['server_id' => $id, 'job_id' => $job->getId()]);
+        $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.' . $type . '.' . $action, ['server_id' => $id, 'job_id' => $job->getId()]);
 
         $this->entityManager->flush();
         return $this->responseEnvelopeFactory->success($request, $job->getId(), 'Action queued.');
@@ -209,11 +210,11 @@ final class CustomerVoiceLegacyApiController
         if ($type === 'ts3') {
             assert($server instanceof Ts3VirtualServer);
             $job = $this->ts3Service->rotateToken($server, $serverGroupId);
-            $this->auditLogger->log($customer, 'voice.legacy.ts3.token.rotate', ['server_id' => $id, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts3.token.rotate', ['server_id' => $id, 'job_id' => $job->getId()]);
         } else {
             assert($server instanceof Ts6VirtualServer);
             $job = $this->ts6Service->rotateToken($server, $serverGroupId);
-            $this->auditLogger->log($customer, 'voice.legacy.ts6.token.rotate', ['server_id' => $id, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts6.token.rotate', ['server_id' => $id, 'job_id' => $job->getId()]);
         }
 
         $this->entityManager->flush();
@@ -254,11 +255,11 @@ final class CustomerVoiceLegacyApiController
         if ($type === 'ts3') {
             assert($server instanceof Ts3VirtualServer);
             $job = $this->ts3Service->queueServerSummary($server, $cacheKey);
-            $this->auditLogger->log($customer, 'voice.legacy.ts3.summary', ['server_id' => $id, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts3.summary', ['server_id' => $id, 'job_id' => $job->getId()]);
         } else {
             assert($server instanceof Ts6VirtualServer);
             $job = $this->ts6Service->queueServerSummary($server, $cacheKey);
-            $this->auditLogger->log($customer, 'voice.legacy.ts6.summary', ['server_id' => $id, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts6.summary', ['server_id' => $id, 'job_id' => $job->getId()]);
         }
 
         $this->entityManager->flush();
@@ -295,11 +296,11 @@ final class CustomerVoiceLegacyApiController
         if ($type === 'ts3') {
             assert($server instanceof Ts3VirtualServer);
             $job = $this->ts3Service->queueServerGroupList($server, $cacheKey);
-            $this->auditLogger->log($customer, 'voice.legacy.ts3.groups', ['server_id' => $id, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts3.groups', ['server_id' => $id, 'job_id' => $job->getId()]);
         } else {
             assert($server instanceof Ts6VirtualServer);
             $job = $this->ts6Service->queueServerGroupList($server, $cacheKey);
-            $this->auditLogger->log($customer, 'voice.legacy.ts6.groups', ['server_id' => $id, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts6.groups', ['server_id' => $id, 'job_id' => $job->getId()]);
         }
 
         $this->entityManager->flush();
@@ -348,11 +349,11 @@ final class CustomerVoiceLegacyApiController
         if ($type === 'ts3') {
             assert($server instanceof Ts3VirtualServer);
             $job = $this->ts3Service->queueServerQuery($server, $cacheKey, $jobType);
-            $this->auditLogger->log($customer, 'voice.legacy.ts3.query', ['server_id' => $id, 'type' => $queryType, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts3.query', ['server_id' => $id, 'type' => $queryType, 'job_id' => $job->getId()]);
         } else {
             assert($server instanceof Ts6VirtualServer);
             $job = $this->ts6Service->queueServerQuery($server, $cacheKey, $jobType);
-            $this->auditLogger->log($customer, 'voice.legacy.ts6.query', ['server_id' => $id, 'type' => $queryType, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts6.query', ['server_id' => $id, 'type' => $queryType, 'job_id' => $job->getId()]);
         }
 
         $this->entityManager->flush();
@@ -375,7 +376,7 @@ final class CustomerVoiceLegacyApiController
 
         $server->setPublicHost($publicHost);
         $this->entityManager->flush();
-        $this->auditLogger->log($customer, 'voice.legacy.' . $type . '.settings.save', ['server_id' => $id, 'public_host' => $publicHost]);
+        $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.' . $type . '.settings.save', ['server_id' => $id, 'public_host' => $publicHost]);
 
         return $this->responseEnvelopeFactory->success($request, null, 'Settings saved.', 200, ['public_host' => $server->getPublicHost()]);
     }
@@ -422,12 +423,12 @@ final class CustomerVoiceLegacyApiController
             assert($server instanceof Ts3VirtualServer);
             $dto = new Ts3ViewerDto($enabled, $cacheTtlMs, $domainAllowlist);
             $viewer = $this->ts3ViewerService->enableViewer($server, $dto);
-            $this->auditLogger->log($customer, 'voice.legacy.ts3.viewer.save', ['server_id' => $id]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts3.viewer.save', ['server_id' => $id]);
         } else {
             assert($server instanceof Ts6VirtualServer);
             $dto = new Ts6ViewerDto($enabled, $cacheTtlMs, $domainAllowlist);
             $viewer = $this->ts6ViewerService->enableViewer($server, $dto);
-            $this->auditLogger->log($customer, 'voice.legacy.ts6.viewer.save', ['server_id' => $id]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts6.viewer.save', ['server_id' => $id]);
         }
 
         return $this->responseEnvelopeFactory->success($request, null, 'Viewer settings saved.', 200, [
@@ -448,11 +449,11 @@ final class CustomerVoiceLegacyApiController
         if ($type === 'ts3') {
             assert($server instanceof Ts3VirtualServer);
             $this->ts3Service->recreate($server);
-            $this->auditLogger->log($customer, 'voice.legacy.ts3.recreate', ['server_id' => $id]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts3.recreate', ['server_id' => $id]);
         } else {
             assert($server instanceof Ts6VirtualServer);
             $this->ts6Service->recreate($server);
-            $this->auditLogger->log($customer, 'voice.legacy.ts6.recreate', ['server_id' => $id]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts6.recreate', ['server_id' => $id]);
         }
 
         $this->entityManager->flush();
@@ -474,11 +475,11 @@ final class CustomerVoiceLegacyApiController
         if ($type === 'ts3') {
             assert($server instanceof Ts3VirtualServer);
             $job = $this->ts3Service->queueSnapshot($server, $cacheKey);
-            $this->auditLogger->log($customer, 'voice.legacy.ts3.snapshot', ['server_id' => $id, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts3.snapshot', ['server_id' => $id, 'job_id' => $job->getId()]);
         } else {
             assert($server instanceof Ts6VirtualServer);
             $job = $this->ts6Service->queueSnapshot($server, $cacheKey);
-            $this->auditLogger->log($customer, 'voice.legacy.ts6.snapshot', ['server_id' => $id, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts6.snapshot', ['server_id' => $id, 'job_id' => $job->getId()]);
         }
 
         return $this->responseEnvelopeFactory->success($request, $job->getId(), 'Snapshot queued.', 202, ['cache_key' => $cacheKey]);
@@ -515,7 +516,7 @@ final class CustomerVoiceLegacyApiController
         $payloadKeys = is_array($payload) ? array_keys($payload) : [];
         $payloadPayloadKeys = is_array($payload) ? array_keys(JsonArray::orEmpty($payload['payload'] ?? null)) : [];
 
-        $this->auditLogger->log($customer, 'voice.legacy.snapshot.poll.inspect', [
+        $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.snapshot.poll.inspect', [
             'request_id' => $this->resolveRequestId($request),
             'cache_key' => $cacheKey,
             'job_id' => is_array($payload) ? ScalarValue::text($payload['jobId'] ?? $payload['job_id'] ?? '') : '',
@@ -581,11 +582,11 @@ final class CustomerVoiceLegacyApiController
         if ($type === 'ts3') {
             assert($server instanceof Ts3VirtualServer);
             $job = $this->ts3Service->queueSnapshotRestore($server, $snapshotContent);
-            $this->auditLogger->log($customer, 'voice.legacy.ts3.snapshot.restore', ['server_id' => $id, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts3.snapshot.restore', ['server_id' => $id, 'job_id' => $job->getId()]);
         } else {
             assert($server instanceof Ts6VirtualServer);
             $job = $this->ts6Service->queueSnapshotRestore($server, $snapshotContent);
-            $this->auditLogger->log($customer, 'voice.legacy.ts6.snapshot.restore', ['server_id' => $id, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts6.snapshot.restore', ['server_id' => $id, 'job_id' => $job->getId()]);
         }
 
         $this->entityManager->flush();
@@ -608,11 +609,11 @@ final class CustomerVoiceLegacyApiController
         if ($type === 'ts3') {
             assert($server instanceof Ts3VirtualServer);
             $job = $this->ts3Service->kickClient($server, $clid, $reason);
-            $this->auditLogger->log($customer, 'voice.legacy.ts3.client.kick', ['server_id' => $id, 'clid' => $clid, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts3.client.kick', ['server_id' => $id, 'clid' => $clid, 'job_id' => $job->getId()]);
         } else {
             assert($server instanceof Ts6VirtualServer);
             $job = $this->ts6Service->kickClient($server, $clid, $reason);
-            $this->auditLogger->log($customer, 'voice.legacy.ts6.client.kick', ['server_id' => $id, 'clid' => $clid, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts6.client.kick', ['server_id' => $id, 'clid' => $clid, 'job_id' => $job->getId()]);
         }
 
         return new JsonResponse(['status' => 'pending', 'action_id' => $job->getId(), 'message' => 'Kick queued.'], 202);
@@ -637,11 +638,11 @@ final class CustomerVoiceLegacyApiController
         if ($type === 'ts3') {
             assert($server instanceof Ts3VirtualServer);
             $job = $this->ts3Service->pokeClient($server, $clid, $message);
-            $this->auditLogger->log($customer, 'voice.legacy.ts3.client.poke', ['server_id' => $id, 'clid' => $clid, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts3.client.poke', ['server_id' => $id, 'clid' => $clid, 'job_id' => $job->getId()]);
         } else {
             assert($server instanceof Ts6VirtualServer);
             $job = $this->ts6Service->pokeClient($server, $clid, $message);
-            $this->auditLogger->log($customer, 'voice.legacy.ts6.client.poke', ['server_id' => $id, 'clid' => $clid, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts6.client.poke', ['server_id' => $id, 'clid' => $clid, 'job_id' => $job->getId()]);
         }
 
         return new JsonResponse(['status' => 'pending', 'action_id' => $job->getId(), 'message' => 'Poke queued.'], 202);
@@ -665,11 +666,11 @@ final class CustomerVoiceLegacyApiController
         if ($type === 'ts3') {
             assert($server instanceof Ts3VirtualServer);
             $job = $this->ts3Service->banClient($server, $clid, $banParams['reason'], $banParams['duration']);
-            $this->auditLogger->log($customer, 'voice.legacy.ts3.client.ban', ['server_id' => $id, 'clid' => $clid, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts3.client.ban', ['server_id' => $id, 'clid' => $clid, 'job_id' => $job->getId()]);
         } else {
             assert($server instanceof Ts6VirtualServer);
             $job = $this->ts6Service->banClient($server, $clid, $banParams['reason'], $banParams['duration']);
-            $this->auditLogger->log($customer, 'voice.legacy.ts6.client.ban', ['server_id' => $id, 'clid' => $clid, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts6.client.ban', ['server_id' => $id, 'clid' => $clid, 'job_id' => $job->getId()]);
         }
 
         return new JsonResponse(['status' => 'pending', 'action_id' => $job->getId(), 'message' => 'Ban queued.'], 202);
@@ -701,11 +702,11 @@ final class CustomerVoiceLegacyApiController
         if ($type === 'ts3') {
             assert($server instanceof Ts3VirtualServer);
             $job = $this->ts3Service->addBan($server, $banParams);
-            $this->auditLogger->log($customer, 'voice.legacy.ts3.ban.add', ['server_id' => $id, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts3.ban.add', ['server_id' => $id, 'job_id' => $job->getId()]);
         } else {
             assert($server instanceof Ts6VirtualServer);
             $job = $this->ts6Service->addBan($server, $banParams);
-            $this->auditLogger->log($customer, 'voice.legacy.ts6.ban.add', ['server_id' => $id, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts6.ban.add', ['server_id' => $id, 'job_id' => $job->getId()]);
         }
 
         return $this->responseEnvelopeFactory->success($request, $job->getId(), 'Ban queued.');
@@ -724,11 +725,11 @@ final class CustomerVoiceLegacyApiController
         if ($type === 'ts3') {
             assert($server instanceof Ts3VirtualServer);
             $job = $this->ts3Service->removeBan($server, $banid);
-            $this->auditLogger->log($customer, 'voice.legacy.ts3.ban.remove', ['server_id' => $id, 'banid' => $banid, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts3.ban.remove', ['server_id' => $id, 'banid' => $banid, 'job_id' => $job->getId()]);
         } else {
             assert($server instanceof Ts6VirtualServer);
             $job = $this->ts6Service->removeBan($server, $banid);
-            $this->auditLogger->log($customer, 'voice.legacy.ts6.ban.remove', ['server_id' => $id, 'banid' => $banid, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.legacy.ts6.ban.remove', ['server_id' => $id, 'banid' => $banid, 'job_id' => $job->getId()]);
         }
 
         $this->cache->delete(sprintf('legacy_%s_%d_bans', $type, $id));
@@ -744,7 +745,7 @@ final class CustomerVoiceLegacyApiController
 
     private function requireCustomer(Request $request): User
     {
-        $actor = RequestActor::user($request);
+        $actor = RequestActor::customerTenant($request);
         if (!$actor instanceof User || $actor->getType() !== UserType::Customer) {
             throw new UnauthorizedHttpException('session', $this->translator->trans('error_unauthorized'));
         }

@@ -16,7 +16,6 @@ use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Entity\Webspace;
 use App\Module\Core\Domain\Enum\InstanceStatus;
 use App\Module\Core\Domain\Enum\TicketStatus;
-use App\Module\Core\Domain\Enum\UserType;
 use App\Module\PanelCustomer\Application\BookedResourceUsageAggregator;
 use App\Repository\ChangelogEntryRepository;
 use App\Repository\CustomerProfileRepository;
@@ -57,7 +56,16 @@ final class CustomerDashboardController
     #[Route(path: '', name: 'customer_dashboard', methods: ['GET'])]
     public function index(Request $request): Response
     {
-        $customer = $this->requireCustomer($request);
+        $customer = RequestActor::user($request);
+        if ($customer?->isCustomerSubaccount()) {
+            return new Response($this->twig->render('customer/dashboard/subaccount.html.twig', [
+                'activeNav' => 'dashboard',
+                'subaccountName' => $customer->getName() ?? $customer->getEmail(),
+            ]), headers: ['Cache-Control' => 'private, no-store']);
+        }
+        if ($customer === null || !$customer->isCustomer()) {
+            throw new \Symfony\Component\HttpKernel\Exception\UnauthorizedHttpException('session', $this->translator->trans('error_unauthorized'));
+        }
         $instances = $this->instanceRepository->findByCustomer($customer);
         $webspaces = $this->webspaceRepository->findByCustomer($customer);
         $tickets = $this->ticketRepository->findByCustomer($customer);
@@ -120,16 +128,6 @@ final class CustomerDashboardController
             'content' => $entry->getContent(),
             'published_at' => $entry->getPublishedAt(),
         ], $entries);
-    }
-
-    private function requireCustomer(Request $request): User
-    {
-        $actor = RequestActor::user($request);
-        if (!$actor instanceof User || $actor->getType() !== UserType::Customer) {
-            throw new \Symfony\Component\HttpKernel\Exception\UnauthorizedHttpException('session', $this->translator->trans('error_unauthorized'));
-        }
-
-        return $actor;
     }
 
     /**

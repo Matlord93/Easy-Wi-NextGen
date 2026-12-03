@@ -25,7 +25,7 @@ final class PanelLandingController
     public function customer(Request $request): Response
     {
         $user = RequestActor::user($request);
-        if (!$user instanceof User || $user->getType() !== UserType::Customer) {
+        if (!$user instanceof User || (!$user->isCustomer() && !$user->isCustomerSubaccount())) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }
 

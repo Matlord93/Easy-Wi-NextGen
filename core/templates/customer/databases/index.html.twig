@@ -3,6 +3,9 @@
 {% set activeNav = 'databases' %}
 
 {% block content %}
+{% set viewer = current_user() %}
+{% set delegated = viewer and viewer.customerSubaccount %}
+{% set canManage = not delegated or viewer.hasCustomerSubaccountPermission('databases.manage') %}
 {% set locale = page_locale() %}
 {% set submittedCreate = app.request and app.request.isMethod('POST') and app.request.attributes.get('_route') == 'customer_databases_create' %}
 <div class="cust-page pm-tab-layout" data-panel-tabs="database-index">
@@ -42,7 +45,8 @@
     {% endif %}
 
     {# ── Create + Overview ── #}
-    {% include 'components/panel/_tabs.html.twig' with {panelKey:'database-index',panelTabs:{overview:'databases',create:'create'}} %}
+    {% include 'components/panel/_tabs.html.twig' with {panelKey:'database-index',panelTabs:{overview:'databases'}|merge(canManage ? {create:'create'} : {})} %}
+    {% if canManage %}
     <div class="cust-grid-2">
         {# Create form #}
         <div class="cust-form-card" data-panel-section="create">
@@ -51,6 +55,7 @@
                 <p class="cust-form-card__sub">{{ t('customer_databases_create_description', locale) }}</p>
             </div>
             <form method="post" action="/databases#pm-database-index-create" class="cust-form-card__body">
+                    {% if delegated %}<input type="hidden" name="_token" value="{{ csrf_token('delegated_database_action') }}">{% endif %}
                 {% if databaseNodes is empty %}<p role="status">{{ 'database_setup_required'|trans({},'panel_modules') }}</p>{% endif %}
                 <div>
                     <label class="cust-form-label">{{ t('customer_databases_node_label', locale) }}</label>
@@ -97,6 +102,7 @@
         </div>
     </div>
 
+    {% endif %}
     {# ── Database list ── #}
     <div class="cust-panel" data-panel-section="overview">
         <div class="cust-panel__head">
@@ -117,17 +123,18 @@
                                     <div style="font-size:15px;font-weight:700;color:var(--ng-text);">{{ database.name }}</div>
                                     <div style="font-size:11px;color:var(--ng-text-muted);margin-top:2px;">ID {{ database.id }} · {{ database.engine|upper }}</div>
                                 </div>
-                                <form method="post" action="/databases/{{ database.id }}/delete">
+                                {% if canManage %}<form method="post" action="/databases/{{ database.id }}/delete">
+                    {% if delegated %}<input type="hidden" name="_token" value="{{ csrf_token('delegated_database_action') }}">{% endif %}
                                     <button class="ui-button ui-button--danger ui-button--sm" onclick="return confirm('{{ t('customer_databases_delete_confirm', locale)|e('js') }}');">{{ t('customer_databases_delete', locale) }}</button>
-                                </form>
+                                </form>{% endif %}
                             </div>
                             <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">
                                 <a class="ui-button ui-button--ghost ui-button--sm" href="/databases/{{ database.id }}/details">{{ t('customer_databases_action_details', locale) }}</a>
-                                <form method="post" action="/databases/{{ database.id }}/password/reset">
+                                {% if not delegated %}<form method="post" action="/databases/{{ database.id }}/password/reset">
                                     <button class="ui-button ui-button--ghost ui-button--sm">{{ t('customer_databases_action_password_reset', locale) }}</button>
-                                </form>
+                                </form>{% endif %}
                                 <a class="ui-button ui-button--ghost ui-button--sm" href="/databases/{{ database.id }}/tables">{{ t('customer_databases_action_tables', locale) }}</a>
-                                <a class="ui-button ui-button--ghost ui-button--sm" href="/databases/{{ database.id }}/export">{{ t('customer_databases_action_export', locale) }}</a>
+                                {% if not delegated %}<a class="ui-button ui-button--ghost ui-button--sm" href="/databases/{{ database.id }}/export">{{ t('customer_databases_action_export', locale) }}</a>{% endif %}
                             </div>
                             <div style="margin-top:12px;display:grid;gap:6px;font-size:13px;color:var(--ng-text);grid-template-columns:repeat(2,1fr);">
                                 <div><span style="color:var(--ng-text-muted);">{{ t('customer_databases_table_host', locale) }}:</span> {{ database.host }}:{{ database.port }}</div>

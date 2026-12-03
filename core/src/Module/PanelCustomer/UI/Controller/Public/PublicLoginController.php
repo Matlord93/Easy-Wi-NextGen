@@ -131,6 +131,7 @@ final class PublicLoginController
                         $session = $request->getSession();
                         $session->set('auth_pending_user_id', $user->getId());
                         $session->set('auth_pending_since', time());
+                        $session->set('auth_pending_credentials_version', $user->getCredentialsVersion());
                         $session->set('auth_pending_target_path', $target ?? PostLoginRedirectResolver::localTarget($session->get(PostLoginRedirectResolver::SESSION_TARGET_KEY)));
                         $session->remove('auth_2fa_attempts');
                         $session->remove('auth_2fa_locked_until');

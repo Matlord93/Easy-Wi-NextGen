@@ -2,7 +2,12 @@
 
 {% block content %}
 {% set locale = page_locale() %}
+{% set viewer = current_user() %}
+{% set delegated = viewer and viewer.customerSubaccount %}
+{% set canManage = not delegated or viewer.hasCustomerSubaccountPermission('voice.manage') %}
 <div id="vs-root"
+    data-can-manage="{{ canManage ? '1' : '0' }}"
+    {% if delegated and canManage %}data-csrf-token="{{ csrf_token('delegated_voice_action') }}"{% endif %}
     data-url-detail="{{ urlDetail }}"
     data-url-probe="{{ urlProbe }}"
     data-url-actions="{{ urlActions }}"
@@ -39,15 +44,15 @@
             <div style="font-size:12px;color:var(--ng-text-muted);font-family:monospace;margin-top:2px;" id="vs-connect-inline">—</div>
         </div>
     </div>
-    <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+    {% if canManage %}<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
         <button type="button" id="vs-btn-start"   class="ui-button ui-button--primary ui-button--sm">▶ {{ t('customer_voice_start', locale) }}</button>
         <button type="button" id="vs-btn-stop"    class="ui-button ui-button--danger  ui-button--sm">■ {{ t('customer_voice_stop', locale) }}</button>
         <button type="button" id="vs-btn-restart" class="ui-button ui-button--ghost   ui-button--sm">↺ {{ t('customer_voice_restart', locale) }}</button>
         <div style="display:flex;gap:6px;">
             <button type="button" id="vs-btn-probe"    class="ui-button ui-button--ghost ui-button--sm">{{ t('customer_voice_probe', locale) }}</button>
-            <button type="button" id="vs-btn-snapshot" class="ui-button ui-button--ghost ui-button--sm">{{ t('customer_voice_snapshot', locale) }}</button>
+            {% if not delegated %}<button type="button" id="vs-btn-snapshot" class="ui-button ui-button--ghost ui-button--sm">{{ t('customer_voice_snapshot', locale) }}</button>{% endif %}
         </div>
-    </div>
+    </div>{% endif %}
 </div>
 
 {# Error bar #}
@@ -83,7 +88,7 @@
             <div style="font-size:12px;font-weight:800;color:var(--ng-text);font-family:monospace;" id="vs-kpi-host">—</div>
         </div>
     </div>
-    <div class="cust-panel" style="display:flex;align-items:center;gap:12px;padding:14px 16px;">
+    {% if not delegated %}<div class="cust-panel" style="display:flex;align-items:center;gap:12px;padding:14px 16px;">
         <div style="width:36px;height:36px;border-radius:9px;display:flex;align-items:center;justify-content:center;flex-shrink:0;background:rgba(245,158,11,.12);color:#fbbf24;">
             <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M18 8a6 6 0 01-7.743 5.743L10 14l-1 1-1 1H6v2H2v-4l4.257-4.257A6 6 0 1118 8zm-6-4a1 1 0 100 2 2 2 0 012 2 1 1 0 102 0 4 4 0 00-4-4z" clip-rule="evenodd"/></svg>
         </div>
@@ -91,7 +96,7 @@
             <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--ng-text-muted);margin-bottom:2px;">{{ t('customer_voice_active_token', locale) }}</div>
             <div style="font-size:10px;font-weight:800;color:var(--ng-text);font-family:monospace;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" id="vs-kpi-token">—</div>
         </div>
-    </div>
+    </div>{% endif %}
 </div>
 
 {# ── Main Panel with Tabs ── #}
@@ -99,6 +104,10 @@
 
     {# Tab navigation #}
     {% set voiceGroups = {overview:['overview'],channels:['channels'],participants:['clients'],permissions:['groups','tokens','bans'],snapshots_voice:['backup'],administration:['settings','logs','viewer']} %}
+    {% if delegated %}
+        {% set voiceGroups = {overview:['overview'],channels:['channels'],participants:['clients'],permissions:canManage ? ['groups','bans'] : ['groups']} %}
+        {% if canManage %}{% set voiceGroups = voiceGroups|merge({administration:['settings']}) %}{% endif %}
+    {% endif %}
     <div id="vs-tab-nav">
         <nav class="pm-tabs" data-voice-primary aria-label="{{ 'navigation'|trans({},'panel_modules') }}">{% for group,keys in voiceGroups %}<button type="button" class="vs-tab" data-tab="{{ keys|first }}" data-voice-group="{{ group }}">{{ group|trans({},'panel_modules') }}</button>{% endfor %}</nav>
         {% for group,keys in voiceGroups %}{% if keys|length > 1 %}<nav class="pm-subtabs" data-voice-subgroup="{{ group }}" aria-label="{{ group|trans({},'panel_modules') }}" hidden>{% for key in keys %}<button type="button" data-tab="{{ key }}">{{ t('customer_voice_tab_' ~ key,locale) }}</button>{% endfor %}</nav>{% endif %}{% endfor %}
@@ -141,7 +150,7 @@
                     <div style="color:var(--ng-text-muted);">{{ t('customer_voice_loading_short', locale) }}</div>
                 </div>
             </div>
-            <div class="cust-panel" style="padding:16px;">
+            {% if not delegated %}<div class="cust-panel" style="padding:16px;">
                 <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--ng-text-muted);margin-bottom:10px;">{{ t('customer_voice_active_token', locale) }}</div>
                 <div id="vs-active-token" style="font-size:13px;color:var(--ng-text);">
                     <span style="color:var(--ng-text-muted);">—</span>
@@ -150,14 +159,14 @@
                     <svg width="12" height="12" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
                     {{ t('customer_voice_copy', locale) }}
                 </button>
-            </div>
+            </div>{% endif %}
             <div class="cust-panel" style="padding:16px;">
                 <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--ng-text-muted);margin-bottom:10px;">{{ t('customer_voice_block_status', locale) }}</div>
                 <div id="vs-status-details" style="font-size:13px;color:var(--ng-text);">
                     <div style="color:var(--ng-text-muted);">{{ t('customer_voice_loading_short', locale) }}</div>
                 </div>
             </div>
-            <div class="cust-panel" style="padding:16px;">
+            {% if not delegated %}<div class="cust-panel" style="padding:16px;">
                 <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--ng-text-muted);margin-bottom:10px;">{{ t('customer_voice_quick_actions', locale) }}</div>
                 <div style="font-size:13px;color:var(--ng-text);">
                     <div style="display:flex;flex-direction:column;gap:8px;">
@@ -167,7 +176,7 @@
                         <p style="color:var(--ng-text-muted);font-size:11px;margin:4px 0 0;">{{ t('customer_voice_reset_hint', locale) }}</p>
                     </div>
                 </div>
-            </div>
+            </div>{% endif %}
         </div>
     </details>
     </div>
@@ -507,6 +516,7 @@
     const root = document.getElementById('vs-root');
     if (!root) return;
     const d = root.dataset;
+    const canManage = d.canManage === '1';
     const instance = { node: { providerType: {{ instance.node.providerType|json_encode|raw }} } };
 
     // ── Helpers ──
@@ -529,7 +539,9 @@
     const setGlobalBusy = (b) => ['vs-btn-probe','vs-btn-start','vs-btn-stop','vs-btn-restart','vs-btn-snapshot','vs-qa-recreate'].forEach(id=>{const el=$(id);if(el)el.disabled=b;});
 
     const apiFetch = async (url, opts={}) => {
-        const r = await fetch(url, {headers:{'Accept':'application/json','Content-Type':'application/json'},...opts});
+        const headers = {'Accept':'application/json','Content-Type':'application/json',...opts.headers};
+        if (d.csrfToken) headers['X-CSRF-Token'] = d.csrfToken;
+        const r = await fetch(url, {...opts,headers});
         const j = await r.json();
         if(!r.ok) throw new Error(j.message||j.error||`HTTP ${r.status}`);
         return j;
@@ -554,9 +566,9 @@
     const voiceGroups = {{ voiceGroups|json_encode|raw }};
     const switchTab = (tab, focus = false) => {
         const panel = $('vs-tab-'+tab);
-        if (!panel) return;
-        activeTab = tab;
         const group = Object.keys(voiceGroups).find(key => voiceGroups[key].includes(tab));
+        if (!panel || !group) return;
+        activeTab = tab;
         document.querySelectorAll('[data-voice-group]').forEach(b => {
             const selected = b.dataset.voiceGroup === group;
             b.classList.toggle('vs-tab--active', selected);
@@ -729,7 +741,7 @@
             if(!rows.length){ el.innerHTML=`<div style="padding:32px;text-align:center;color:var(--ng-text-muted);font-size:13px;">${esc(i18n.clientsEmpty)}</div>`; return; }
             el.innerHTML=`<table class="cust-table">
                 <thead><tr>
-                    <th>${esc(i18n.colName)}</th><th>${esc(i18n.colChannel)}</th><th>${esc(i18n.colIdle)}</th><th>${esc(i18n.colCountry)}</th><th>${esc(i18n.colType)}</th><th>${esc(i18n.colActions)}</th>
+                    <th>${esc(i18n.colName)}</th><th>${esc(i18n.colChannel)}</th><th>${esc(i18n.colIdle)}</th><th>${esc(i18n.colCountry)}</th><th>${esc(i18n.colType)}</th>${canManage ? `<th>${esc(i18n.colActions)}</th>` : ''}
                 </tr></thead>
                 <tbody>${rows.map(r=>{
                     const clid=r.clid??r.client_id??'';
@@ -745,11 +757,11 @@
                         <td style="color:var(--ng-text-muted);">${idle}</td>
                         <td style="color:var(--ng-text-muted);">${country}</td>
                         <td>${ctype}</td>
-                        <td><div class="vs-td-actions">
+                        ${canManage ? `<td><div class="vs-td-actions">
                             <button type="button" class="ui-button ui-button--ghost ui-button--sm vs-kick-btn" data-voice-client-action="kick" data-client-id="${esc(String(clid))}" data-clid="${esc(String(clid))}" data-nick="${nick}" data-action-url="${esc(actionUrlBase)}/kick">${esc(i18n.kick)}</button>
                             <button type="button" class="ui-button ui-button--ghost ui-button--sm vs-poke-btn" data-voice-client-action="poke" data-client-id="${esc(String(clid))}" data-clid="${esc(String(clid))}" data-nick="${nick}" data-action-url="${esc(actionUrlBase)}/poke">${esc(i18n.poke)}</button>
                             <button type="button" class="ui-button ui-button--danger ui-button--sm vs-ban-from-client-btn" data-voice-client-action="ban" data-client-id="${esc(String(clid))}" data-clid="${esc(String(clid))}" data-nick="${nick}" data-action-url="${esc(actionUrlBase)}/ban">${esc(i18n.ban)}</button>
-                        </div></td>
+                        </div></td>` : ''}
                     </tr>`;
                 }).join('')}</tbody>
             </table>`;
@@ -1458,10 +1470,11 @@
 
     // ── Bootstrap ──
     tabLoaded['overview']=true;
-    switchTab(location.hash.startsWith('#voice-') && $('vs-tab-'+location.hash.slice(7)) ? location.hash.slice(7) : 'overview');
+    const initialTab = location.hash.startsWith('#voice-') ? location.hash.slice(7) : 'overview';
+    switchTab(Object.values(voiceGroups).some(keys => keys.includes(initialTab)) ? initialTab : 'overview');
     loadDetail().then(async ()=>{
         // auto-probe once when checkedAt is missing or stale so GEPRÜFT shows immediately
-        if(document.getElementById('vs-probe-badge')?.dataset?.stale==='1'){
+        if(canManage && document.getElementById('vs-probe-badge')?.dataset?.stale==='1'){
             await sendAction('probe');
         }
     }).catch(()=>{});

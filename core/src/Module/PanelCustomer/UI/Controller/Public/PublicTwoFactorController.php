@@ -141,6 +141,11 @@ final class PublicTwoFactorController
             $this->clearPending($session);
             return null;
         }
+        if ($user->isCustomerSubaccount() && (!$user->isCustomerAccessEnabled()
+            || $session->get('auth_pending_credentials_version') !== $user->getCredentialsVersion())) {
+            $this->clearPending($session);
+            return null;
+        }
 
         return $user;
     }
@@ -149,6 +154,7 @@ final class PublicTwoFactorController
     {
         $session->remove('auth_pending_user_id');
         $session->remove('auth_pending_since');
+        $session->remove('auth_pending_credentials_version');
         $session->remove('auth_pending_target_path');
         $session->remove('auth_2fa_attempts');
         $session->remove('auth_2fa_locked_until');

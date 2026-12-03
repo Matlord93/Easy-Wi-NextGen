@@ -1,0 +1,99 @@
+{% extends 'customer/base.html.twig' %}
+{% trans_default_domain 'customer_subaccounts' %}
+
+{% block content %}
+    <div class="pm-workspace">
+        <header class="pm-page-head">
+            <div>
+                <h1>{{ 'subaccounts_title'|trans }}</h1>
+                <p>{{ 'subaccounts_intro'|trans }}</p>
+            </div>
+        </header>
+
+        {% include 'customer/profile/_nav.html.twig' with {accountNav: 'subaccounts'} only %}
+
+        {% for message in app.flashes('customer_subaccounts_success') %}
+            <p class="ng-alert ng-alert--success" role="status">{{ message|trans }}</p>
+        {% endfor %}
+        {% if error is defined %}
+            <p class="ng-alert ng-alert--danger" role="alert">{{ error|trans }}</p>
+        {% endif %}
+
+        <details class="cust-panel"{% if accounts is empty or create is defined %} open{% endif %}>
+            <summary class="cust-panel__header cursor-pointer">
+                <span class="cust-panel__title">{{ 'subaccounts_create'|trans }}</span>
+                <span aria-hidden="true">▾</span>
+            </summary>
+            <form method="post" action="{{ path('customer_subaccounts_create') }}" class="cust-panel__body space-y-4">
+                <input type="hidden" name="_token" value="{{ csrf_token('customer_subaccounts_create') }}">
+                <div class="cust-grid-2">
+                    <label class="form-field">
+                        <span class="form-label">{{ 'subaccounts_email'|trans }}</span>
+                        <input class="form-input" type="email" name="email" value="{{ create.email|default('') }}" maxlength="180" autocomplete="off" required>
+                    </label>
+                    <label class="form-field">
+                        <span class="form-label">{{ 'subaccounts_name'|trans }}</span>
+                        <input class="form-input" type="text" name="name" value="{{ create.name|default('') }}" maxlength="120" autocomplete="off">
+                    </label>
+                </div>
+                <label class="form-field">
+                    <span class="form-label">{{ 'subaccounts_initial_password'|trans }}</span>
+                    <input class="form-input" type="password" name="password" autocomplete="new-password" minlength="8" maxlength="72" aria-describedby="subaccount-password-hint" required>
+                    <span id="subaccount-password-hint" class="cust-panel__sub">{{ 'subaccounts_password_hint'|trans }}</span>
+                </label>
+                {% include 'customer/subaccounts/_permissions.html.twig' with {permissionGroups, selectedPermissions: create.permissions ?? ['tickets.create']} only %}
+                <button class="ui-button ui-button--primary" type="submit">{{ 'subaccounts_create'|trans }}</button>
+            </form>
+        </details>
+
+        <section class="cust-panel" aria-labelledby="subaccounts-heading">
+            <div class="cust-panel__header"><h2 id="subaccounts-heading" class="cust-panel__title">{{ 'subaccounts_existing'|trans }}</h2></div>
+            <div class="cust-panel__body space-y-3">
+                {% for account in accounts %}
+                    {% set hasFormError = editId|default(null) == account.id %}
+                    {% set selectedPermissions = hasFormError ? (edit.permissions ?? account.customerSubaccountPermissions) : account.customerSubaccountPermissions %}
+                    {% set enabled = hasFormError ? (edit.enabled ?? account.customerSubaccountEnabled) : account.customerSubaccountEnabled %}
+                    <details class="cust-panel" id="subaccount-{{ account.id }}"{% if hasFormError %} open{% endif %}>
+                        <summary class="cust-panel__header cursor-pointer">
+                            <span class="break-all">
+                                <span class="cust-panel__title">{{ account.name ?: account.email }}</span>
+                                {% if account.name %}<span class="cust-panel__sub">{{ account.email }}</span>{% endif %}
+                            </span>
+                            <span class="flex items-center gap-2">
+                                <span class="ui-badge {{ account.customerSubaccountEnabled ? 'ui-badge--success' : 'ui-badge--neutral' }}">
+                                    {{ (account.customerSubaccountEnabled ? 'subaccounts_active' : 'subaccounts_inactive')|trans }}
+                                </span>
+                                <span aria-hidden="true">▾</span>
+                            </span>
+                        </summary>
+                        <div class="cust-panel__body space-y-4">
+                            <form method="post" action="{{ path('customer_subaccounts_update', {id: account.id}) }}" class="space-y-4">
+                                <input type="hidden" name="_token" value="{{ csrf_token('customer_subaccounts_update_' ~ account.id) }}">
+                                <label class="flex items-center gap-2">
+                                    <input type="checkbox" name="enabled" value="1"{% if enabled %} checked{% endif %}>
+                                    <span>{{ 'subaccounts_allow_sign_in'|trans }}</span>
+                                </label>
+                                {% include 'customer/subaccounts/_permissions.html.twig' with {permissionGroups, selectedPermissions} only %}
+                                <button class="ui-button ui-button--primary" type="submit">{{ 'subaccounts_save'|trans }}</button>
+                            </form>
+                            <details{% if hasFormError and passwordError|default(false) %} open{% endif %}>
+                                <summary class="form-label cursor-pointer">{{ 'subaccounts_change_password'|trans }}</summary>
+                                <form method="post" action="{{ path('customer_subaccounts_password', {id: account.id}) }}" class="space-y-3 mt-2">
+                                    <input type="hidden" name="_token" value="{{ csrf_token('customer_subaccounts_password_' ~ account.id) }}">
+                                    <label class="form-field">
+                                        <span class="form-label">{{ 'subaccounts_new_password'|trans }}</span>
+                                        <input class="form-input" type="password" name="password" autocomplete="new-password" minlength="8" maxlength="72" aria-describedby="subaccount-password-hint-{{ account.id }}" required>
+                                        <span id="subaccount-password-hint-{{ account.id }}" class="cust-panel__sub">{{ 'subaccounts_password_hint'|trans }}</span>
+                                    </label>
+                                    <button class="ui-button ui-button--ghost" type="submit">{{ 'subaccounts_change_password'|trans }}</button>
+                                </form>
+                            </details>
+                        </div>
+                    </details>
+                {% else %}
+                    <p class="cust-empty">{{ 'subaccounts_empty'|trans }}</p>
+                {% endfor %}
+            </div>
+        </section>
+    </div>
+{% endblock %}

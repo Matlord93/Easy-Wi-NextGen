@@ -27,6 +27,7 @@ final class LoginCredentialVerifier
             return false;
         }
 
-        return $this->passwordHasher->isPasswordValid($user, $plainPassword);
+        return $this->passwordHasher->isPasswordValid($user, $plainPassword)
+            && (!$user->isCustomerSubaccount() || $user->isCustomerAccessEnabled());
     }
 }

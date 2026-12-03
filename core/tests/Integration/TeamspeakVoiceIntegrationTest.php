@@ -4,14 +4,17 @@ declare(strict_types=1);
 
 namespace App\Tests\Integration;
 
+use App\Infrastructure\Http\RequestActor;
 use App\Module\AgentOrchestrator\Domain\Entity\AgentJob;
 use App\Module\AgentOrchestrator\Domain\Enum\AgentJobStatus;
 use App\Module\Core\Application\SecretsCryptoInterface;
 use App\Module\Core\Domain\Entity\Agent;
 use App\Module\Core\Domain\Entity\AuditLog;
 use App\Module\Core\Domain\Entity\Ts3Node;
+use App\Module\Core\Domain\Entity\Ts3Token;
 use App\Module\Core\Domain\Entity\Ts3VirtualServer;
 use App\Module\Core\Domain\Entity\Ts6Node;
+use App\Module\Core\Domain\Entity\Ts6Token;
 use App\Module\Core\Domain\Entity\Ts6VirtualServer;
 use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Entity\VoiceInstance;
@@ -20,6 +23,7 @@ use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Voice\Application\TeamspeakServerOperationsInterface;
 use App\Module\Voice\UI\Controller\Customer\CustomerVoiceApiController;
 use App\Module\Voice\UI\Controller\Customer\CustomerVoiceController;
+use App\Module\Voice\UI\Controller\Customer\CustomerVoiceLegacyApiController;
 use App\Module\Voice\UI\Controller\Admin\AdminTs3NodeController;
 use App\Module\Voice\UI\Controller\Admin\AdminTs6NodeController;
 use Doctrine\ORM\EntityManagerInterface;
@@ -75,6 +79,42 @@ final class TeamspeakVoiceIntegrationTest extends KernelTestCase
     {
         yield 'TS3' => ['ts3'];
         yield 'TS6' => ['ts6'];
+    }
+
+    #[DataProvider('providers')]
+    public function testDelegatedVoiceDetailsNeverReturnOwnerTokens(string $provider): void
+    {
+        [$server, $instance] = $this->fixture($provider);
+        $privilege = 'fixture-owner-privilege-key';
+        $encrypted = self::getContainer()->get(SecretsCryptoInterface::class)->encrypt($privilege);
+        $token = $server instanceof Ts3VirtualServer ? new Ts3Token($server, $encrypted, 'server') : new Ts6Token($server, $encrypted, 'server');
+        $this->entities->persist($token);
+        $this->entities->flush();
+        $delegate = User::createCustomerSubaccount('voice-delegate@example.test', $this->customer);
+        $memberRequest = Request::create('/voice');
+        $memberRequest->attributes->set('current_user', $delegate);
+        $ownerRequest = Request::create('/voice');
+        $ownerRequest->attributes->set('current_user', $this->customer);
+
+        $unified = self::getContainer()->get(CustomerVoiceApiController::class);
+        $legacy = self::getContainer()->get(CustomerVoiceLegacyApiController::class);
+        $id = $instance->getId();
+        $serverId = $server->getId();
+        self::assertNotNull($id);
+        self::assertNotNull($serverId);
+        $memberRequest->attributes->set('_route', 'customer_voice_detail_v1');
+        $memberRequest->attributes->set(RequestActor::CUSTOMER_TENANT_ACCESS, ['customer_voice_detail_v1', 'GET']);
+        $member = $unified->detail($memberRequest, $id);
+        self::assertSame(200, $member->getStatusCode());
+        self::assertStringNotContainsString($privilege, (string) $member->getContent());
+        self::assertStringContainsString($privilege, (string) $unified->detail($ownerRequest, $id)->getContent());
+
+        $memberRequest->attributes->set('_route', 'customer_voice_legacy_detail_v1');
+        $memberRequest->attributes->set(RequestActor::CUSTOMER_TENANT_ACCESS, ['customer_voice_legacy_detail_v1', 'GET']);
+        $member = $legacy->detail($memberRequest, $provider, $serverId);
+        self::assertSame(200, $member->getStatusCode());
+        self::assertStringNotContainsString($privilege, (string) $member->getContent());
+        self::assertStringContainsString($privilege, (string) $legacy->detail($ownerRequest, $provider, $serverId)->getContent());
     }
 
     #[DataProvider('providers')]

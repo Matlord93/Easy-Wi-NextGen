@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace App\Module\Nodes\UI\Controller\Customer;
 
+use App\Infrastructure\Config\JsonMap;
 use App\Infrastructure\Http\RequestActor;
-
 use App\Module\AgentOrchestrator\Domain\Entity\AgentJob;
 use App\Module\Core\Domain\Entity\User;
 use App\Module\Nodes\Application\Console\VmConsoleBroker;
@@ -14,6 +14,7 @@ use App\Module\Nodes\Application\Kvm\CustomerKvmService;
 use App\Module\Nodes\Application\VmPasswordDelivery;
 use App\Module\Nodes\Application\VmRootPassword;
 use App\Module\Nodes\Domain\Entity\KvmGuestAssignment;
+use App\Module\PanelCustomer\Application\CustomerSubaccountPermission;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -34,9 +35,9 @@ final class CustomerKvmController extends AbstractController
     #[Route('', name: 'customer_kvm', methods: ['GET'])]
     public function index(Request $request): Response
     {
-        $actor = $this->actor($request);
+        $customer = $this->tenant($request);
         $rows = [];
-        foreach ($this->em->getRepository(KvmGuestAssignment::class)->findBy(['customer' => $actor]) as $assignment) {
+        foreach ($this->em->getRepository(KvmGuestAssignment::class)->findBy(['customer' => $customer]) as $assignment) {
             $rows[] = ['assignment' => $assignment, 'guest' => $this->console->kvmGuest($assignment)];
         }
 
@@ -46,26 +47,33 @@ final class CustomerKvmController extends AbstractController
     #[Route('/{id<\d+>}', name: 'customer_kvm_guest', methods: ['GET'])]
     public function guest(Request $request, int $id): Response
     {
-        $actor = $this->actor($request);
-        $assignment = $this->assignment($id, $actor);
-        $guest = $this->kvm->guest($assignment, $actor);
-        $consoleReason = $this->console->unavailableReason($guest, $assignment->getNode());
+        $customer = $this->tenant($request);
+        $actor = RequestActor::user($request) ?? throw new AccessDeniedHttpException();
+        $delegated = $actor->isCustomerSubaccount();
+        $assignment = $this->assignment($id, $customer);
+        $guest = $delegated ? $this->console->kvmGuest($assignment) : $this->kvm->guest($assignment, $customer);
+        $consoleReason = $delegated ? null : $this->console->unavailableReason($guest, $assignment->getNode());
+        $passwordState = $delegated ? null : $this->passwords->state($assignment, fn (string $operation): string => $this->kvm->passwordState($assignment, $customer, $operation));
 
-        $passwordState = $this->passwords->state($assignment, fn (string $operation): string => $this->kvm->passwordState($assignment, $actor, $operation));
-
-        return $this->render('customer/kvm/guest.html.twig', ['assignment' => $assignment, 'guest' => $guest, 'jobs' => $this->kvm->recent($assignment, $actor), 'passwordState' => $passwordState, 'operationId' => Uuid::v4()->toRfc4122(), 'consoleConfigured' => null === $consoleReason, 'consoleUnavailableReason' => $consoleReason, 'activeNav' => 'kvm'], new Response(headers: ['Cache-Control' => 'private, no-store']));
+        return $this->render('customer/kvm/guest.html.twig', [
+            'assignment' => $assignment, 'guest' => $guest, 'jobs' => $this->kvm->recent($assignment, $customer, $delegated),
+            'passwordState' => $passwordState, 'operationId' => Uuid::v4()->toRfc4122(),
+            'consoleConfigured' => !$delegated && null === $consoleReason, 'consoleUnavailableReason' => $consoleReason, 'activeNav' => 'kvm',
+            'ownerManagement' => !$delegated,
+            'canPower' => !$delegated || $actor->hasCustomerSubaccountPermission(CustomerSubaccountPermission::VirtualizationPower->value),
+        ], new Response(headers: ['Cache-Control' => 'private, no-store']));
     }
 
     #[Route('/{id<\d+>}/action', name: 'customer_kvm_action', methods: ['POST'])]
     public function action(Request $request, int $id): Response
     {
-        $actor = $this->actor($request);
-        $assignment = $this->assignment($id, $actor);
+        $actor = RequestActor::user($request) ?? throw new AccessDeniedHttpException();
+        $assignment = $this->assignment($id, $this->tenant($request));
         if (!$this->isCsrfTokenValid('kvm-customer-'.$id, (string) $request->request->get('_token', ''))) {
             throw new AccessDeniedHttpException();
         }
         $action = (string) $request->request->get('action', '');
-        if ('vm.root_password' === $action) {
+        if ('vm.root_password' === $action || ($actor->isCustomerSubaccount() && !in_array($action, CustomerKvmService::POWER_ACTIONS, true))) {
             throw new AccessDeniedHttpException();
         }
         $submitted = false;
@@ -146,9 +154,11 @@ final class CustomerKvmController extends AbstractController
     #[Route('/{id<\d+>}/jobs/{jobId}', name: 'customer_kvm_job', methods: ['GET'])]
     public function job(Request $request, int $id, string $jobId): JsonResponse
     {
-        $assignment = $this->assignment($id, $this->actor($request));
+        $assignment = $this->assignment($id, $this->tenant($request));
         $job = $this->em->find(AgentJob::class, $jobId);
-        if (!$job || !$this->kvm->ownsJob($assignment, $job)) {
+        if (!$job || !$this->kvm->ownsJob($assignment, $job)
+            || (RequestActor::user($request)?->isCustomerSubaccount()
+                && !in_array(JsonMap::strings($job->getPayload())['action'] ?? '', CustomerKvmService::POWER_ACTIONS, true))) {
             throw $this->createNotFoundException();
         }
 
@@ -175,10 +185,20 @@ final class CustomerKvmController extends AbstractController
         return $actor;
     }
 
+    private function tenant(Request $request): User
+    {
+        $customer = RequestActor::customerTenant($request);
+        if (!$customer?->isCustomer()) {
+            throw new AccessDeniedHttpException();
+        }
+
+        return $customer;
+    }
+
     #[Route('/{id<\d+>}/usage', name: 'customer_kvm_usage', methods: ['GET'])]
     public function usage(Request $request, int $id, InfrastructureUsage $usage): JsonResponse
     {
-        $assignment = $this->assignment($id, $this->actor($request));
+        $assignment = $this->assignment($id, $this->tenant($request));
         $guest = $this->console->kvmGuest($assignment);
         if ($guest === null || $guest === []) {
             return new JsonResponse(['error' => 'console.unavailable'], 503, ['Cache-Control' => 'private, no-store']);

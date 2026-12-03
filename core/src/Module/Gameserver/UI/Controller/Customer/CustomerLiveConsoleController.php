@@ -49,7 +49,7 @@ final readonly class CustomerLiveConsoleController
             return $deny(401);
         }
         $instance = $this->instances->find($id);
-        if (!$instance || (!$actor->isAdmin() && $instance->getCustomer()->getId() !== $actor->getId())) {
+        if (!$instance || (!$actor->isAdmin() && $instance->getCustomer()->getId() !== RequestActor::customerTenant($request)?->getId())) {
             return $deny(403);
         }
         $origin = $this->publicOrigin;

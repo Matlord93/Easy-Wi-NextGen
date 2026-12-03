@@ -162,6 +162,9 @@ final class AdminUserManagementController
         if ($user === null) {
             return new Response('User not found.', Response::HTTP_NOT_FOUND);
         }
+        if ($user->isCustomerSubaccount()) {
+            return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
+        }
 
         $email = trim((string) $request->request->get('email', ''));
         $password = (string) $request->request->get('password', '');
@@ -347,6 +350,9 @@ final class AdminUserManagementController
         if ($user === null) {
             return new Response('User not found.', Response::HTTP_NOT_FOUND);
         }
+        if ($user->isCustomerSubaccount()) {
+            return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
+        }
 
         $portalLanguage = (string) $request->request->get('portal_language', '');
         $locale = (string) $request->request->get('locale', '');
@@ -464,7 +470,7 @@ final class AdminUserManagementController
         $rows = [];
 
         foreach ($users as $user) {
-            $preferences = $this->invoicePreferencesRepository->findOneByCustomer($user);
+            $preferences = $user->isCustomerSubaccount() ? null : $this->invoicePreferencesRepository->findOneByCustomer($user);
             $rows[] = [
                 'id' => $user->getId(),
                 'email' => $user->getEmail(),
@@ -572,7 +578,8 @@ final class AdminUserManagementController
             }
         }
 
-        if (UserType::tryFrom($typeValue) === null) {
+        $type = UserType::tryFrom($typeValue);
+        if ($type === null || $type === UserType::CustomerSubaccount) {
             $errors[] = 'Select a valid user type.';
         }
 

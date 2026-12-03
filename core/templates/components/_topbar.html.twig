@@ -4,13 +4,14 @@
 {% set profile = profile|default(null) %}
 {% set user = current_user() %}
 {% set restrictedAdmin = user and user.type.value == 'admin_staff' %}
+{% set restrictedCustomer = user and user.customerSubaccount %}
 {% set userName = user ? (user.name ?: user.email) : '' %}
 {% set userInitial = userName ? userName|slice(0, 1)|upper : 'U' %}
 {% set profileName = profile ? (profile.name|default(userName)) : userName %}
 {% set profileEmail = profile ? (profile.email|default(user ? user.email : '')) : (user ? user.email : '') %}
 {% set profileInitial = profile ? (profile.initial|default(userInitial)) : userInitial %}
 {% set profileAvatar = profile ? (profile.avatar|default(null)) : null %}
-{% set updateStatus = restrictedAdmin ? null : admin_update_status() %}
+{% set updateStatus = restrictedAdmin or restrictedCustomer ? null : admin_update_status() %}
 {% set currentLocale = page_locale() %}
 {% set requestPath = app.request ? app.request.pathInfo : '' %}
 {% set requestQuery = app.request ? app.request.query.all : {} %}
@@ -23,7 +24,7 @@
 {% if user and user.type.value in ['admin', 'superadmin'] %}
     {% set profileHref = path('admin_profile') %}
     {% set securityHref = path('admin_profile') %}
-{% elseif restrictedAdmin %}
+{% elseif restrictedAdmin or restrictedCustomer %}
     {% set profileHref = path('customer_security') %}
 {% endif %}
 
@@ -100,7 +101,7 @@
         {% endfor %}
 
         {# Notifications #}
-        {% if not restrictedAdmin %}
+        {% if not restrictedAdmin and not restrictedCustomer %}
             {% set notificationsHref = user and user.isAdmin ? path('admin_notifications') : path('customer_notifications') %}
             <a class="ng-icon-button" aria-label="{{ t('notifications', page_locale()) }}" href="{{ notificationsHref }}">
                 {% include 'components/notifications/_unread_badge.html.twig' with { count: unread_notifications(), oob: false } only %}
@@ -138,7 +139,7 @@
                     <svg viewBox="0 0 16 16" fill="currentColor" width="15" height="15" aria-hidden="true">
                         <path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm-5 6a5 5 0 0 1 10 0H3z"/>
                     </svg>
-                    {{ t(restrictedAdmin ? 'customer_security_page_title' : 'public_user_menu_profile', page_locale()) }}
+                    {{ t(restrictedAdmin or restrictedCustomer ? 'customer_security_page_title' : 'public_user_menu_profile', page_locale()) }}
                 </a>
                 <a class="ng-user-menu__item" href="{{ path('public_logout') }}" role="menuitem">
                     <svg viewBox="0 0 16 16" fill="currentColor" width="15" height="15" aria-hidden="true">

@@ -55,7 +55,7 @@ final readonly class CustomerGameConfigurationController
     #[Route('/api/v1/customer/instances/{id<\d+>}/configuration', name: 'customer_game_configuration', methods: ['GET', 'PUT', 'POST'])]
     public function configuration(Request $request, int $id): JsonResponse
     {
-        $customer = RequestActor::user($request);
+        $customer = RequestActor::customerTenant($request);
         if (null === $customer || !$customer->isCustomer()) {
             return new JsonResponse(['message' => 'Forbidden.'], 403);
         }

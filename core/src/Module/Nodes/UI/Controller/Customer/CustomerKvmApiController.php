@@ -87,7 +87,7 @@ final readonly class CustomerKvmApiController
 
     private function customer(Request $request): User
     {
-        $actor = RequestActor::user($request);
+        $actor = RequestActor::customerTenant($request);
         if (!$actor instanceof User || !$actor->isCustomer() || !$actor->isCustomerAccessEnabled()) {
             throw new AccessDeniedHttpException();
         }

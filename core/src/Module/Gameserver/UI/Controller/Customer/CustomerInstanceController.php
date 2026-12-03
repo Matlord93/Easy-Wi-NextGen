@@ -53,6 +53,7 @@ use App\Repository\InstanceMetricSampleRepository;
 use App\Repository\InstanceRepositoryInterface;
 use App\Repository\InstanceScheduleRepository;
 use App\Repository\JobRepositoryInterface;
+use App\Security\CustomerSubaccountPolicy;
 use App\Module\Gameserver\Application\GameserverGameSwitcher;
 use Cron\CronExpression;
 use Doctrine\ORM\EntityManagerInterface;
@@ -145,6 +146,9 @@ final class CustomerInstanceController
         $customer = $this->requireCustomer($request);
         $instance = $this->findCustomerInstance($customer, $id);
         $activeTab = $this->resolveTab($request->query->getString('tab', 'overview'));
+        if (!CustomerSubaccountPolicy::allowsGameserverTab(RequestActor::user($request), $activeTab)) {
+            throw new AccessDeniedHttpException();
+        }
         $tabNotice = $this->resolveNoticeKey($request->query->getString('notice', ''));
         $tabError = $this->resolveErrorKey($request->query->getString('error', ''));
 
@@ -438,7 +442,7 @@ final class CustomerInstanceController
             $this->entityManager->persist($schedule);
         }
 
-        $this->auditLogger->log($customer, 'instance.restart.schedule_updated', [
+        $this->auditLogger->log(RequestActor::user($request), 'instance.restart.schedule_updated', [
             'instance_id' => $instance->getId(),
             'customer_id' => $customer->getId(),
             'cron_expression' => $schedule?->getCronExpression(),
@@ -504,7 +508,7 @@ final class CustomerInstanceController
         $instance->setStatus(InstanceStatus::Provisioning);
         $this->entityManager->persist($instance);
 
-        $this->auditLogger->log($customer, 'instance.install.queued', [
+        $this->auditLogger->log(RequestActor::user($request), 'instance.install.queued', [
             'instance_id' => $instance->getId(),
             'customer_id' => $customer->getId(),
             'job_id' => $job->getId(),
@@ -567,7 +571,7 @@ final class CustomerInstanceController
         $job = new Job('instance.reinstall', $payload);
         $this->entityManager->persist($job);
 
-        $this->auditLogger->log($customer, 'instance.reinstall.queued', [
+        $this->auditLogger->log(RequestActor::user($request), 'instance.reinstall.queued', [
             'instance_id' => $instance->getId(),
             'customer_id' => $customer->getId(),
             'job_id' => $job->getId(),
@@ -640,7 +644,7 @@ final class CustomerInstanceController
         $instance->setStatus(InstanceStatus::Provisioning);
         $this->entityManager->persist($instance);
 
-        $this->auditLogger->log($customer, 'instance.update.queued', [
+        $this->auditLogger->log(RequestActor::user($request), 'instance.update.queued', [
             'instance_id' => $instance->getId(),
             'customer_id' => $customer->getId(),
             'job_id' => $job->getId(),
@@ -755,7 +759,7 @@ final class CustomerInstanceController
             $this->entityManager->persist($schedule);
         }
 
-        $this->auditLogger->log($customer, 'instance.update.settings_updated', [
+        $this->auditLogger->log(RequestActor::user($request), 'instance.update.settings_updated', [
             'instance_id' => $instance->getId(),
             'customer_id' => $customer->getId(),
             'policy' => $policy->value,
@@ -806,7 +810,7 @@ final class CustomerInstanceController
         $instance->setLastUpdateQueuedAt(new \DateTimeImmutable());
         $this->entityManager->persist($instance);
 
-        $this->auditLogger->log($customer, 'instance.update.rollback_queued', [
+        $this->auditLogger->log(RequestActor::user($request), 'instance.update.rollback_queued', [
             'instance_id' => $instance->getId(),
             'customer_id' => $customer->getId(),
             'job_id' => $job->getId(),
@@ -919,7 +923,7 @@ final class CustomerInstanceController
         $job = new Job($jobType, $payload);
         $this->entityManager->persist($job);
 
-        $this->auditLogger->log($customer, 'instance.power.queued', [
+        $this->auditLogger->log(RequestActor::user($request), 'instance.power.queued', [
             'instance_id' => $instance->getId(),
             'customer_id' => $customer->getId(),
             'job_id' => $job->getId(),
@@ -979,7 +983,7 @@ final class CustomerInstanceController
 
     private function requireCustomer(Request $request): User
     {
-        $actor = RequestActor::user($request);
+        $actor = RequestActor::customerTenant($request);
         if (
             !$actor instanceof User
             || (!$actor->isAdmin() && $actor->getType() !== UserType::Customer)

@@ -59,7 +59,7 @@ final class CustomerInstanceConsoleCommandController
         if ($instance === null) {
             throw new NotFoundHttpException('Instance not found.');
         }
-        $isOwner = $instance->getCustomer()->getId() === $actor->getId();
+        $isOwner = $instance->getCustomer()->getId() === RequestActor::customerTenant($request)?->getId();
         $isAdmin = $actor->isAdmin();
         if (!$isOwner && !$isAdmin) {
             $this->audit($actor, 'command_blocked', $id, null, 'forbidden');
@@ -235,7 +235,7 @@ final class CustomerInstanceConsoleCommandController
     {
         $job = new Job('instance.console.command', [
             'instance_id' => (string) ($instance->getId() ?? 0),
-            'customer_id' => (string) ($actor->getId() ?? 0),
+            'customer_id' => (string) (($actor->isCustomerSubaccount() ? $instance->getCustomer() : $actor)->getId() ?? 0),
             'node_id' => $instance->getNode()->getId(),
             'agent_id' => $instance->getNode()->getId(),
             'command' => $command,

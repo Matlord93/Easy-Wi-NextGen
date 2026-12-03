@@ -1,9 +1,14 @@
 {% extends 'customer/base.html.twig' %}
 
 {% block content %}
+{% set viewer = current_user() %}
+{% set delegated = viewer and viewer.customerSubaccount %}
+{% set canManage = not delegated or viewer.hasCustomerSubaccountPermission('voice.manage') %}
 {% set locale = page_locale() %}
 <div id="voice-root"
     data-api-base="{{ path('customer_voice_list_v1') }}"
+    data-can-manage="{{ canManage ? '1' : '0' }}"
+    {% if delegated and canManage %}data-csrf-token="{{ csrf_token('delegated_voice_action') }}"{% endif %}
     data-detail-base="{{ path('customer_voice') }}"
     class="cust-page">
 
@@ -147,6 +152,7 @@
     if(!root||!listEl) return;
     const apiBase    = root.dataset.apiBase||'';
     const detailBase = root.dataset.detailBase||'';
+    const canManage = root.dataset.canManage === '1';
 
     let instances = [];
 
@@ -201,10 +207,10 @@
                     </div>
                     <div class="vl-server-card__actions">
                         ${detailHref?`<a href="${esc(detailHref)}" class="ui-button ui-button--primary ui-button--sm">${esc(i18n.manage)}</a>`:''}
-                        <button type="button" data-action="probe"   data-id="${esc(String(i.id))}" class="ui-button ui-button--ghost ui-button--sm" ${(!actEnabled||isBusy)?'disabled':''}>${esc(i18n.probe)}</button>
+                        ${canManage ? `<button type="button" data-action="probe"   data-id="${esc(String(i.id))}" class="ui-button ui-button--ghost ui-button--sm" ${(!actEnabled||isBusy)?'disabled':''}>${esc(i18n.probe)}</button>
                         <button type="button" data-action="start"   data-id="${esc(String(i.id))}" class="ui-button ui-button--ghost ui-button--sm" ${(!actEnabled||isBusy)?'disabled':''} style="${actEnabled?'color:#4ade80;border-color:rgba(34,197,94,.3);':''}">${esc(i18n.start)}</button>
                         <button type="button" data-action="stop"    data-id="${esc(String(i.id))}" class="ui-button ui-button--ghost ui-button--sm" ${(!actEnabled||isBusy)?'disabled':''} style="${actEnabled?'color:#f87171;border-color:rgba(239,68,68,.3);':''}">${esc(i18n.stop)}</button>
-                        <button type="button" data-action="restart" data-id="${esc(String(i.id))}" class="ui-button ui-button--ghost ui-button--sm" ${(!actEnabled||isBusy)?'disabled':''}>${esc(i18n.restart)}</button>
+                        <button type="button" data-action="restart" data-id="${esc(String(i.id))}" class="ui-button ui-button--ghost ui-button--sm" ${(!actEnabled||isBusy)?'disabled':''}>${esc(i18n.restart)}</button>` : ''}
                     </div>
                 </div>
             </div>
@@ -338,7 +344,9 @@
         const inst = instances.find(i => String(i.id) === String(id));
         const base = inst?.api_base_url || `${apiBase}/${id}`;
         const url = action==='probe' ? `${base}/probe` : `${base}/actions/${action}`;
-        await fetch(url,{method:'POST',headers:{'Accept':'application/json'}});
+        const headers = {'Accept':'application/json'};
+        if (root.dataset.csrfToken) headers['X-CSRF-Token'] = root.dataset.csrfToken;
+        await fetch(url,{method:'POST',headers});
         await load();
     };
 

@@ -2,6 +2,11 @@
 
 {% block head %}{{ parent() }}<link rel="stylesheet" href="{{ asset('gameserver-workspace.css') }}">{% endblock %}
 {% block content %}
+{% set viewer = current_user() %}
+{% if viewer and viewer.customerSubaccount %}
+    {% set tabPermissions = {console: 'gameservers.console', files: 'gameservers.files', setup: 'gameservers.configuration', configs: 'gameservers.configuration', settings: 'gameservers.configuration', addons: 'gameservers.configuration', restart_planner: 'gameservers.configuration', backups: 'gameservers.backups'} %}
+    {% set tabs = tabs|filter(tab => tab.key == 'overview' or (tabPermissions[tab.key] is defined and viewer.hasCustomerSubaccountPermission(tabPermissions[tab.key]))) %}
+{% endif %}
 <div class="cust-page gs-workspace" data-gameserver-workspace>
 
     <header class="pm-page-head"><div><h1>{{ instance.server_name ?: instance.template.display_name ?: instance.template.name }}</h1><p>{{ instance.template.display_name ?? instance.template.name }} · {{ instance.node.name }} · #{{ instance.id }} {% if activeTab != 'overview' %}<span class="ui-badge ui-badge--{{ instance.status == 'running' ? 'success' : 'neutral' }}">{{ t('customer_instance_status_' ~ instance.status,page_locale()) }}</span>{% endif %}</p></div></header>

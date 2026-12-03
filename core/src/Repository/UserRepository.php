@@ -34,6 +34,24 @@ final class UserRepository extends ServiceEntityRepository implements UserReposi
         return $this->findBy(['type' => UserType::Customer->value], ['email' => 'ASC']);
     }
 
+    /** @return list<User> */
+    public function findCustomerSubaccounts(User $owner): array
+    {
+        return $this->findBy([
+            'type' => UserType::CustomerSubaccount->value,
+            'customerOwner' => $owner,
+        ], ['email' => 'ASC']);
+    }
+
+    public function findCustomerSubaccount(User $owner, int $id): ?User
+    {
+        return $this->findOneBy([
+            'id' => $id,
+            'type' => UserType::CustomerSubaccount->value,
+            'customerOwner' => $owner,
+        ]);
+    }
+
     /**
      * @return User[]
      */

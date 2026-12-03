@@ -111,6 +111,7 @@ final class CustomerMailController
         $domain = $domainId > 0 ? $this->domainRepository->find($domainId) : null;
         if ($domain === null || $domain->getCustomer()->getId() !== $customer->getId()) {
             $errors[] = 'Domain not found.';
+            $domain = null;
         }
         if ($localPart === '' || !preg_match('/^[a-z0-9._+\\-]+$/i', $localPart) || str_contains($localPart, '@')) {
             $errors[] = 'Invalid mailbox name.';
@@ -179,7 +180,7 @@ final class CustomerMailController
             return $this->renderWithErrors($customer, [$exception->getMessage()]);
         }
 
-        $this->auditLogger->log($customer, 'mailbox.created', [
+        $this->auditLogger->log(RequestActor::user($request), 'mailbox.created', [
             'mailbox_id' => $mailbox->getId(),
             'domain_id' => $domain->getId(),
             'address' => $mailbox->getAddress(),
@@ -226,7 +227,7 @@ final class CustomerMailController
                 return $this->renderWithErrors($customer, [$exception->getMessage()]);
             }
 
-            $this->auditLogger->log($customer, 'mailbox.quota_updated', [
+            $this->auditLogger->log(RequestActor::user($request), 'mailbox.quota_updated', [
                 'mailbox_id' => $mailbox->getId(),
                 'address' => $mailbox->getAddress(),
                 'previous_quota' => $previousQuota,
@@ -265,7 +266,7 @@ final class CustomerMailController
                 return $this->renderWithErrors($customer, [$exception->getMessage()]);
             }
 
-            $this->auditLogger->log($customer, $enabled ? 'mailbox.enabled' : 'mailbox.disabled', [
+            $this->auditLogger->log(RequestActor::user($request), $enabled ? 'mailbox.enabled' : 'mailbox.disabled', [
                 'mailbox_id' => $mailbox->getId(),
                 'address' => $mailbox->getAddress(),
                 'previous_enabled' => $previousEnabled,
@@ -313,7 +314,7 @@ final class CustomerMailController
             return $this->renderWithErrors($customer, [$exception->getMessage()]);
         }
 
-        $this->auditLogger->log($customer, 'mailbox.password_reset', [
+        $this->auditLogger->log(RequestActor::user($request), 'mailbox.password_reset', [
             'mailbox_id' => $mailbox->getId(),
             'address' => $mailbox->getAddress(),
             'job_id' => $job->getId(),
@@ -338,7 +339,7 @@ final class CustomerMailController
 
         $job = $this->queueMailboxJob('mailbox.delete', $mailbox, []);
 
-        $this->auditLogger->log($customer, 'mailbox.deleted', [
+        $this->auditLogger->log(RequestActor::user($request), 'mailbox.deleted', [
             'mailbox_id' => $mailbox->getId(),
             'address' => $mailbox->getAddress(),
             'job_id' => $job->getId(),
@@ -365,7 +366,8 @@ final class CustomerMailController
         $clientHost = $clientHost === null || $clientHost === '' || $clientHost === '0' ? sprintf('mail.%s', $mailbox->getDomain()->getName()) : $clientHost;
         $smtpHost = $mailNode?->getSmtpHost();
         $smtpHost = $smtpHost === null || $smtpHost === '' || $smtpHost === '0' ? $clientHost : $smtpHost;
-        $lastJob = $this->findLastMailboxProvisioningJob($mailbox->getAddress());
+        $delegated = RequestActor::user($request)?->isCustomerSubaccount() === true;
+        $lastJob = $this->findLastMailboxProvisioningJob($mailbox->getAddress(), $delegated ? $customer->getId() : null);
 
         $policy = $this->mailPolicyRepository->findOneByDomain($mailbox->getDomain());
         // DNS check is deferred: only run when the user explicitly requests it
@@ -415,6 +417,7 @@ final class CustomerMailController
         $domain = $domainId > 0 ? $this->domainRepository->find($domainId) : null;
         if ($domain === null || $domain->getCustomer()->getId() !== $customer->getId()) {
             $errors[] = 'Domain not found.';
+            $domain = null;
         }
         if ($localPart === '' || !preg_match('/^[a-z0-9._+\-]+$/i', $localPart) || str_contains($localPart, '@')) {
             $errors[] = 'Invalid alias name.';
@@ -458,7 +461,7 @@ final class CustomerMailController
             return $this->renderWithErrors($customer, [$exception->getMessage()]);
         }
 
-        $this->auditLogger->log($customer, 'mail.alias_created', [
+        $this->auditLogger->log(RequestActor::user($request), 'mail.alias_created', [
             'alias_id' => $alias->getId(),
             'address' => $alias->getAddress(),
             'destinations' => $alias->getDestinations(),
@@ -515,7 +518,7 @@ final class CustomerMailController
             return $this->renderWithErrors($customer, [$exception->getMessage()]);
         }
 
-        $this->auditLogger->log($customer, 'mail.alias_updated', [
+        $this->auditLogger->log(RequestActor::user($request), 'mail.alias_updated', [
             'alias_id' => $alias->getId(),
             'address' => $alias->getAddress(),
             'previous_destinations' => $previousDestinations,
@@ -554,7 +557,7 @@ final class CustomerMailController
                 return $this->renderWithErrors($customer, [$exception->getMessage()]);
             }
 
-            $this->auditLogger->log($customer, $enabled ? 'mail.alias_enabled' : 'mail.alias_disabled', [
+            $this->auditLogger->log(RequestActor::user($request), $enabled ? 'mail.alias_enabled' : 'mail.alias_disabled', [
                 'alias_id' => $alias->getId(),
                 'address' => $alias->getAddress(),
                 'previous_enabled' => $previousEnabled,
@@ -586,7 +589,7 @@ final class CustomerMailController
             return $this->renderWithErrors($customer, [$exception->getMessage()]);
         }
 
-        $this->auditLogger->log($customer, 'mail.alias_deleted', [
+        $this->auditLogger->log(RequestActor::user($request), 'mail.alias_deleted', [
             'alias_id' => $alias->getId(),
             'address' => $alias->getAddress(),
             'destinations' => $alias->getDestinations(),
@@ -601,7 +604,7 @@ final class CustomerMailController
 
     private function requireCustomer(Request $request): User
     {
-        $actor = RequestActor::user($request);
+        $actor = RequestActor::customerTenant($request);
         if (!$actor instanceof User || $actor->getType() !== UserType::Customer) {
             throw new \Symfony\Component\HttpKernel\Exception\UnauthorizedHttpException('session', $this->translator->trans('error_unauthorized'));
         }
@@ -984,14 +987,16 @@ final class CustomerMailController
     }
 
 
-    private function findLastMailboxProvisioningJob(string $address): ?array
+    private function findLastMailboxProvisioningJob(string $address, ?int $customerId): ?array
     {
         $types = ['mailbox.create', 'mailbox.password.reset', 'mailbox.quota.update', 'mailbox.enable', 'mailbox.disable', 'mailbox.delete'];
         $latest = null;
         foreach ($types as $type) {
             $jobs = $this->jobRepository->findLatestByType($type, 25);
             foreach ($jobs as $job) {
-                if ((string) ($job->getPayload()['address'] ?? '') !== $address) {
+                $payload = $job->getPayload();
+                if (($payload['address'] ?? null) !== $address
+                    || ($customerId !== null && !in_array($payload['customer_id'] ?? null, [$customerId, (string) $customerId], true))) {
                     continue;
                 }
                 if ($latest === null || $job->getCreatedAt() > $latest->getCreatedAt()) {

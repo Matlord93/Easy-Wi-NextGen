@@ -59,6 +59,7 @@ final class CustomerInstanceQueryApiController
         }
 
         $managed = $this->opnsenseEndpoints->manages($instance);
+        $delegated = RequestActor::user($request)?->isCustomerSubaccount() === true;
         $portBlock = $this->portBlockRepository->findByInstance($instance);
 
         try {
@@ -67,7 +68,7 @@ final class CustomerInstanceQueryApiController
             $errorCode = str_contains($exception->getMessage(), 'Query host is missing') ? 'INVALID_INSTANCE_HOST' : 'INVALID_QUERY_CONFIG';
             $message = $errorCode === 'INVALID_INSTANCE_HOST'
                 ? sprintf('Cannot resolve query host for instance %d (missing bind_ip/node_ip)', $id)
-                : ($managed ? $this->translator->trans('customer_instances_query_error', [], 'portal') : $exception->getMessage());
+                : ($managed || $delegated ? $this->translator->trans('customer_instances_query_error', [], 'portal') : $exception->getMessage());
 
             return $this->apiError($request, $errorCode, $message, JsonResponse::HTTP_UNPROCESSABLE_ENTITY);
         }
@@ -99,6 +100,8 @@ final class CustomerInstanceQueryApiController
         $errorCode = $rawError === null ? null : $this->resolveQueryErrorCode($rawError);
         if ($managed) {
             $debug['resolved_host'] = null;
+        }
+        if ($managed || $delegated) {
             $debug['last_error_message'] = $errorCode;
         }
 
@@ -118,12 +121,12 @@ final class CustomerInstanceQueryApiController
             'map' => is_string($reported['map'] ?? null) ? $reported['map'] : null,
             'version' => is_string($reported['version'] ?? null) ? $reported['version'] : null,
             'checked_at' => is_string($snapshot['checked_at'] ?? null) ? $snapshot['checked_at'] : null,
-            'error' => $managed ? $errorCode : $rawError,
+            'error' => $managed || $delegated ? $errorCode : $rawError,
             'debug' => $debug + ['request_id' => $this->resolveRequestId($request)],
         ];
 
         if ($rawError !== null && $errorCode !== null) {
-            $errorMessage = $managed ? $errorCode : $this->resolveQueryErrorMessage($rawError, $errorCode, $id);
+            $errorMessage = $managed || $delegated ? $errorCode : $this->resolveQueryErrorMessage($rawError, $errorCode, $id);
 
             // Config-level errors (misconfiguration, auth) → API error response
             // Server-offline errors (timeout, refused, DNS) → normal response with status in query payload
@@ -146,7 +149,7 @@ final class CustomerInstanceQueryApiController
 
     private function requireCustomer(Request $request): User
     {
-        $actor = RequestActor::user($request);
+        $actor = RequestActor::customerTenant($request);
         if (!$actor instanceof User || $actor->getType() !== UserType::Customer) {
             throw new UnauthorizedHttpException('session', $this->translator->trans('error_unauthorized'));
         }

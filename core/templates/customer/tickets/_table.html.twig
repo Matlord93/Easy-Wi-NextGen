@@ -30,7 +30,7 @@
                             <div style="display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-bottom:4px;">
                                 <span class="tkt-item__id">#{{ ticket.id }}</span>
                                 <span class="ui-badge ui-badge--neutral ui-badge--sm">{{ categoryLabels[ticket.category] ?? ticket.category|title }}</span>
-                                {% include 'components/tickets/_priority_badge.html.twig' with { ticket: ticket, priorityLabels: priorityLabels } %}
+                                {% include 'components/tickets/_priority_badge.html.twig' %}
                             </div>
                             <div class="tkt-item__subject">{{ ticket.subject }}</div>
                             <div class="tkt-item__meta">{{ t('ticket_ui_created', locale) }} {{ ticket.created_at|date('d.m.Y') }} · {{ ageLabel }}</div>
@@ -41,7 +41,7 @@
                             <div class="tkt-item__date-time">{{ ticket.last_message_at|date('H:i') }}</div>
                         </div>
                         <div style="display:flex;flex-direction:column;align-items:flex-end;gap:8px;">
-                            {% include 'components/tickets/_status_badge.html.twig' with { ticket: ticket, statusLabels: statusLabels } %}
+                            {% include 'components/tickets/_status_badge.html.twig' %}
                             <span class="tkt-item__arrow">→</span>
                         </div>
                     </div>

@@ -47,14 +47,14 @@ final class CustomerWebspaceController
         $customer = $this->requireCustomer($request);
         $webspace = $this->findCustomerWebspace($customer, $request->request->get('webspace_id'));
         if ($webspace === null) {
-            return $this->redirectWithFlash('/customer/webspaces', 'error', 'customer_webspace_flash_not_found');
+            return $this->redirectWithFlash('/webspace', 'error', 'customer_webspace_flash_not_found');
         }
         if ($this->hasActiveWebspaceJob($webspace)) {
-            return $this->redirectWithFlash('/customer/webspaces/' . EntityIdentifier::require($webspace->getId()), 'error', 'customer_webspace_flash_action_running');
+            return $this->redirectWithFlash('/webspace/' . EntityIdentifier::require($webspace->getId()), 'error', 'customer_webspace_flash_action_running');
         }
         $fqdn = strtolower(trim((string) $request->request->get('fqdn', '')));
         if (!$this->isValidDomainName($fqdn)) {
-            return $this->redirectWithFlash('/customer/webspaces/' . EntityIdentifier::require($webspace->getId()), 'error', 'customer_webspace_flash_invalid_domain');
+            return $this->redirectWithFlash('/webspace/' . EntityIdentifier::require($webspace->getId()), 'error', 'customer_webspace_flash_invalid_domain');
         }
         $domain = new Domain($customer, $webspace, $fqdn, 'pending');
         $domain->setType((string) $request->request->get('type', 'domain') === 'subdomain' ? 'subdomain' : 'domain');
@@ -80,7 +80,7 @@ final class CustomerWebspaceController
             ]));
         }
         $this->entityManager->flush();
-        return $this->redirectWithFlash('/customer/webspaces/' . EntityIdentifier::require($webspace->getId()), 'success', 'customer_webspace_flash_domain_added');
+        return $this->redirectWithFlash('/webspace/' . EntityIdentifier::require($webspace->getId()), 'success', 'customer_webspace_flash_domain_added');
     }
 
     #[Route(path: '', name: 'customer_webspace', methods: ['GET'])]
@@ -89,7 +89,9 @@ final class CustomerWebspaceController
         $customer = $this->requireCustomer($request);
         $webspaces = $this->webspaceRepository->findByCustomer($customer);
         $domains = $this->domainRepository->findByCustomer($customer);
-        $mailboxes = $this->mailboxRepository->findByCustomer($customer);
+        $viewer = RequestActor::user($request);
+        $showMail = $viewer?->isCustomerSubaccount() !== true
+            || $viewer->hasCustomerSubaccountPermission('mail.view') || $viewer->hasCustomerSubaccountPermission('mail.manage');
 
         $sslSummary = $this->buildSslSummary($domains);
 
@@ -98,7 +100,7 @@ final class CustomerWebspaceController
             'summary' => [
                 'webspaces' => count($webspaces),
                 'domains' => count($domains),
-                'mailboxes' => count($mailboxes),
+                'mailboxes' => $showMail ? count($this->mailboxRepository->findByCustomer($customer)) : null,
                 'ssl_expiring' => $sslSummary['expiring'],
                 'ssl_missing' => $sslSummary['missing'],
             ],
@@ -114,6 +116,10 @@ final class CustomerWebspaceController
         $domains = $this->domainRepository->findByCustomer($customer);
         $selectedDomainId = (int) $request->query->get('domain_id', 0);
         $webspaceId = (int) $request->attributes->get('id', 0);
+        if ($webspaceId > 0 && RequestActor::user($request)?->isCustomerSubaccount() === true
+            && $this->findCustomerWebspace($customer, $webspaceId) === null) {
+            return new Response('Webspace not found.', Response::HTTP_NOT_FOUND);
+        }
         if ($selectedDomainId <= 0 && $webspaceId > 0) {
             foreach ($domains as $domain) {
                 if ($domain->getWebspace()?->getId() === $webspaceId) {
@@ -129,6 +135,9 @@ final class CustomerWebspaceController
         }
 
         $webspace = $selectedDomain?->getWebspace();
+        if ($webspace !== null && $webspace->getCustomer()->getId() !== $customer->getId()) {
+            return new Response('Webspace not found.', Response::HTTP_NOT_FOUND);
+        }
         $webspaces = $this->webspaceRepository->findByCustomer($customer);
 
         $webspaceDomains = [];
@@ -178,7 +187,7 @@ final class CustomerWebspaceController
         $webspace->setDomain($domain->getName());
         $this->entityManager->persist($webspace);
 
-        $this->auditLogger->log($customer, 'webspace.homepage_updated', [
+        $this->auditLogger->log(RequestActor::user($request), 'webspace.homepage_updated', [
             'webspace_id' => $webspace->getId(),
             'previous_homepage' => $previousHomepage,
             'homepage' => $domain->getName(),
@@ -194,7 +203,7 @@ final class CustomerWebspaceController
         $customer = $this->requireCustomer($request);
         $domain = $this->findCustomerDomainByRequest($customer, $request);
         if ($domain === null) {
-            return $this->redirectWithFlash('/customer/webspaces', 'error', 'customer_webspace_flash_domain_not_found');
+            return $this->redirectWithFlash('/webspace', 'error', 'customer_webspace_flash_domain_not_found');
         }
 
         $input = (string) $request->request->get('subdomain', '');
@@ -217,7 +226,7 @@ final class CustomerWebspaceController
         $this->entityManager->persist($domain);
 
         $job = $this->queueDomainUpdateJob($domain);
-        $this->auditLogger->log($customer, 'domain.subdomain_added', [
+        $this->auditLogger->log(RequestActor::user($request), 'domain.subdomain_added', [
             'domain_id' => $domain->getId(),
             'webspace_id' => $domain->getWebspace()?->getId(),
             'aliases' => $aliases,
@@ -254,7 +263,7 @@ final class CustomerWebspaceController
         $this->entityManager->persist($domain);
 
         $job = $this->queueDomainUpdateJob($domain);
-        $this->auditLogger->log($customer, 'domain.subdomain_removed', [
+        $this->auditLogger->log(RequestActor::user($request), 'domain.subdomain_removed', [
             'domain_id' => $domain->getId(),
             'webspace_id' => $domain->getWebspace()?->getId(),
             'alias' => $alias,
@@ -286,7 +295,7 @@ final class CustomerWebspaceController
             'docroot' => $docroot,
         ]);
 
-        $this->auditLogger->log($customer, 'webspace.docroot_updated', [
+        $this->auditLogger->log(RequestActor::user($request), 'webspace.docroot_updated', [
             'webspace_id' => $webspace->getId(),
             'docroot' => $docroot,
             'job_id' => $job->getId(),
@@ -314,7 +323,7 @@ final class CustomerWebspaceController
             'php_settings' => $settings,
         ]);
 
-        $this->auditLogger->log($customer, 'webspace.php_settings_updated', [
+        $this->auditLogger->log(RequestActor::user($request), 'webspace.php_settings_updated', [
             'webspace_id' => $webspace->getId(),
             'job_id' => $job->getId(),
         ]);
@@ -340,7 +349,7 @@ final class CustomerWebspaceController
             'cron_tasks' => $tasks,
         ]);
 
-        $this->auditLogger->log($customer, 'webspace.cron_updated', [
+        $this->auditLogger->log(RequestActor::user($request), 'webspace.cron_updated', [
             'webspace_id' => $webspace->getId(),
             'job_id' => $job->getId(),
         ]);
@@ -373,7 +382,7 @@ final class CustomerWebspaceController
             ]);
         }
 
-        $this->auditLogger->log($customer, 'webspace.git_updated', [
+        $this->auditLogger->log(RequestActor::user($request), 'webspace.git_updated', [
             'webspace_id' => $webspace->getId(),
             'job_id' => $job?->getId(),
         ]);
@@ -392,7 +401,7 @@ final class CustomerWebspaceController
         }
 
         $job = $this->queueWebspaceJob('webspace.composer.install', $webspace, []);
-        $this->auditLogger->log($customer, 'webspace.composer_install', [
+        $this->auditLogger->log(RequestActor::user($request), 'webspace.composer_install', [
             'webspace_id' => $webspace->getId(),
             'job_id' => $job->getId(),
         ]);
@@ -415,7 +424,7 @@ final class CustomerWebspaceController
             'label' => $label,
         ]);
 
-        $this->auditLogger->log($customer, 'webspace.backup_requested', [
+        $this->auditLogger->log(RequestActor::user($request), 'webspace.backup_requested', [
             'webspace_id' => $webspace->getId(),
             'job_id' => $job->getId(),
         ]);
@@ -441,7 +450,7 @@ final class CustomerWebspaceController
         $job = $this->queueWebspaceJob('webspace.restore', $webspace, [
             'backup_path' => $backupPath,
         ]);
-        $this->auditLogger->log($customer, 'webspace.restore_requested', [
+        $this->auditLogger->log(RequestActor::user($request), 'webspace.restore_requested', [
             'webspace_id' => $webspace->getId(),
             'job_id' => $job->getId(),
         ]);
@@ -454,9 +463,8 @@ final class CustomerWebspaceController
     public function issueSsl(Request $request): Response
     {
         $customer = $this->requireCustomer($request);
-        $domainId = (int) $request->request->get('domain_id', 0);
-        $domain = $domainId > 0 ? $this->domainRepository->find($domainId) : null;
-        if ($domain === null || $domain->getCustomer()->getId() !== $customer->getId()) {
+        $domain = $this->findCustomerDomainByRequest($customer, $request);
+        if ($domain === null) {
             return new Response('Domain not found.', Response::HTTP_NOT_FOUND);
         }
 
@@ -477,7 +485,7 @@ final class CustomerWebspaceController
         ]);
         $this->entityManager->persist($job);
 
-        $this->auditLogger->log($customer, 'domain.ssl_issue_requested', [
+        $this->auditLogger->log(RequestActor::user($request), 'domain.ssl_issue_requested', [
             'domain_id' => $domain->getId(),
             'job_id' => $job->getId(),
         ]);
@@ -496,14 +504,14 @@ final class CustomerWebspaceController
         }
         $webspace = $domain->getWebspace();
         if ($webspace !== null && $this->hasActiveWebspaceJob($webspace)) {
-            return $this->redirectWithFlash('/customer/webspaces/' . EntityIdentifier::require($webspace->getId()), 'error', 'customer_webspace_flash_action_running');
+            return $this->redirectWithFlash('/webspace/' . EntityIdentifier::require($webspace->getId()), 'error', 'customer_webspace_flash_action_running');
         }
         $domain->setRedirectHttps(false);
         $domain->setStatus('pending');
         $job = $this->queueDomainUpdateJob($domain, ['ssl_enabled' => '0']);
-        $this->auditLogger->log($customer, 'domain.ssl_disabled', ['domain_id' => $domain->getId(), 'job_id' => $job->getId()]);
+        $this->auditLogger->log(RequestActor::user($request), 'domain.ssl_disabled', ['domain_id' => $domain->getId(), 'job_id' => $job->getId()]);
         $this->entityManager->flush();
-        return $this->redirectWithFlash('/customer/webspaces/' . EntityIdentifier::require($webspace?->getId()), 'success', 'customer_webspace_flash_ssl_disabled');
+        return $this->redirectWithFlash('/webspace/' . EntityIdentifier::require($webspace?->getId()), 'success', 'customer_webspace_flash_ssl_disabled');
     }
 
     #[Route(path: '/manage/ssl/renew', name: 'customer_webspace_ssl_renew', methods: ['POST'])]
@@ -512,17 +520,17 @@ final class CustomerWebspaceController
         $customer = $this->requireCustomer($request);
         $domain = $this->findCustomerDomainByRequest($customer, $request);
         if ($domain === null) {
-            return $this->redirectWithFlash('/customer/webspaces', 'error', 'customer_webspace_flash_domain_not_found');
+            return $this->redirectWithFlash('/webspace', 'error', 'customer_webspace_flash_domain_not_found');
         }
         $webspace = $domain->getWebspace();
         if ($webspace === null) {
-            return $this->redirectWithFlash('/customer/webspaces', 'error', 'customer_webspace_flash_not_found');
+            return $this->redirectWithFlash('/webspace', 'error', 'customer_webspace_flash_not_found');
         }
         if ($this->hasActiveWebspaceJob($webspace)) {
-            return $this->redirectWithFlash('/customer/webspaces/' . EntityIdentifier::require($webspace->getId()), 'error', 'customer_webspace_flash_action_running');
+            return $this->redirectWithFlash('/webspace/' . EntityIdentifier::require($webspace->getId()), 'error', 'customer_webspace_flash_action_running');
         }
         if ($domain->getSslExpiresAt() === null) {
-            return $this->redirectWithFlash('/customer/webspaces/' . EntityIdentifier::require($webspace->getId()), 'error', 'customer_webspace_flash_ssl_inactive');
+            return $this->redirectWithFlash('/webspace/' . EntityIdentifier::require($webspace->getId()), 'error', 'customer_webspace_flash_ssl_inactive');
         }
         $job = new Job('domain.ssl.renew', [
             'agent_id' => $webspace->getNode()->getId(),
@@ -539,7 +547,7 @@ final class CustomerWebspaceController
         ]);
         $this->entityManager->persist($job);
         $this->entityManager->flush();
-        return $this->redirectWithFlash('/customer/webspaces/' . EntityIdentifier::require($webspace->getId()), 'success', 'customer_webspace_flash_ssl_renew_started');
+        return $this->redirectWithFlash('/webspace/' . EntityIdentifier::require($webspace->getId()), 'success', 'customer_webspace_flash_ssl_renew_started');
     }
 
     #[Route(path: '/manage/domain/update', name: 'customer_webspace_domain_update', methods: ['POST'])]
@@ -548,23 +556,23 @@ final class CustomerWebspaceController
         $customer = $this->requireCustomer($request);
         $domain = $this->findCustomerDomainByRequest($customer, $request);
         if ($domain === null) {
-            return $this->redirectWithFlash('/customer/webspaces', 'error', 'customer_webspace_flash_domain_not_found');
+            return $this->redirectWithFlash('/webspace', 'error', 'customer_webspace_flash_domain_not_found');
         }
         $webspace = $domain->getWebspace();
         if ($webspace === null || $this->hasActiveWebspaceJob($webspace)) {
-            return $this->redirectWithFlash('/customer/webspaces/' . ($webspace?->getId() ?? ''), 'error', 'customer_webspace_flash_action_running');
+            return $this->redirectWithFlash('/webspace/' . ($webspace?->getId() ?? ''), 'error', 'customer_webspace_flash_action_running');
         }
         $domain->setTargetPath(trim((string) $request->request->get('target_path', '')) ?: null);
         $redirectHttps = $request->request->getBoolean('redirect_https');
         if ($redirectHttps && !in_array(self::calculateSslStatus($domain->getSslExpiresAt(), $domain->getStatus()), ['active', 'pending', 'renewing', 'expires_soon'], true)) {
-            return $this->redirectWithFlash('/customer/webspaces/' . EntityIdentifier::require($webspace->getId()), 'error', 'customer_webspace_flash_https_requires_ssl');
+            return $this->redirectWithFlash('/webspace/' . EntityIdentifier::require($webspace->getId()), 'error', 'customer_webspace_flash_https_requires_ssl');
         }
         $domain->setRedirectHttps($redirectHttps);
         $domain->setRedirectWww($request->request->getBoolean('redirect_www'));
         $domain->setApplyStatus('pending');
         $this->entityManager->persist($this->queueDomainUpdateJob($domain));
         $this->entityManager->flush();
-        return $this->redirectWithFlash('/customer/webspaces/' . EntityIdentifier::require($webspace->getId()), 'success', 'customer_webspace_flash_domain_settings_saved');
+        return $this->redirectWithFlash('/webspace/' . EntityIdentifier::require($webspace->getId()), 'success', 'customer_webspace_flash_domain_settings_saved');
     }
 
     #[Route(path: '/manage/roundcube', name: 'customer_roundcube_install', methods: ['POST'])]
@@ -587,7 +595,7 @@ final class CustomerWebspaceController
         ]);
         $this->entityManager->persist($job);
 
-        $this->auditLogger->log($customer, 'roundcube.install_requested', [
+        $this->auditLogger->log(RequestActor::user($request), 'roundcube.install_requested', [
             'webspace_id' => $webspace->getId(),
             'job_id' => $job->getId(),
         ]);
@@ -602,18 +610,18 @@ final class CustomerWebspaceController
         $customer = $this->requireCustomer($request);
         $domain = $this->findCustomerDomainByRequest($customer, $request);
         if ($domain === null) {
-            return $this->redirectWithFlash('/customer/webspaces', 'error', 'customer_webspace_flash_domain_not_found');
+            return $this->redirectWithFlash('/webspace', 'error', 'customer_webspace_flash_domain_not_found');
         }
         $webspace = $domain->getWebspace();
         if ($webspace === null || $this->hasActiveWebspaceJob($webspace)) {
-            return $this->redirectWithFlash('/customer/webspaces/' . ($webspace?->getId() ?? ''), 'error', 'customer_webspace_flash_action_running');
+            return $this->redirectWithFlash('/webspace/' . ($webspace?->getId() ?? ''), 'error', 'customer_webspace_flash_action_running');
         }
         $job = $this->queueDomainUpdateJob($domain, ['action' => 'remove']);
         $domain->setStatus('pending');
         $domain->setApplyStatus('pending');
         $this->entityManager->persist($job);
         $this->entityManager->flush();
-        return $this->redirectWithFlash('/customer/webspaces/' . EntityIdentifier::require($webspace->getId()), 'success', 'customer_webspace_flash_domain_removal_started');
+        return $this->redirectWithFlash('/webspace/' . EntityIdentifier::require($webspace->getId()), 'success', 'customer_webspace_flash_domain_removal_started');
     }
 
     #[Route(path: '/manage/domain/apply', name: 'customer_webspace_domain_apply', methods: ['POST'])]
@@ -622,21 +630,21 @@ final class CustomerWebspaceController
         $customer = $this->requireCustomer($request);
         $domain = $this->findCustomerDomainByRequest($customer, $request);
         if ($domain === null) {
-            return $this->redirectWithFlash('/customer/webspaces', 'error', 'customer_webspace_flash_domain_not_found');
+            return $this->redirectWithFlash('/webspace', 'error', 'customer_webspace_flash_domain_not_found');
         }
         $webspace = $domain->getWebspace();
         if ($webspace === null || $this->hasActiveWebspaceJob($webspace)) {
-            return $this->redirectWithFlash('/customer/webspaces/' . ($webspace?->getId() ?? ''), 'error', 'customer_webspace_flash_action_running');
+            return $this->redirectWithFlash('/webspace/' . ($webspace?->getId() ?? ''), 'error', 'customer_webspace_flash_action_running');
         }
         $this->entityManager->persist($this->queueDomainUpdateJob($domain));
         $domain->setApplyStatus('pending');
         $this->entityManager->flush();
-        return $this->redirectWithFlash('/customer/webspaces/' . EntityIdentifier::require($webspace->getId()), 'success', 'customer_webspace_flash_domain_reapply_started');
+        return $this->redirectWithFlash('/webspace/' . EntityIdentifier::require($webspace->getId()), 'success', 'customer_webspace_flash_domain_reapply_started');
     }
 
     private function requireCustomer(Request $request): User
     {
-        $actor = RequestActor::user($request);
+        $actor = RequestActor::customerTenant($request);
         if (!$actor instanceof User || $actor->getType() !== UserType::Customer) {
             throw new \Symfony\Component\HttpKernel\Exception\UnauthorizedHttpException('session', 'Unauthorized.');
         }
@@ -944,6 +952,10 @@ final class CustomerWebspaceController
 
         $domain = $this->domainRepository->find($domainId);
         if ($domain === null || $domain->getCustomer()->getId() !== $customer->getId()) {
+            return null;
+        }
+        $webspace = $domain->getWebspace();
+        if ($webspace !== null && $webspace->getCustomer()->getId() !== $customer->getId()) {
             return null;
         }
 

@@ -1,6 +1,9 @@
 {% extends 'customer/base.html.twig' %}
 {% set activeNav = 'mail' %}
 {% block content %}
+{% set viewer = current_user() %}
+{% set delegated = viewer and viewer.customerSubaccount %}
+{% set canManage = not delegated or viewer.hasCustomerSubaccountPermission('mail.manage') %}
 {% set locale = page_locale() %}
 <div class="cust-page" data-panel-tabs="mail">
 
@@ -10,7 +13,7 @@
     </header>
     <div class="pm-mail-workspace">
         <div style="display:flex;flex-direction:column;gap:16px;padding:16px;">
-            {% include 'components/panel/_tabs.html.twig' with {panelKey:'mail',panelTabs:{overview:'overview',connection:'connection',security:'security',dns_policy:'dns_policy'}} %}
+            {% include 'components/panel/_tabs.html.twig' with {panelKey:'mail',panelTabs:{overview:'overview',connection:'connection'}|merge(canManage ? {security:'security'} : {})|merge({dns_policy:'dns_policy'})} %}
 
             {% if last_job and last_job.status == 'failed' %}
                 <div class="cust-alert cust-alert--error">{{ t('customer_mailbox_detail_last_job_failed', locale) }}: {{ last_job.error ?: 'unknown' }}</div>
@@ -178,6 +181,7 @@ SMTP:
 
                 {# Password change #}
             </div>
+            {% if canManage %}
             <div data-panel-section="security" class="pm-form">
                 <div style="border:1px solid var(--ng-border);border-radius:8px;padding:12px;background:var(--ng-surface-soft);display:flex;flex-direction:column;gap:10px;">
                     <h3 style="font-weight:600;color:var(--ng-text);">{{ t('customer_mailbox_detail_password_title', locale) }}</h3>
@@ -193,6 +197,7 @@ SMTP:
                     </form>
                 </div>
             </div>
+            {% endif %}
 
         </div>
     </div>

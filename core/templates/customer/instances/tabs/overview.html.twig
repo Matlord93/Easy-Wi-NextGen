@@ -1,4 +1,9 @@
 {% set locale = page_locale() %}
+{% set viewer = current_user() %}
+{% set delegated = viewer and viewer.customerSubaccount %}
+{% set canPower = not delegated or viewer.hasCustomerSubaccountPermission('gameservers.power') %}
+{% set canConsole = not delegated or viewer.hasCustomerSubaccountPermission('gameservers.console') %}
+{% set canConfigure = not delegated or viewer.hasCustomerSubaccountPermission('gameservers.configuration') %}
 
 {% include 'customer/instances/_resource_overview.html.twig' %}
 {# ─── Power Panel ─── #}
@@ -24,6 +29,7 @@
         </div>
 
         <div style="display:flex;flex-wrap:wrap;align-items:center;gap:.5rem">
+            {% if canPower %}
             <button type="button" data-power-action="start"
                 class="ui-button ui-button--primary ui-button--sm">
                 <svg style="width:.875rem;height:.875rem" fill="currentColor" viewBox="0 0 16 16"><path d="m11.596 8.697-6.363 3.692c-.54.313-1.233-.066-1.233-.697V4.308c0-.63.692-1.01 1.233-.696l6.363 3.692a.802.802 0 0 1 0 1.393z"/></svg>
@@ -40,6 +46,7 @@
                 {{ t('customer_instances_overview_restart', locale) }}
             </button>
 
+            {% endif %}
             <span class="ui-badge ui-badge--neutral">
                 Status: <span id="gameserver-overview-state">{{ instance.status }}</span>
             </span>
@@ -49,11 +56,16 @@
     <div id="gameserver-overview-error" class="hidden ng-alert ng-alert--danger" role="alert"></div>
 </div>
 
-<div class="pm-console-service-grid"><div class="pm-console-preview">{% include 'customer/instances/tabs/console.html.twig' %}</div>{% include 'customer/instances/_service_info.html.twig' %}</div>
+<div{% if canConsole %} class="pm-console-service-grid"{% endif %}>{% if canConsole %}<div class="pm-console-preview">{% include 'customer/instances/tabs/console.html.twig' %}</div>{% endif %}{% include 'customer/instances/_service_info.html.twig' %}</div>
+{% if not delegated or canConfigure %}
 <section class="cust-panel"><div class="cust-panel__head"><h2 class="cust-panel__title">Verwaltung</h2></div><div class="cust-panel__body gs-actions">
-<a class="ui-button ui-button--ghost" href="{{ path('customer_instance_reinstall_page',{id:instance.id}) }}">Installation / Spielversion</a><a class="ui-button ui-button--ghost" href="{{ path('customer_instance_detail',{id:instance.id,tab:'setup'}) }}">Server konfigurieren</a>
+<a class="ui-button ui-button--ghost" href="{{ path('customer_instance_detail',{id:instance.id,tab:'setup'}) }}">Server konfigurieren</a>
+{% if not delegated %}
+<a class="ui-button ui-button--ghost" href="{{ path('customer_instance_reinstall_page',{id:instance.id}) }}">Installation / Spielversion</a>
 <a class="ui-button ui-button--ghost" href="{{ path('customer_instance_reinstall_page', {id: instance.id}) }}#gameserver-game-switch">{{ t('customer_game_switch_title', page_locale()) }}</a>
 <form method="post" action="{{ path('customer_instance_update',{id:instance.id}) }}"><button class="ui-button ui-button--ghost" type="submit">Update anfordern</button></form>
 {% if instance.previous_build_id or instance.previous_version %}<form method="post" action="{{ path('customer_instance_rollback',{id:instance.id}) }}"><button class="ui-button ui-button--ghost" type="submit">Vorherige Version wiederherstellen</button></form>{% endif %}
+{% endif %}
 </div></section>
+{% endif %}
 <script src="{{ asset('js/gameserver/overview-app.js') }}"></script>

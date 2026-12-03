@@ -3,10 +3,12 @@
 {% set locale = page_locale() %}
 {% block title %}{{ t('customer_domains_title',locale) }}{% endblock %}
 {% block content %}
+{% set viewer = current_user() %}
+{% set delegated = viewer and viewer.customerSubaccount %}
 {% set submittedCreate = app.request and app.request.isMethod('POST') %}
 <div class="pm-workspace" data-panel-tabs="domains"{% if submittedCreate and errors is not empty %} data-panel-active="create"{% endif %}>
-    <header class="pm-page-head"><div><h1>{{ t('customer_domains_title',locale) }}</h1><p>{{ t('customer_domains_description',locale) }}</p></div><a class="ui-button ui-button--primary" href="#pm-domains-create">+ {{ t('customer_domains_create_action',locale) }}</a></header>
-    {% include 'components/panel/_tabs.html.twig' with {panelKey:'domains',panelTabs:{overview:'workspace_inventory',create:'create'}} %}
+    <header class="pm-page-head"><div><h1>{{ t('customer_domains_title',locale) }}</h1><p>{{ t('customer_domains_description',locale) }}</p></div>{% if not delegated %}<a class="ui-button ui-button--primary" href="#pm-domains-create">+ {{ t('customer_domains_create_action',locale) }}</a>{% endif %}</header>
+    {% include 'components/panel/_tabs.html.twig' with {panelKey:'domains',panelTabs:delegated ? {overview:'workspace_inventory'} : {overview:'workspace_inventory',create:'create'}} %}
     <div class="pm-stats">
         {% include 'components/panel/_stat.html.twig' with {value:domains|length,label:t('customer_domains_overview',locale)} only %}
         {% include 'components/panel/_stat.html.twig' with {value:domains|filter(domain => domain.status == 'active')|length,label:'workspace_active'|trans({},'panel_modules')} only %}
@@ -25,7 +27,7 @@
             </tr>{% else %}<tr><td colspan="5" class="cust-table__empty">{{ t('customer_domains_empty',locale) }}</td></tr>{% endfor %}</tbody>
         </table></div>
     </section>
-        <section id="domain-form" data-panel-section="create">
+        {% if not delegated %}<section id="domain-form" data-panel-section="create">
             <div class="ng-card">
                 <div style="padding:14px 16px;border-bottom:1px solid var(--ng-border);">
                     <div style="font-size:0.9375rem;font-weight:700;color:var(--ng-text);">{{ t('customer_domains_create_title', locale) }}</div>
@@ -53,6 +55,6 @@
                     </form>
                 </div>
             </div>
-        </section>
+        </section>{% endif %}
 </div>
 {% endblock %}

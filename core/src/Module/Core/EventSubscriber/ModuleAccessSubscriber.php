@@ -51,6 +51,7 @@ final class ModuleAccessSubscriber implements EventSubscriberInterface
                     UserType::AdminStaff => '/admin/staff',
                     UserType::Reseller => '/reseller',
                     UserType::ShopStaff => '/staff/shop',
+                    UserType::CustomerSubaccount => '/customer',
                     UserType::Customer => $actor->isCustomerAccessEnabled() ? '/customer' : '/marketplace',
                 };
                 $event->setController(static fn (): RedirectResponse => new RedirectResponse($target));

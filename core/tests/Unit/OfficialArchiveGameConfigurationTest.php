@@ -35,7 +35,7 @@ final class OfficialArchiveGameConfigurationTest extends TestCase
 
             $instance->setStorageMode(GameserverStorageMode::Dedicated);
             self::assertSame($stock, GameSetupProfiles::startupParameters($instance));
-            self::assertSame(['game' => 'udp'], array_column(MinecraftPortPlan::forInstance($instance), 'protocol', 'name'));
+            self::assertSame(['game' => $protocol], array_column(MinecraftPortPlan::forInstance($instance), 'protocol', 'name'));
 
             $instance->setStorageMode(GameserverStorageMode::Shared);
             $instance->getTemplate()->setStartParams($stock.' -custom');

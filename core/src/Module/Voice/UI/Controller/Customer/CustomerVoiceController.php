@@ -35,7 +35,7 @@ final class CustomerVoiceController
     #[Route('', name: 'customer_voice', methods: ['GET'])]
     public function index(Request $request): Response
     {
-        $actor = RequestActor::user($request);
+        $actor = RequestActor::customerTenant($request);
         if (!$actor instanceof User || $actor->getType() !== UserType::Customer) {
             return $this->accessResponses->signIn($request);
         }
@@ -52,7 +52,7 @@ final class CustomerVoiceController
         requirements: ['type' => 'ts3|ts6', 'id' => '\d+'])]
     public function legacyShow(Request $request, string $type, int $id): Response
     {
-        $actor = RequestActor::user($request);
+        $actor = RequestActor::customerTenant($request);
         if (!$actor instanceof User || $actor->getType() !== UserType::Customer) {
             return $this->accessResponses->signIn($request);
         }
@@ -100,7 +100,7 @@ final class CustomerVoiceController
     #[Route('/{id}', name: 'customer_voice_show', methods: ['GET'])]
     public function show(Request $request, int $id): Response
     {
-        $actor = RequestActor::user($request);
+        $actor = RequestActor::customerTenant($request);
         if (!$actor instanceof User || $actor->getType() !== UserType::Customer) {
             return $this->accessResponses->signIn($request);
         }

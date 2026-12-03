@@ -1,0 +1,18 @@
+{% trans_default_domain 'customer_subaccounts' %}
+<fieldset class="space-y-3">
+    <legend class="cust-panel__title">{{ 'subaccounts_permissions'|trans }}</legend>
+    <p class="cust-panel__sub">{{ 'subaccounts_permissions_hint'|trans }}</p>
+    <div class="cust-server-grid">
+        {% for group, permissions in permissionGroups %}
+            <fieldset class="cust-server-card">
+                <legend class="form-label">{{ ('subaccounts_group_' ~ group)|trans }}</legend>
+                {% for permission in permissions %}
+                    <label class="flex items-center gap-2">
+                        <input type="checkbox" name="permissions[]" value="{{ permission }}"{% if permission in selectedPermissions %} checked{% endif %}>
+                        <span>{{ ('subaccounts_permission_' ~ permission)|trans }}</span>
+                    </label>
+                {% endfor %}
+            </fieldset>
+        {% endfor %}
+    </div>
+</fieldset>

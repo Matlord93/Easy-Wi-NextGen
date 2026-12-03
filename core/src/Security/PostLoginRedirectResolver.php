@@ -41,6 +41,7 @@ final class PostLoginRedirectResolver
             UserType::AdminStaff => '/admin/staff',
             UserType::Reseller => '/reseller',
             UserType::ShopStaff => '/staff/shop',
+            UserType::CustomerSubaccount => '/customer',
             UserType::Customer => $user->isCustomerAccessEnabled() ? '/customer' : '/',
         };
     }
@@ -52,6 +53,9 @@ final class PostLoginRedirectResolver
         }
         $path = rawurldecode(explode('#', explode('?', $target, 2)[0], 2)[0]);
 
+        if ($user->isCustomerSubaccount()) {
+            return in_array($path, ['/customer', '/dashboard', '/account/security'], true);
+        }
         if ($user->getType() === UserType::AdminStaff) {
             return $path === '/admin/staff' || $path === '/account/security';
         }

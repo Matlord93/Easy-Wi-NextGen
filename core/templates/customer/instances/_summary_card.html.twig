@@ -1,4 +1,6 @@
 {% set locale = page_locale() %}
+{% set viewer = current_user() %}
+{% set canPower = not viewer or not viewer.customerSubaccount or viewer.hasCustomerSubaccountPermission('gameservers.power') %}
 {% set status = instance.status %}
 {% set displayStatus = instance.display_status ?? status %}
 {% set statusGroup = displayStatus in ['running', 'online'] ? 'online' : (displayStatus in ['stopped', 'offline'] ? 'offline' : 'attention') %}
@@ -116,6 +118,7 @@
         </dl>
     </details>
 
+    {% if canPower %}
     <footer class="gs-overview-card__footer">
         <div class="gs-overview-card__power">
             <button type="button" data-power-action="start" class="ui-button ui-button--ghost ui-button--sm"
@@ -137,4 +140,5 @@
             {{ t('customer_instances_select_for_restart', locale) }}
         </label>
     </footer>
+    {% endif %}
 </article>

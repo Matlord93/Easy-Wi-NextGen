@@ -1,5 +1,6 @@
 {% trans_default_domain 'kvm' %}
 {% import 'kvm/_customer_form.html.twig' as form %}
+{% if ownerManagement ?? true %}
 {% set stopped = guest and guest.state == 'shut off' %}
 <section class="infra-pane infra-card" id="kvm-snapshots" data-infra-pane>
  <div class="infra-card__head"><h2>{{ 'kvm.snapshots'|trans }}</h2></div><p>{{ 'kvm.customer_stopped'|trans }}</p>
@@ -41,6 +42,7 @@
         <p>{{ 'kvm.customer_unavailable'|trans }}</p>
     {% endif %}
 </section>
+{% endif %}
 <section class="infra-pane infra-card" id="kvm-activity" data-infra-pane>
  <div class="infra-card__head"><h2>{{ 'kvm.jobs'|trans }}</h2><button type="button" class="ui-button ui-button--primary" data-kvm-refresh-ready hidden>{{ 'kvm.refresh'|trans }}</button></div>
  <div class="infra-table-wrap"><table class="infra-table"><thead><tr><th>{{ 'kvm.time'|trans }}</th><th>{{ 'kvm.action'|trans }}</th><th>{{ 'kvm.status'|trans }}</th></tr></thead><tbody>{% for job in jobs %}<tr {% if job.status in ['queued', 'running'] %}data-kvm-job="{{ path('customer_kvm_job', {id: assignment.id, jobId: job.id}) }}"{% endif %}><td>{{ job.created_at|date('d.m.Y H:i', 'Europe/Berlin') }}</td><td>{{ ('kvm.action.' ~ job.action)|trans }}</td><td>{{ ('kvm.status.' ~ job.status)|trans }}{% if job.restore_error %}<p>{{ job.restore_error|trans }}</p>{% endif %}</td></tr>{% else %}<tr><td colspan="3">{{ 'kvm.no_jobs'|trans }}</td></tr>{% endfor %}</tbody></table></div><p data-kvm-poll-error hidden>{{ 'kvm.poll_error'|trans }}</p>

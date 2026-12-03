@@ -15,7 +15,6 @@ const source = fs.readFileSync(require.resolve('../../public/js/gameserver/setti
     assert.ok(source.includes('gs-auto-restart-time'), 'settings app should control auto-restart time input');
     assert.ok(source.includes('gs-auto-update-time'), 'settings app should control auto-update time input');
     assert.ok(source.includes('time: autoBackupTime?.value'), 'settings app should submit automation times');
-    assert.ok(source.includes('urlAccessHealth'), 'settings app should require access health endpoint');
     assert.ok(source.includes('gs-access-reveal'), 'settings app should support one-time password reveal');
 })();
 
@@ -33,7 +32,11 @@ async function testLockedServerCanSaveOtherSettingsAndClearItsLock() {
     let enabled = true;
     let click;
     const mount = {
-        dataset: { urlHealth: '/health', urlSettings: '/settings', urlAutomation: '/automation' },
+        dataset: {
+            urlHealth: '/health', urlSettings: '/settings', urlAutomation: '/automation',
+            urlConfigs: '/configs', urlConfigShow: '/configs/id', urlConfigSave: '/configs/id',
+            urlConfigApply: '/configs/id/apply', urlConfigCreate: '/configs',
+        },
         addEventListener(type, handler) { if (type === 'click') click = handler; },
     };
     const settings = () => ({ data: {
@@ -42,7 +45,13 @@ async function testLockedServerCanSaveOtherSettingsAndClearItsLock() {
     } });
     vm.runInNewContext(source, {
         window: { EasyWiGameserver: {
-            domMount: { mount: () => mount, requiredDataset: () => ({ ok: true }) },
+            domMount: {
+                mount: () => mount,
+                requiredDataset(element, fields) {
+                    const missing = fields.filter(field => !element.dataset[field]);
+                    return { ok: missing.length === 0, missing };
+                },
+            },
             apiClient: { async request(url, options) {
                 if (url === '/health') return {};
                 if (url === '/automation') {

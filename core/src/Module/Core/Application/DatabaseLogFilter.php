@@ -46,6 +46,7 @@ final class DatabaseLogFilter
         'role.',
         'permission.',
         'api_token.',
+        'customer.subaccount.',
         'agent.auth_',
         'agent.registered',
         'agent.secret_',
@@ -142,7 +143,8 @@ final class DatabaseLogFilter
         }
 
         return $mode === ActivityLogMode::Customers
-            && ($actorType === UserType::Customer || ScalarValue::integer($payload['customer_id'] ?? null, 0) > 0);
+            && (in_array($actorType, [UserType::Customer, UserType::CustomerSubaccount], true)
+                || ScalarValue::integer($payload['customer_id'] ?? null, 0) > 0);
     }
 
     /** @param array<array-key, mixed> $payload */

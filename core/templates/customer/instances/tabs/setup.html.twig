@@ -1,4 +1,6 @@
 {% set locale = page_locale() %}
+{% set viewer = current_user() %}
+{% set delegated = viewer and viewer.customerSubaccount %}
 {% if setupSourceVars|default([]) is not empty %}{% include 'customer/instances/_source_startup.html.twig' %}{% endif %}
 {% if setupValheimVars|default([]) is not empty %}{% include 'customer/instances/_valheim_startup.html.twig' %}{% endif %}
 <section class="gs-config" id="gameserver-configuration" data-native-startup="{{ setupValheimVars|default([]) is not empty ? 'true' : 'false' }}" data-url="{{ path('customer_game_configuration', {id: instance.id}) }}" data-csrf="{{ csrf_token('game-config-' ~ instance.id) }}">
@@ -7,7 +9,7 @@
     <p data-config-profile class="gs-config__description"></p>
     <p data-config-message role="status" aria-live="polite"></p>
     <div class="gs-config__layout">
-        <aside class="gs-config__sidebar"><label class="form-label" for="game-config-search">Einstellungen suchen</label><input class="form-input" id="game-config-search" type="search" placeholder="Suchen …" data-config-search><h3>Kategorien</h3><nav data-config-categories aria-label="Konfigurationskategorien"></nav><h3>Dateien</h3><div data-config-files></div><a class="gs-config__file-link" href="{{ path('customer_instance_files', {id: instance.id}) }}">Weitere Dateien im Dateimanager</a></aside>
+        <aside class="gs-config__sidebar"><label class="form-label" for="game-config-search">Einstellungen suchen</label><input class="form-input" id="game-config-search" type="search" placeholder="Suchen …" data-config-search><h3>Kategorien</h3><nav data-config-categories aria-label="Konfigurationskategorien"></nav><h3>Dateien</h3><div data-config-files></div>{% if not delegated or viewer.hasCustomerSubaccountPermission('gameservers.files') %}<a class="gs-config__file-link" href="{{ path('customer_instance_files', {id: instance.id}) }}">Weitere Dateien im Dateimanager</a>{% endif %}</aside>
         <form class="gs-config__form" data-config-form>
             <div class="gs-config__toolbar"><h3 data-config-heading>Einstellungen</h3><span data-config-count></span></div>
             <section data-config-tags hidden></section>
@@ -23,7 +25,7 @@
             </section>
         </form>
     </div>
-    <noscript><div class="ng-alert ng-alert--warning">Für den einfachen Konfigurationseditor ist JavaScript erforderlich. Die Dateien bleiben über SFTP erreichbar.</div></noscript>
+    <noscript><div class="ng-alert ng-alert--warning">Für den einfachen Konfigurationseditor ist JavaScript erforderlich.{% if viewer and not delegated %} Die Dateien bleiben über SFTP erreichbar.{% endif %}</div></noscript>
 </section>
 <details id="gameserver-startup-settings" class="cust-panel gs-config__advanced"{% if not setupStatus.is_ready or setupMessages.secrets or setupAdvancedVarsError|default(false) or (setupMessages.vars and setupValheimVars|default([]) is empty) %} open{% endif %}><summary>Spieleinstellungen und Startparameter</summary><div class="cust-panel__body">{% include 'customer/instances/_setup_credentials.html.twig' %}</div></details>
 <script src="{{ asset('js/gameserver/configuration-collections.js') }}" defer></script>

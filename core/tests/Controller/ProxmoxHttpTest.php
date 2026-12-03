@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Tests\Controller;
 
+use App\Module\Core\Application\AppSettingsService;
 use App\Module\Core\Application\SecretsCrypto;
 use App\Module\Core\Application\SiteResolver;
 use App\Module\Core\Domain\Entity\ShopCategory;
@@ -16,11 +17,13 @@ use App\Module\Nodes\Domain\Entity\ProxmoxCluster;
 use App\Module\Nodes\Domain\Entity\ProxmoxGuestAssignment;
 use App\Module\Nodes\Domain\Entity\ProxmoxTask;
 use App\Module\Nodes\Domain\Proxmox\ProxmoxConnection;
+use App\Module\PanelCustomer\Application\CustomerSubaccountPermission;
 use App\Tests\Support\ProxmoxFixture;
 use Doctrine\ORM\EntityManagerInterface;
 use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
 
 final class ProxmoxHttpTest extends AbstractWebTestCase
 {
@@ -1106,6 +1109,43 @@ final class ProxmoxHttpTest extends AbstractWebTestCase
         $client->request('POST', '/customer/proxmox/'.$this->ownId.'/action', ['_token' => $token, 'action' => 'start', 'vmId' => '102', 'kind' => 'lxc', 'request_key' => bin2hex(random_bytes(16))]);
         self::assertResponseStatusCodeSame(303);
         self::assertSame('/nodes/pve-a/qemu/101/status/start', $this->fixture->writes()[0]['path']);
+    }
+
+    public function testDelegatedProxmoxPowerPreservesOwnershipAndRecordsTheRealActor(): void
+    {
+        $client = $this->client(false);
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $member = User::createCustomerSubaccount('proxmox-member@example.test', $em->find(User::class, $this->customerId));
+        $member->setCustomerSubaccountEnabled(true);
+        $member->setCustomerSubaccountPermissions([CustomerSubaccountPermission::VirtualizationPower->value]);
+        $member->setPasswordHash(self::getContainer()->get(UserPasswordHasherInterface::class)->hashPassword($member, 'P@ssw0rd!'));
+        $em->persist($member);
+        $em->flush();
+        self::getContainer()->get(AppSettingsService::class)->updateSettings([AppSettingsService::KEY_SECURITY_2FA_GLOBAL_REQUIRED => false]);
+        $client->restart();
+        $client->request('GET', '/');
+        $client->request('POST', '/login', ['email' => $member->getEmail(), 'password' => 'P@ssw0rd!']);
+        $url = '/customer/proxmox/'.$this->ownId;
+        $page = $client->request('GET', $url);
+        self::assertResponseIsSuccessful();
+        self::assertStringContainsString('web', $page->text());
+        self::assertCount(0, $page->filterXPath('//*[@id="pve-backups" or @id="pve-console" or @id="pve-access" or @id="pve-settings" or @id="pve-snapshots"]'));
+        self::assertCount(1, $page->filterXPath('//input[@name="action"][@value="start"]'));
+
+        $csrf = self::getContainer()->get(\Symfony\Component\Security\Csrf\CsrfTokenManagerInterface::class)->getToken('proxmox-customer-'.$this->ownId)->getValue();
+        $payload = ['_token' => $csrf, 'action' => 'start', 'request_key' => bin2hex(random_bytes(16))];
+        $client->request('POST', '/customer/proxmox/'.$this->otherId.'/action', $payload);
+        self::assertResponseStatusCodeSame(404);
+        $client->request('POST', $url.'/action', array_replace($payload, ['action' => 'backup-restore']));
+        self::assertResponseStatusCodeSame(403);
+        $client->request('POST', $url.'/reinstall', $payload);
+        self::assertResponseStatusCodeSame(403);
+        self::assertSame([], $this->fixture->writes());
+        $client->request('POST', $url.'/action', $payload + ['vmId' => '102', 'kind' => 'lxc']);
+        self::assertResponseStatusCodeSame(303);
+        self::assertSame('/nodes/pve-a/qemu/101/status/start', $this->fixture->writes()[0]['path']);
+        $task = $em->getRepository(ProxmoxTask::class)->findOneBy(['requestKey' => $payload['request_key']]);
+        self::assertSame($member->getId(), $task?->getActorId());
     }
 
     public function testCustomerCanRestoreAnOwnedProxmoxBackupFromThePanel(): void

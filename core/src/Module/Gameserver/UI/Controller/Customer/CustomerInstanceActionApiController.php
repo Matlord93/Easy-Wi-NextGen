@@ -186,7 +186,7 @@ final class CustomerInstanceActionApiController
                 );
             }
 
-            $this->auditLogger->log($customer, 'instance.power.already_queued', [
+            $this->auditLogger->log(RequestActor::user($request), 'instance.power.already_queued', [
                 'instance_id' => $instance->getId(),
                 'job_id' => $existingJob->getId(),
                 'action' => $action,
@@ -217,7 +217,7 @@ final class CustomerInstanceActionApiController
         ], $instance->getId() ?? 0);
         if ($blockingLifecycleJob instanceof Job) {
             $context = $this->powerConflictContext($request, $blockingLifecycleJob, $id, $customer);
-            $this->auditLogger->log($customer, 'instance.power.blocked', [
+            $this->auditLogger->log(RequestActor::user($request), 'instance.power.blocked', [
                 'instance_id' => $instance->getId(),
                 'action' => $action,
                 'blocking_job_id' => $context['job_id'] ?? null,
@@ -235,7 +235,7 @@ final class CustomerInstanceActionApiController
 
         $instanceState = $instance->getStatus()->value;
         if (($action === 'start' && $instance->getStatus() === InstanceStatus::Running) || ($action === 'stop' && $instance->getStatus() === InstanceStatus::Stopped)) {
-            $this->auditLogger->log($customer, 'instance.power.noop', [
+            $this->auditLogger->log(RequestActor::user($request), 'instance.power.noop', [
                 'instance_id' => $instance->getId(),
                 'action' => $action,
                 'runtime_status' => $instanceState,
@@ -258,19 +258,19 @@ final class CustomerInstanceActionApiController
         if (in_array($action, ['start', 'restart'], true)) {
             $jobPayload = array_merge(JsonMap::fromValue($this->instanceJobPayloadBuilder->buildRuntimePayload($instance)) ?? [], $jobPayload);
         }
-        $message = new InstanceActionMessage($jobType, EntityIdentifier::require($customer->getId()), EntityIdentifier::require($instance->getId()), $jobPayload);
+        $message = new InstanceActionMessage($jobType, EntityIdentifier::require(RequestActor::user($request)?->getId()), EntityIdentifier::require($instance->getId()), $jobPayload);
 
         $response = $this->dispatchJob($message, JsonResponse::HTTP_ACCEPTED);
         $result = json_decode((string) $response->getContent(), true);
         if (!is_array($result) || !is_string($result['job_id'] ?? null)) {
-            $this->auditLogger->log($customer, 'instance.power.queue_failed', [
+            $this->auditLogger->log(RequestActor::user($request), 'instance.power.queue_failed', [
                 'instance_id' => $instance->getId(),
                 'action' => $action,
             ]);
             return $this->apiError($request, 'POWER_QUEUE_FAILED', 'Unable to queue power action.', JsonResponse::HTTP_INTERNAL_SERVER_ERROR);
         }
 
-        $this->auditLogger->log($customer, 'instance.power.queued', [
+        $this->auditLogger->log(RequestActor::user($request), 'instance.power.queued', [
             'instance_id' => $instance->getId(),
             'action' => $action,
             'job_id' => $result['job_id'],
@@ -292,7 +292,7 @@ final class CustomerInstanceActionApiController
     )]
     public function showPowerJob(Request $request, int $id, string $jobId): JsonResponse
     {
-        $customer = RequestActor::user($request);
+        $customer = RequestActor::customerTenant($request);
         if (!$customer instanceof User || !$customer->isCustomer() || !$customer->isCustomerAccessEnabled()) {
             throw new AccessDeniedHttpException();
         }
@@ -392,7 +392,7 @@ final class CustomerInstanceActionApiController
             $this->entityManager->flush();
         }
 
-        $this->auditLogger->log($customer, 'instance.status.fix', [
+        $this->auditLogger->log(RequestActor::user($request), 'instance.status.fix', [
             'instance_id' => $instance->getId(),
             'previous_status' => $previousStatus->value,
             'runtime_status' => $runtimeStatus->value,
@@ -516,7 +516,7 @@ final class CustomerInstanceActionApiController
             'instance.restart',
         ], ($instance->getId() ?? 0));
         if ($activeJob instanceof Job) {
-            $this->auditLogger->log($customer, 'instance.backup.blocked', [
+            $this->auditLogger->log(RequestActor::user($request), 'instance.backup.blocked', [
                 'instance_id' => $instance->getId(),
                 'reason' => 'active_job',
                 'active_job_id' => $activeJob->getId(),
@@ -537,7 +537,7 @@ final class CustomerInstanceActionApiController
             return $this->apiError($request, 'BACKUP_NOT_SUPPORTED', $blockMessage, JsonResponse::HTTP_CONFLICT);
         }
 
-        $message = new InstanceActionMessage('instance.backup.create', EntityIdentifier::require($customer->getId()), EntityIdentifier::require($instance->getId()), [
+        $message = new InstanceActionMessage('instance.backup.create', EntityIdentifier::require(RequestActor::user($request)?->getId()), EntityIdentifier::require($instance->getId()), [
             'instance_id' => (string) $instance->getId(),
             'customer_id' => (string) $customer->getId(),
             'node_id' => $instance->getNode()->getId(),
@@ -554,7 +554,7 @@ final class CustomerInstanceActionApiController
             return $this->apiError($request, 'INTERNAL_ERROR', 'Unable to queue backup creation job.', JsonResponse::HTTP_INTERNAL_SERVER_ERROR);
         }
 
-        $this->auditLogger->log($customer, 'instance.backup.queued', [
+        $this->auditLogger->log(RequestActor::user($request), 'instance.backup.queued', [
             'instance_id' => $instance->getId(),
             'definition_id' => $definition->getId(),
             'job_id' => $result['job_id'],
@@ -613,7 +613,7 @@ final class CustomerInstanceActionApiController
             'instance.restart',
         ], ($instance->getId() ?? 0));
         if ($activeJob instanceof Job) {
-            $this->auditLogger->log($customer, 'instance.backup.restore_blocked', [
+            $this->auditLogger->log(RequestActor::user($request), 'instance.backup.restore_blocked', [
                 'instance_id' => $instance->getId(),
                 'backup_id' => $backup->getId(),
                 'active_job_id' => $activeJob->getId(),
@@ -634,7 +634,7 @@ final class CustomerInstanceActionApiController
             return $this->apiError($request, 'BACKUP_NOT_SUPPORTED', $blockMessage, JsonResponse::HTTP_CONFLICT);
         }
 
-        $message = new InstanceActionMessage('instance.backup.restore', EntityIdentifier::require($customer->getId()), EntityIdentifier::require($instance->getId()), [
+        $message = new InstanceActionMessage('instance.backup.restore', EntityIdentifier::require(RequestActor::user($request)?->getId()), EntityIdentifier::require($instance->getId()), [
             'instance_id' => (string) $instance->getId(),
             'customer_id' => (string) $customer->getId(),
             'node_id' => $instance->getNode()->getId(),
@@ -653,7 +653,7 @@ final class CustomerInstanceActionApiController
             return $this->apiError($request, 'INTERNAL_ERROR', 'Unable to queue backup restore job.', JsonResponse::HTTP_INTERNAL_SERVER_ERROR);
         }
 
-        $this->auditLogger->log($customer, 'instance.backup.restore_queued', [
+        $this->auditLogger->log(RequestActor::user($request), 'instance.backup.restore_queued', [
             'instance_id' => $instance->getId(),
             'backup_id' => $backup->getId(),
             'job_id' => $result['job_id'],
@@ -1049,7 +1049,7 @@ final class CustomerInstanceActionApiController
             return $this->apiError($request, 'INVALID_INPUT', 'Time zone is invalid.', JsonResponse::HTTP_UNPROCESSABLE_ENTITY);
         }
 
-        $message = new InstanceActionMessage('instance.schedule.update', EntityIdentifier::require($customer->getId()), EntityIdentifier::require($instance->getId()), [
+        $message = new InstanceActionMessage('instance.schedule.update', EntityIdentifier::require(RequestActor::user($request)?->getId()), EntityIdentifier::require($instance->getId()), [
             'instance_id' => (string) $instance->getId(),
             'customer_id' => (string) $customer->getId(),
             'action' => $scheduleAction->value,
@@ -1112,7 +1112,7 @@ final class CustomerInstanceActionApiController
             );
         }
 
-        $message = new InstanceActionMessage('instance.schedule.update', EntityIdentifier::require($customer->getId()), EntityIdentifier::require($instance->getId()), [
+        $message = new InstanceActionMessage('instance.schedule.update', EntityIdentifier::require(RequestActor::user($request)?->getId()), EntityIdentifier::require($instance->getId()), [
             'instance_id' => (string) $instance->getId(),
             'customer_id' => (string) $customer->getId(),
             'action' => $scheduleAction->value,
@@ -1183,7 +1183,7 @@ final class CustomerInstanceActionApiController
         }
 
         $commandHash = hash('sha256', $command);
-        $this->auditLogger->log($customer, 'instance.console.command_requested', [
+        $this->auditLogger->log(RequestActor::user($request), 'instance.console.command_requested', [
             'instance_id' => $instance->getId(),
             'customer_id' => $customer->getId(),
             'command_hash' => $commandHash,
@@ -1191,7 +1191,7 @@ final class CustomerInstanceActionApiController
             'request_id' => $this->resolveRequestId($request),
         ]);
 
-        $message = new InstanceActionMessage('instance.console.command', EntityIdentifier::require($customer->getId()), EntityIdentifier::require($instance->getId()), [
+        $message = new InstanceActionMessage('instance.console.command', EntityIdentifier::require(RequestActor::user($request)?->getId()), EntityIdentifier::require($instance->getId()), [
             'instance_id' => (string) $instance->getId(),
             'customer_id' => (string) $customer->getId(),
             'node_id' => $instance->getNode()->getId(),
@@ -1205,7 +1205,7 @@ final class CustomerInstanceActionApiController
         $response = $this->dispatchJob($message, JsonResponse::HTTP_ACCEPTED);
         $data = JsonArray::decode((string) $response->getContent());
         if (is_array($data) && is_string($data['job_id'] ?? null)) {
-            $this->auditLogger->log($customer, 'instance.console.command_queued', [
+            $this->auditLogger->log(RequestActor::user($request), 'instance.console.command_queued', [
                 'instance_id' => $instance->getId(),
                 'customer_id' => $customer->getId(),
                 'job_id' => $data['job_id'],
@@ -1508,7 +1508,7 @@ final class CustomerInstanceActionApiController
             );
         }
 
-        $message = new InstanceActionMessage('instance.settings.update', EntityIdentifier::require($customer->getId()), EntityIdentifier::require($instance->getId()), [
+        $message = new InstanceActionMessage('instance.settings.update', EntityIdentifier::require(RequestActor::user($request)?->getId()), EntityIdentifier::require($instance->getId()), [
             'instance_id' => (string) $instance->getId(),
             'customer_id' => (string) $customer->getId(),
             'update_policy' => $policy->value,
@@ -1595,7 +1595,7 @@ final class CustomerInstanceActionApiController
         }
         $jobPayload['autostart'] = 'false';
 
-        $message = new InstanceActionMessage('instance.reinstall', EntityIdentifier::require($customer->getId()), EntityIdentifier::require($instance->getId()), $jobPayload);
+        $message = new InstanceActionMessage('instance.reinstall', EntityIdentifier::require(RequestActor::user($request)?->getId()), EntityIdentifier::require($instance->getId()), $jobPayload);
 
         $response = $this->dispatchJob($message, JsonResponse::HTTP_ACCEPTED);
         $result = json_decode((string) $response->getContent(), true);
@@ -1636,7 +1636,7 @@ final class CustomerInstanceActionApiController
 
     private function requireCustomer(Request $request): User
     {
-        $actor = RequestActor::user($request);
+        $actor = RequestActor::customerTenant($request);
         if (
             !$actor instanceof User
             || (!$actor->isAdmin() && $actor->getType() !== UserType::Customer)
@@ -1797,7 +1797,7 @@ final class CustomerInstanceActionApiController
             'plugin_extract_subdir' => $plugin->getExtractSubdir() ?? '',
         ] + $this->buildCs2MetamodGameInfoPatchPayload($instance, $plugin, $action);
 
-        $message = new InstanceActionMessage(sprintf('instance.addon.%s', $action), EntityIdentifier::require($customer->getId()), EntityIdentifier::require($instance->getId()), $payload);
+        $message = new InstanceActionMessage(sprintf('instance.addon.%s', $action), EntityIdentifier::require(RequestActor::user($request)?->getId()), EntityIdentifier::require($instance->getId()), $payload);
 
         $response = $this->dispatchJob($message, JsonResponse::HTTP_ACCEPTED);
         $result = json_decode((string) $response->getContent(), true);

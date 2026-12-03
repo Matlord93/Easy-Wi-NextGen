@@ -9,6 +9,8 @@
 {% endblock %}
 
 {% block content %}
+{% set viewer = current_user() %}
+{% set canPower = not viewer or not viewer.customerSubaccount or viewer.hasCustomerSubaccountPermission('gameservers.power') %}
 {% set onlineCount = instances|filter(instance => (instance.display_status ?? instance.status) in ['running', 'online'])|length %}
 {% set offlineCount = instances|filter(instance => (instance.display_status ?? instance.status) in ['stopped', 'offline'])|length %}
 {% set queryLabels = {} %}
@@ -61,7 +63,7 @@
     <section class="gs-list-section" aria-labelledby="gs-instances-heading">
         <header class="gs-list-section__header">
             <h2 id="gs-instances-heading">{{ t('customer_instances_panel_title', locale) }}</h2>
-            {% if instances is not empty %}
+            {% if canPower and instances is not empty %}
                 <div class="gs-list-bulk">
                     <button id="gs-instances-restart-selected" type="button" class="ui-button ui-button--ghost">
                         {{ t('customer_instances_restart_selected', locale) }}

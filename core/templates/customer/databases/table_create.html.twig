@@ -3,6 +3,8 @@
 {% set activeNav = 'databases' %}
 {% block title %}{{ t('customer_databases_table_create_title', page_locale()) }}{% endblock %}
 {% block content %}
+{% set viewer = current_user() %}
+{% set delegated = viewer and viewer.customerSubaccount %}
 <div class="ng-grid" style="gap:1rem;">
   <div class="ng-card">
     <div class="ng-card__header">
@@ -14,6 +16,7 @@
       <div class="cust-alert cust-alert--danger" style="margin-top:1rem;">{% for e in errors %}<div>{{ t(e, page_locale()) }}</div>{% endfor %}</div>
       {% endif %}
       <form method="post" style="margin-top:1rem;display:grid;gap:.75rem;">
+    {% if delegated %}<input type="hidden" name="_token" value="{{ csrf_token('delegated_database_action') }}">{% endif %}
         <label>{{ t('customer_databases_table_name', page_locale()) }} <input name="table_name" required maxlength="64" pattern="[A-Za-z0-9_]+"></label>
         {% for i in 0..4 %}
         <div style="display:grid;grid-template-columns:2fr 1fr 1fr 1fr 1fr 1fr 1fr;gap:.5rem;">

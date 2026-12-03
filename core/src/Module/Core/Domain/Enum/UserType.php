@@ -12,6 +12,7 @@ enum UserType: string
     case Reseller = 'reseller';
     case ShopStaff = 'shop_staff';
     case Customer = 'customer';
+    case CustomerSubaccount = 'customer_subaccount';
 
     public function isAdmin(): bool
     {

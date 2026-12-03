@@ -66,6 +66,7 @@
 
 ### Panel, Rechte und Aktivitäten
 
+- Kunden können Unterkonten mit eigenen Zugangsdaten anlegen, deaktivieren und für einzelne Dienste freischalten. Unterkonten verwalten nur die freigegebenen Funktionen und ihre eigenen Supporttickets. Abrechnung und Mietverträge bleiben beim Hauptkonto.
 - Superadmins können einem Shop-Team je Website Lesezugriff oder Bearbeitungsrechte für Produkttexte und Basispreise geben.
 - Superadmins können im Adminbereich eigene Berechtigungsgruppen anlegen und mehrere Gruppen je Mitarbeiterkonto zuweisen. Die Gruppen schalten Ticketansicht, Antworten und Notizen, Statusänderungen, Metriken, Aktivitäts- und Auftragsübersichten sowie den Gameserverbestand einzeln frei.
 - Fünf weitere Gruppenrechte öffnen die Bestände für Webspaces, Postfächer und Datenbanken sowie die im Panel gespeicherten Gastzuweisungen für KVM und Proxmox. Die Listen sind paginiert und zeigen nur die für das jeweilige Leserecht freigegebenen Felder.

@@ -372,6 +372,9 @@
     };
 
     const loadAccess = async () => {
+        if (!accessMetaEl) {
+            return;
+        }
         if (!hasAccessEndpoints) {
             setAccessUnavailable();
             return;

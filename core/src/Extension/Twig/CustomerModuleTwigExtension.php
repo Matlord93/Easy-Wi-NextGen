@@ -7,6 +7,7 @@ namespace App\Extension\Twig;
 use App\Infrastructure\Http\RequestActor;
 
 use App\Module\Core\Domain\Entity\User;
+use App\Module\PanelCustomer\Application\CustomerSubaccountPermission;
 use App\Repository\DatabaseRepositoryInterface;
 use App\Repository\DomainRepositoryInterface;
 use App\Repository\InstanceRepositoryInterface;
@@ -19,6 +20,7 @@ use App\Repository\Ts3VirtualServerRepository;
 use App\Repository\Ts6VirtualServerRepository;
 use App\Repository\VoiceInstanceRepository;
 use App\Repository\WebspaceRepository;
+use App\Security\CustomerSubaccountPolicy;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Twig\Extension\AbstractExtension;
 use Twig\TwigFunction;
@@ -56,6 +58,24 @@ final class CustomerModuleTwigExtension extends AbstractExtension
     {
         $request = $this->requestStack->getCurrentRequest();
         $actor = RequestActor::user($request);
+        $moduleKey = strtolower($moduleKey);
+
+        if ($actor?->isCustomerSubaccount() === true) {
+            $permission = match ($moduleKey) {
+                'kvm', 'proxmox' => CustomerSubaccountPermission::VirtualizationView,
+                'game' => CustomerSubaccountPermission::GameserversView,
+                'voice' => CustomerSubaccountPermission::VoiceView,
+                'web', 'domain' => CustomerSubaccountPermission::HostingView,
+                'database' => CustomerSubaccountPermission::DatabasesView,
+                'mail' => CustomerSubaccountPermission::MailView,
+                default => null,
+            };
+            if ($permission === null || !$actor->isCustomerAccessEnabled() || !CustomerSubaccountPolicy::allows($actor, $permission->value)) {
+                return false;
+            }
+
+            $actor = $actor->getEffectiveCustomer();
+        }
 
         if (!$actor instanceof User || !$actor->isCustomer()) {
             return false;
@@ -66,7 +86,7 @@ final class CustomerModuleTwigExtension extends AbstractExtension
             return false;
         }
 
-        return match (strtolower($moduleKey)) {
+        return match ($moduleKey) {
             'kvm' => $this->modules->isEnabled('kvm') && $this->em->getRepository(\App\Module\Nodes\Domain\Entity\KvmGuestAssignment::class)->count(['customer' => $actor]) > 0,
             'proxmox' => $this->modules->isEnabled('proxmox') && $this->em->getRepository(\App\Module\Nodes\Domain\Entity\ProxmoxGuestAssignment::class)->count(['customer' => $actor]) > 0,
             'game' => $this->instanceRepository->count(['customer' => $actor]) > 0,

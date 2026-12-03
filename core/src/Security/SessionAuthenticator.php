@@ -120,12 +120,16 @@ final class SessionAuthenticator
 
     private function terminationReason(UserSession $session, \DateTimeImmutable $now): ?string
     {
+        $user = $session->getUser();
+        if ($user->isCustomerSubaccount() && !$user->isCustomerAccessEnabled()) {
+            return 'customer_subaccount_disabled';
+        }
         $idleMinutes = $this->settingsService->getSessionIdleTimeoutMinutes();
         $lastUsed = $session->getLastUsedAt() ?? $session->getCreatedAt();
         if ($idleMinutes > 0 && $lastUsed <= $now->modify(sprintf('-%d minutes', $idleMinutes))) {
             return 'idle_timeout';
         }
-        if ($session->getCredentialsVersion() !== $session->getUser()->getCredentialsVersion()) {
+        if ($session->getCredentialsVersion() !== $user->getCredentialsVersion()) {
             return 'credentials_version_mismatch';
         }
         $absoluteMinutes = $this->settingsService->getSessionAbsoluteTimeoutMinutes();

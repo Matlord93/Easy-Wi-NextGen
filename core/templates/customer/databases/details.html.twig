@@ -6,9 +6,11 @@
 {% block title %}{{ t('customer_databases_details_title', locale) }}{% endblock %}
 
 {% block content %}
+{% set viewer = current_user() %}
+{% set delegated = viewer and viewer.customerSubaccount %}
 <div class="cust-page" data-panel-tabs="database">
     <header class="pm-page-head"><div><h1>{{ database.name }} <span class="ui-badge ui-badge--neutral">{{ database.engine|upper }}</span></h1><p>{{ t('customer_databases_connection_details',locale) }}</p></div><a class="ui-button ui-button--primary" href="/databases/{{ database.id }}/tables">{{ 'workspace_open_tables'|trans({},'panel_modules') }}</a></header>
-    {% include 'components/panel/_tabs.html.twig' with {panelKey:'database',panelTabs:{overview:'overview',access:'access',activity:'activity'}} %}
+    {% include 'components/panel/_tabs.html.twig' with {panelKey:'database',panelTabs:{overview:'overview'}|merge(delegated ? {} : {access:'access'})|merge({activity:'activity'})} %}
     <div class="cust-panel" data-panel-section="overview">
         <div class="cust-panel__head">
             <div>
@@ -24,6 +26,7 @@
     </div>
     <section class="cust-panel" data-panel-section="activity"><div class="cust-panel__head"><h2 class="cust-panel__title">{{ 'activity'|trans({},'panel_modules') }}</h2></div><div class="cust-panel__body"><dl class="pm-keyvalues"><div><dt>{{ 'workspace_created'|trans({},'panel_modules') }}</dt><dd>{{ database.createdAt|date('d.m.Y H:i') }}</dd></div><div><dt>{{ 'workspace_updated'|trans({},'panel_modules') }}</dt><dd>{{ database.updatedAt|date('d.m.Y H:i') }}</dd></div></dl></div></section>
 
+    {% if not delegated %}
     <div class="cust-panel" data-panel-section="access">
         <div class="cust-panel__head">
             <div>
@@ -54,10 +57,11 @@
                 <div class="cust-alert cust-alert--info">{{ t('customer_databases_password_not_available', locale) }}</div>
             {% endif %}
         </div>
-    </div>
+    </div>    {% endif %}
+
 </div>
 
-{% if credentialAvailable and credentialJobId %}
+{% if not delegated and credentialAvailable and credentialJobId %}
 <script>
 (function () {
     const root = document.getElementById('db-credential-reveal');

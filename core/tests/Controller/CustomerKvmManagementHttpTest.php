@@ -6,13 +6,17 @@ namespace App\Tests\Controller;
 
 use App\Module\AgentOrchestrator\Domain\Entity\AgentJob;
 use App\Module\AgentOrchestrator\Domain\Enum\AgentJobStatus;
+use App\Module\Core\Application\AppSettingsService;
+use App\Module\Core\Domain\Entity\AuditLog;
 use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Module\Nodes\Domain\Entity\KvmGuestAssignment;
+use App\Module\PanelCustomer\Application\CustomerSubaccountPermission;
 use Doctrine\ORM\EntityManagerInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
+use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
 use Symfony\Component\Uid\Uuid;
 
 final class CustomerKvmManagementHttpTest extends AbstractWebTestCase
@@ -282,6 +286,55 @@ final class CustomerKvmManagementHttpTest extends AbstractWebTestCase
             self::assertResponseStatusCodeSame(303);
         }
         self::assertCount(0, $this->mutations());
+    }
+
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function testDelegatedKvmViewAndPowerStayWithinTheAssignedGuest(bool $power): void
+    {
+        $client = $this->client();
+        $em = $this->em();
+        $assignment = $em->find(KvmGuestAssignment::class, $this->ownId);
+        $member = User::createCustomerSubaccount('kvm-member@example.test', $assignment->getCustomer());
+        $member->setCustomerSubaccountEnabled(true);
+        $member->setCustomerSubaccountPermissions([$power ? CustomerSubaccountPermission::VirtualizationPower->value : CustomerSubaccountPermission::VirtualizationView->value]);
+        $member->setPasswordHash(self::getContainer()->get(UserPasswordHasherInterface::class)->hashPassword($member, 'P@ssw0rd!'));
+        $backup = new AgentJob(Uuid::v4()->toRfc4122(), $assignment->getNode(), 'kvm.managed', ['action' => 'backup.restore', 'vm_id' => self::VM]);
+        $backup->markFinished(AgentJobStatus::Success);
+        $em->persist($member);
+        $em->persist($backup);
+        $em->flush();
+        self::getContainer()->get(AppSettingsService::class)->updateSettings([AppSettingsService::KEY_SECURITY_2FA_GLOBAL_REQUIRED => false]);
+        $client->restart();
+        $client->request('GET', '/');
+        $client->request('POST', '/login', ['email' => $member->getEmail(), 'password' => 'P@ssw0rd!']);
+
+        $page = $client->request('GET', $this->url());
+        self::assertResponseIsSuccessful();
+        self::assertStringContainsString('Owned VM', $page->text());
+        self::assertCount(0, $page->filterXPath('//*[@id="kvm-backups" or @id="kvm-console" or @id="kvm-access" or @id="kvm-settings" or @id="kvm-snapshots"]'));
+        self::assertCount($power ? 1 : 0, $page->filterXPath('//input[@name="action"][@value="vm.start"]'));
+        $client->request('GET', '/customer/kvm/'.$this->foreignId);
+        self::assertResponseStatusCodeSame(404);
+        $client->request('GET', $this->url().'/jobs/'.$backup->getId());
+        self::assertResponseStatusCodeSame(404);
+        $client->request('POST', $this->url().'/root-password/reveal', $this->body('vm.root_password'));
+        self::assertResponseStatusCodeSame(403);
+        $client->request('POST', $this->url().'/action', $this->body('backup.restore'));
+        self::assertResponseStatusCodeSame(403);
+        $client->request('POST', $this->url().'/action', $this->body('vm.start') + ['vm_id' => self::OTHER]);
+        self::assertResponseStatusCodeSame($power ? 303 : 403);
+        if ($power) {
+            $job = array_find($this->mutations(), static fn (AgentJob $job): bool => ($job->getPayload()['action'] ?? '') === 'vm.start');
+            self::assertInstanceOf(AgentJob::class, $job);
+            self::assertSame(self::VM, $job->getPayload()['vm_id']);
+            $audit = $em->getRepository(AuditLog::class)->findOneBy(['action' => 'kvm.customer_job_requested', 'actor' => $member]);
+            self::assertSame($job->getId(), $audit?->getPayload()['job_id'] ?? null);
+            $client->request('GET', $this->url().'/jobs/'.$job->getId());
+            self::assertResponseIsSuccessful();
+        } else {
+            self::assertCount(1, $this->mutations());
+        }
     }
 
     public function testConfirmationAndCurrentSnapshotBackupMembershipAreRequired(): void

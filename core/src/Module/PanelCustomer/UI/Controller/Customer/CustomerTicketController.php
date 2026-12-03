@@ -18,7 +18,7 @@ use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Enum\TicketCategory;
 use App\Module\Core\Domain\Enum\TicketPriority;
 use App\Module\Core\Domain\Enum\TicketStatus;
-use App\Module\Core\Domain\Enum\UserType;
+use App\Module\PanelCustomer\Application\CustomerSubaccountPermission;
 use App\Repository\TicketAttachmentRepository;
 use App\Repository\TicketMessageRepository;
 use App\Repository\TicketRepository;
@@ -31,6 +31,7 @@ use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
+use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 use Symfony\Component\Security\Csrf\CsrfToken;
@@ -502,8 +503,12 @@ final class CustomerTicketController
     private function requireCustomer(Request $request): User
     {
         $actor = RequestActor::user($request);
-        if (!$actor instanceof User || $actor->getType() !== UserType::Customer) {
+        if (!$actor instanceof User || (!$actor->isCustomer() && !$actor->isCustomerSubaccount())) {
             throw new \Symfony\Component\HttpKernel\Exception\UnauthorizedHttpException('session', $this->translator->trans('error_unauthorized'));
+        }
+        if ($actor->isCustomerSubaccount() && (!$actor->isCustomerAccessEnabled()
+            || !$actor->hasCustomerSubaccountPermission(CustomerSubaccountPermission::TicketCreate->value))) {
+            throw new AccessDeniedHttpException($this->translator->trans('error_forbidden'));
         }
 
         return $actor;

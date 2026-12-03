@@ -236,7 +236,7 @@ final class CustomerVoiceApiController
             if (!is_string($jobId) || $jobId === '') {
                 return $this->responseEnvelopeFactory->error($request, 'Provider did not queue an action.', 'voice_action_failed', 502);
             }
-            $this->auditLogger->log($customer, 'voice.' . $instance->getNode()->getProviderType() . '.' . $action, ['voice_instance_id' => $instance->getId(), 'job_id' => $jobId]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.' . $instance->getNode()->getProviderType() . '.' . $action, ['voice_instance_id' => $instance->getId(), 'job_id' => $jobId]);
             $this->entityManager->flush();
 
             return $this->responseEnvelopeFactory->success($request, $jobId, 'Action queued.', 202);
@@ -265,13 +265,14 @@ final class CustomerVoiceApiController
 
         $viewer = null;
         $activeToken = null;
+        $delegated = RequestActor::user($request)?->isCustomerSubaccount() === true;
 
         if ($providerType === 'ts3') {
             $server = $this->ts3Servers->find((int) $instance->getExternalId());
             if ($server !== null) {
-                $tokenEntity = $this->ts3Tokens->findOneBy(['virtualServer' => $server, 'active' => true]);
+                $tokenEntity = $delegated ? null : $this->ts3Tokens->findOneBy(['virtualServer' => $server, 'active' => true]);
                 $activeToken = $tokenEntity ? $tokenEntity->getToken($this->crypto) : null;
-                $viewerEntity = $this->ts3Viewers->findOneBy(['virtualServer' => $server]);
+                $viewerEntity = $delegated ? null : $this->ts3Viewers->findOneBy(['virtualServer' => $server]);
                 if ($viewerEntity !== null) {
                     $viewer = [
                         'enabled' => $viewerEntity->isEnabled(),
@@ -284,9 +285,9 @@ final class CustomerVoiceApiController
         } elseif ($providerType === 'ts6') {
             $server = $this->ts6Servers->find((int) $instance->getExternalId());
             if ($server !== null) {
-                $tokenEntity = $this->ts6Tokens->findOneBy(['virtualServer' => $server, 'active' => true]);
+                $tokenEntity = $delegated ? null : $this->ts6Tokens->findOneBy(['virtualServer' => $server, 'active' => true]);
                 $activeToken = $tokenEntity ? $tokenEntity->getToken($this->crypto) : null;
-                $viewerEntity = $this->ts6Viewers->findOneBy(['virtualServer' => $server]);
+                $viewerEntity = $delegated ? null : $this->ts6Viewers->findOneBy(['virtualServer' => $server]);
                 if ($viewerEntity !== null) {
                     $viewer = [
                         'enabled' => $viewerEntity->isEnabled(),
@@ -371,7 +372,7 @@ final class CustomerVoiceApiController
                 return $this->responseEnvelopeFactory->error($request, 'Server not found.', 'voice_server_not_found', 404);
             }
             $job = $this->ts3Service->rotateToken($server, $serverGroupId);
-            $this->auditLogger->log($customer, 'voice.ts3.token.rotate', [
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts3.token.rotate', [
                 'voice_instance_id' => $instance->getId(),
                 'virtual_server_id' => $server->getId(),
                 'server_group_id' => $serverGroupId,
@@ -387,7 +388,7 @@ final class CustomerVoiceApiController
                 return $this->responseEnvelopeFactory->error($request, 'Server not found.', 'voice_server_not_found', 404);
             }
             $job = $this->ts6Service->rotateToken($server, $serverGroupId);
-            $this->auditLogger->log($customer, 'voice.ts6.token.rotate', [
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts6.token.rotate', [
                 'voice_instance_id' => $instance->getId(),
                 'virtual_server_id' => $server->getId(),
                 'server_group_id' => $serverGroupId,
@@ -437,7 +438,7 @@ final class CustomerVoiceApiController
                 return $this->responseEnvelopeFactory->error($request, 'Server not found.', 'voice_server_not_found', 404);
             }
             $job = $this->ts3Service->queueServerSummary($server, $cacheKey);
-            $this->auditLogger->log($customer, 'voice.ts3.summary', ['voice_instance_id' => $instance->getId(), 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts3.summary', ['voice_instance_id' => $instance->getId(), 'job_id' => $job->getId()]);
             $this->entityManager->flush();
             return new JsonResponse(['status' => 'pending', 'action_id' => $job->getId()]);
         }
@@ -448,7 +449,7 @@ final class CustomerVoiceApiController
                 return $this->responseEnvelopeFactory->error($request, 'Server not found.', 'voice_server_not_found', 404);
             }
             $job = $this->ts6Service->queueServerSummary($server, $cacheKey);
-            $this->auditLogger->log($customer, 'voice.ts6.summary', ['voice_instance_id' => $instance->getId(), 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts6.summary', ['voice_instance_id' => $instance->getId(), 'job_id' => $job->getId()]);
             $this->entityManager->flush();
             return new JsonResponse(['status' => 'pending', 'action_id' => $job->getId()]);
         }
@@ -489,7 +490,7 @@ final class CustomerVoiceApiController
                 return $this->responseEnvelopeFactory->error($request, 'Server not found.', 'voice_server_not_found', 404);
             }
             $job = $this->ts3Service->queueServerGroupList($server, $cacheKey);
-            $this->auditLogger->log($customer, 'voice.ts3.groups', ['voice_instance_id' => $instance->getId(), 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts3.groups', ['voice_instance_id' => $instance->getId(), 'job_id' => $job->getId()]);
             $this->entityManager->flush();
             return new JsonResponse(['status' => 'pending', 'groups' => [], 'action_id' => $job->getId()]);
         }
@@ -500,7 +501,7 @@ final class CustomerVoiceApiController
                 return $this->responseEnvelopeFactory->error($request, 'Server not found.', 'voice_server_not_found', 404);
             }
             $job = $this->ts6Service->queueServerGroupList($server, $cacheKey);
-            $this->auditLogger->log($customer, 'voice.ts6.groups', ['voice_instance_id' => $instance->getId(), 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts6.groups', ['voice_instance_id' => $instance->getId(), 'job_id' => $job->getId()]);
             $this->entityManager->flush();
             return new JsonResponse(['status' => 'pending', 'groups' => [], 'action_id' => $job->getId()]);
         }
@@ -554,7 +555,7 @@ final class CustomerVoiceApiController
                 return $this->responseEnvelopeFactory->error($request, 'Server not found.', 'voice_server_not_found', 404);
             }
             $job = $this->ts3Service->queueServerQuery($server, $cacheKey, $jobType);
-            $this->auditLogger->log($customer, 'voice.ts3.query', ['voice_instance_id' => $instance->getId(), 'type' => $type, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts3.query', ['voice_instance_id' => $instance->getId(), 'type' => $type, 'job_id' => $job->getId()]);
             $this->entityManager->flush();
             return new JsonResponse(['status' => 'pending', 'action_id' => $job->getId()]);
         }
@@ -564,7 +565,7 @@ final class CustomerVoiceApiController
             return $this->responseEnvelopeFactory->error($request, 'Server not found.', 'voice_server_not_found', 404);
         }
         $job = $this->ts6Service->queueServerQuery($server, $cacheKey, $jobType);
-        $this->auditLogger->log($customer, 'voice.ts6.query', ['voice_instance_id' => $instance->getId(), 'type' => $type, 'job_id' => $job->getId()]);
+        $this->auditLogger->log(RequestActor::user($request), 'voice.ts6.query', ['voice_instance_id' => $instance->getId(), 'type' => $type, 'job_id' => $job->getId()]);
         $this->entityManager->flush();
         return new JsonResponse(['status' => 'pending', 'action_id' => $job->getId()]);
     }
@@ -589,7 +590,7 @@ final class CustomerVoiceApiController
             }
             $server->setPublicHost($publicHost !== '' ? $publicHost : null);
             $this->entityManager->flush();
-            $this->auditLogger->log($customer, 'voice.ts3.settings.save', ['voice_instance_id' => $instance->getId(), 'public_host' => $publicHost]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts3.settings.save', ['voice_instance_id' => $instance->getId(), 'public_host' => $publicHost]);
             return $this->responseEnvelopeFactory->success($request, null, 'Settings saved.', 200, ['public_host' => $server->getPublicHost()]);
         }
 
@@ -600,7 +601,7 @@ final class CustomerVoiceApiController
             }
             $server->setPublicHost($publicHost !== '' ? $publicHost : null);
             $this->entityManager->flush();
-            $this->auditLogger->log($customer, 'voice.ts6.settings.save', ['voice_instance_id' => $instance->getId(), 'public_host' => $publicHost]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts6.settings.save', ['voice_instance_id' => $instance->getId(), 'public_host' => $publicHost]);
             return $this->responseEnvelopeFactory->success($request, null, 'Settings saved.', 200, ['public_host' => $server->getPublicHost()]);
         }
 
@@ -677,7 +678,7 @@ final class CustomerVoiceApiController
             }
             $dto = new Ts3ViewerDto($enabled, $cacheTtlMs, $domainAllowlist);
             $viewer = $this->ts3ViewerService->enableViewer($server, $dto);
-            $this->auditLogger->log($customer, 'voice.ts3.viewer.save', ['voice_instance_id' => $instance->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts3.viewer.save', ['voice_instance_id' => $instance->getId()]);
             return $this->responseEnvelopeFactory->success($request, null, 'Viewer settings saved.', 200, [
                 'viewer' => [
                     'enabled' => $viewer->isEnabled(),
@@ -695,7 +696,7 @@ final class CustomerVoiceApiController
             }
             $dto = new Ts6ViewerDto($enabled, $cacheTtlMs, $domainAllowlist);
             $viewer = $this->ts6ViewerService->enableViewer($server, $dto);
-            $this->auditLogger->log($customer, 'voice.ts6.viewer.save', ['voice_instance_id' => $instance->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts6.viewer.save', ['voice_instance_id' => $instance->getId()]);
             return $this->responseEnvelopeFactory->success($request, null, 'Viewer settings saved.', 200, [
                 'viewer' => [
                     'enabled' => $viewer->isEnabled(),
@@ -728,7 +729,7 @@ final class CustomerVoiceApiController
             $replacement = $this->ts3Service->recreate($server);
             $instance->setExternalId((string) $replacement->getId());
             $this->entityManager->flush();
-            $this->auditLogger->log($customer, 'voice.ts3.recreate', [
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts3.recreate', [
                 'voice_instance_id' => $instance->getId(),
                 'old_virtual_server_id' => $server->getId(),
                 'new_virtual_server_id' => $replacement->getId(),
@@ -744,7 +745,7 @@ final class CustomerVoiceApiController
             $replacement = $this->ts6Service->recreate($server);
             $instance->setExternalId((string) $replacement->getId());
             $this->entityManager->flush();
-            $this->auditLogger->log($customer, 'voice.ts6.recreate', [
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts6.recreate', [
                 'voice_instance_id' => $instance->getId(),
                 'old_virtual_server_id' => $server->getId(),
                 'new_virtual_server_id' => $replacement->getId(),
@@ -773,7 +774,7 @@ final class CustomerVoiceApiController
                 return $this->responseEnvelopeFactory->error($request, 'Server not found.', 'voice_server_not_found', 404);
             }
             $job = $this->ts3Service->queueSnapshot($server, $cacheKey);
-            $this->auditLogger->log($customer, 'voice.ts3.snapshot', ['voice_instance_id' => $instance->getId(), 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts3.snapshot', ['voice_instance_id' => $instance->getId(), 'job_id' => $job->getId()]);
             return $this->responseEnvelopeFactory->success($request, $job->getId(), 'Snapshot queued.', 202, ['cache_key' => $cacheKey]);
         }
 
@@ -783,7 +784,7 @@ final class CustomerVoiceApiController
                 return $this->responseEnvelopeFactory->error($request, 'Server not found.', 'voice_server_not_found', 404);
             }
             $job = $this->ts6Service->queueSnapshot($server, $cacheKey);
-            $this->auditLogger->log($customer, 'voice.ts6.snapshot', [
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts6.snapshot', [
                 'voice_instance_id' => $instance->getId(),
                 'virtual_server_id' => $server->getId(),
                 'sid' => $server->getSid(),
@@ -826,7 +827,7 @@ final class CustomerVoiceApiController
         $snapshotContent = self::snapshotText($nestedPayload['snapshot'] ?? (is_array($payload) ? ($payload['snapshot'] ?? null) : null));
 
         if (in_array($status, ['failed', 'error'], true)) {
-            $this->auditLogger->log($customer, 'voice.snapshot.poll.failed', [
+            $this->auditLogger->log(RequestActor::user($request), 'voice.snapshot.poll.failed', [
                 'voice_instance_id' => $instance->getId(),
                 'request_id' => $this->resolveRequestId($request),
                 'cache_key' => $cacheKey,
@@ -846,7 +847,7 @@ final class CustomerVoiceApiController
         }
 
         if ($snapshotContent === null) {
-            $this->auditLogger->log($customer, 'voice.snapshot.poll.failed', [
+            $this->auditLogger->log(RequestActor::user($request), 'voice.snapshot.poll.failed', [
                 'voice_instance_id' => $instance->getId(),
                 'request_id' => $this->resolveRequestId($request),
                 'cache_key' => $cacheKey,
@@ -862,7 +863,7 @@ final class CustomerVoiceApiController
             return $this->responseEnvelopeFactory->error($request, 'Snapshot content empty.', 'voice_snapshot_empty', 500);
         }
 
-        $this->auditLogger->log($customer, 'voice.snapshot.poll.completed', [
+        $this->auditLogger->log(RequestActor::user($request), 'voice.snapshot.poll.completed', [
             'voice_instance_id' => $instance->getId(),
             'request_id' => $this->resolveRequestId($request),
             'cache_key' => $cacheKey,
@@ -920,7 +921,7 @@ final class CustomerVoiceApiController
                 return $this->responseEnvelopeFactory->error($request, 'Server not found.', 'voice_server_not_found', 404);
             }
             $job = $this->ts3Service->queueSnapshotRestore($server, $snapshotContent);
-            $this->auditLogger->log($customer, 'voice.ts3.snapshot.restore', ['voice_instance_id' => $instance->getId(), 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts3.snapshot.restore', ['voice_instance_id' => $instance->getId(), 'job_id' => $job->getId()]);
             $this->entityManager->flush();
             return $this->responseEnvelopeFactory->success($request, $job->getId(), 'Snapshot restore queued.', 202);
         }
@@ -931,7 +932,7 @@ final class CustomerVoiceApiController
                 return $this->responseEnvelopeFactory->error($request, 'Server not found.', 'voice_server_not_found', 404);
             }
             $job = $this->ts6Service->queueSnapshotRestore($server, $snapshotContent);
-            $this->auditLogger->log($customer, 'voice.ts6.snapshot.restore', ['voice_instance_id' => $instance->getId(), 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts6.snapshot.restore', ['voice_instance_id' => $instance->getId(), 'job_id' => $job->getId()]);
             $this->entityManager->flush();
             return $this->responseEnvelopeFactory->success($request, $job->getId(), 'Snapshot restore queued.', 202);
         }
@@ -959,7 +960,7 @@ final class CustomerVoiceApiController
                 return $this->responseEnvelopeFactory->error($request, 'Server not found.', 'voice_server_not_found', 404);
             }
             $job = $this->ts3Service->kickClient($server, $clid, $reason);
-            $this->auditLogger->log($customer, 'voice.ts3.client.kick', ['voice_instance_id' => $instance->getId(), 'clid' => $clid, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts3.client.kick', ['voice_instance_id' => $instance->getId(), 'clid' => $clid, 'job_id' => $job->getId()]);
             return $this->responseEnvelopeFactory->success($request, $job->getId(), 'Kick queued.');
         }
 
@@ -969,7 +970,7 @@ final class CustomerVoiceApiController
                 return $this->responseEnvelopeFactory->error($request, 'Server not found.', 'voice_server_not_found', 404);
             }
             $job = $this->ts6Service->kickClient($server, $clid, $reason);
-            $this->auditLogger->log($customer, 'voice.ts6.client.kick', ['voice_instance_id' => $instance->getId(), 'clid' => $clid, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts6.client.kick', ['voice_instance_id' => $instance->getId(), 'clid' => $clid, 'job_id' => $job->getId()]);
             return $this->responseEnvelopeFactory->success($request, $job->getId(), 'Kick queued.');
         }
 
@@ -999,7 +1000,7 @@ final class CustomerVoiceApiController
                 return $this->responseEnvelopeFactory->error($request, 'Server not found.', 'voice_server_not_found', 404);
             }
             $job = $this->ts3Service->pokeClient($server, $clid, $message);
-            $this->auditLogger->log($customer, 'voice.ts3.client.poke', ['voice_instance_id' => $instance->getId(), 'clid' => $clid, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts3.client.poke', ['voice_instance_id' => $instance->getId(), 'clid' => $clid, 'job_id' => $job->getId()]);
             return $this->responseEnvelopeFactory->success($request, $job->getId(), 'Poke queued.');
         }
 
@@ -1009,7 +1010,7 @@ final class CustomerVoiceApiController
                 return $this->responseEnvelopeFactory->error($request, 'Server not found.', 'voice_server_not_found', 404);
             }
             $job = $this->ts6Service->pokeClient($server, $clid, $message);
-            $this->auditLogger->log($customer, 'voice.ts6.client.poke', ['voice_instance_id' => $instance->getId(), 'clid' => $clid, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts6.client.poke', ['voice_instance_id' => $instance->getId(), 'clid' => $clid, 'job_id' => $job->getId()]);
             return $this->responseEnvelopeFactory->success($request, $job->getId(), 'Poke queued.');
         }
 
@@ -1046,7 +1047,7 @@ final class CustomerVoiceApiController
                 return $this->responseEnvelopeFactory->error($request, 'Server not found.', 'voice_server_not_found', 404);
             }
             $job = $this->ts3Service->addBan($server, $banParams);
-            $this->auditLogger->log($customer, 'voice.ts3.ban.add', ['voice_instance_id' => $instance->getId(), 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts3.ban.add', ['voice_instance_id' => $instance->getId(), 'job_id' => $job->getId()]);
             return $this->responseEnvelopeFactory->success($request, $job->getId(), 'Ban queued.');
         }
 
@@ -1056,7 +1057,7 @@ final class CustomerVoiceApiController
                 return $this->responseEnvelopeFactory->error($request, 'Server not found.', 'voice_server_not_found', 404);
             }
             $job = $this->ts6Service->addBan($server, $banParams);
-            $this->auditLogger->log($customer, 'voice.ts6.ban.add', ['voice_instance_id' => $instance->getId(), 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts6.ban.add', ['voice_instance_id' => $instance->getId(), 'job_id' => $job->getId()]);
             return $this->responseEnvelopeFactory->success($request, $job->getId(), 'Ban queued.');
         }
 
@@ -1081,7 +1082,7 @@ final class CustomerVoiceApiController
                 return $this->responseEnvelopeFactory->error($request, 'Server not found.', 'voice_server_not_found', 404);
             }
             $job = $this->ts3Service->removeBan($server, $banid);
-            $this->auditLogger->log($customer, 'voice.ts3.ban.remove', ['voice_instance_id' => $instance->getId(), 'banid' => $banid, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts3.ban.remove', ['voice_instance_id' => $instance->getId(), 'banid' => $banid, 'job_id' => $job->getId()]);
             return $this->responseEnvelopeFactory->success($request, $job->getId(), 'Ban removal queued.');
         }
 
@@ -1091,7 +1092,7 @@ final class CustomerVoiceApiController
                 return $this->responseEnvelopeFactory->error($request, 'Server not found.', 'voice_server_not_found', 404);
             }
             $job = $this->ts6Service->removeBan($server, $banid);
-            $this->auditLogger->log($customer, 'voice.ts6.ban.remove', ['voice_instance_id' => $instance->getId(), 'banid' => $banid, 'job_id' => $job->getId()]);
+            $this->auditLogger->log(RequestActor::user($request), 'voice.ts6.ban.remove', ['voice_instance_id' => $instance->getId(), 'banid' => $banid, 'job_id' => $job->getId()]);
             return $this->responseEnvelopeFactory->success($request, $job->getId(), 'Ban removal queued.');
         }
 
@@ -1105,7 +1106,7 @@ final class CustomerVoiceApiController
 
     private function requireCustomer(Request $request): User
     {
-        $actor = RequestActor::user($request);
+        $actor = RequestActor::customerTenant($request);
         if (!$actor instanceof User || $actor->getType() !== UserType::Customer) {
             throw new UnauthorizedHttpException('session', $this->translator->trans('error_unauthorized'));
         }

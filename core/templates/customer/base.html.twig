@@ -105,10 +105,11 @@
     moduleMail and customerHasMail  ? { key: 'mail',    label: t('customer_nav_mail', page_locale()),    href: path('customer_mail'),    iconSvg: icon.mail } : null
 ]|filter(v => v) %}
 
-{% set marketplaceVisible = moduleBilling and module_enabled('shop') %}
-{% set shopHistoryVisible = moduleBilling and not marketplaceVisible and customer_has_module('shop') %}
-
 {% set profileUser = current_user() %}
+{% set isSubaccount = profileUser and profileUser.customerSubaccount %}
+{% set showSupport = not isSubaccount or profileUser.hasCustomerSubaccountPermission('tickets.create') %}
+{% set marketplaceVisible = not isSubaccount and moduleBilling and module_enabled('shop') %}
+{% set shopHistoryVisible = not isSubaccount and moduleBilling and not marketplaceVisible and customer_has_module('shop') %}
 {% set profileSummary = profileUser ? {
     name:    profileUser.name ?: profileUser.email,
     email:   profileUser.email,
@@ -121,10 +122,10 @@
         open: true,
         items: [
             { key: 'dashboard', label: t('customer_nav_dashboard', page_locale()), href: path('customer_dashboard'), iconSvg: icon.dashboard },
-            { key: 'contracts', label: 'workspace_contracts'|trans({}, 'panel_modules'), href: path('customer_contracts'), iconSvg: icon.files },
-            moduleBilling ? { key: 'billing', label: 'billing.history'|trans({}, 'billing'), href: path('customer_billing'), iconSvg: icon.shop } : null,
-            { key: 'activity',  label: t('customer_nav_activity', page_locale()),  href: path('customer_activity'),  iconSvg: icon.activity },
-            { key: 'notifications', label: t('notifications', page_locale()),      href: path('customer_notifications'), iconSvg: icon.notifications }
+            not isSubaccount ? { key: 'contracts', label: 'workspace_contracts'|trans({}, 'panel_modules'), href: path('customer_contracts'), iconSvg: icon.files } : null,
+            not isSubaccount and moduleBilling ? { key: 'billing', label: 'billing.history'|trans({}, 'billing'), href: path('customer_billing'), iconSvg: icon.shop } : null,
+            not isSubaccount ? { key: 'activity', label: t('customer_nav_activity', page_locale()), href: path('customer_activity'), iconSvg: icon.activity } : null,
+            not isSubaccount ? { key: 'notifications', label: t('notifications', page_locale()), href: path('customer_notifications'), iconSvg: icon.notifications } : null
         ]|filter(v => v)
     },
     infrastructureItems is not empty ? {
@@ -137,22 +138,23 @@
         open: true,
         items: serviceItems|merge(domainItems|filter(item => item.key == 'mail'))|merge(domainItems|filter(item => item.key != 'mail'))
     } : null,
-    {
+    showSupport ? {
         label: t('customer_nav_group_support', page_locale()),
         open: true,
         items: [
             { key: 'tickets', label: t('customer_nav_tickets', page_locale()), href: path('customer_tickets'), iconSvg: icon.ticket }
         ]
-    },
-    {
+    } : null,
+    not isSubaccount ? {
         label: t('customer_nav_group_account', page_locale()),
-        open: false,
+        open: activeNav == 'subaccounts',
         items: [
             { key: 'profile', label: t('prof_hero_title', page_locale()), href: path('customer_profile'), iconSvg: icon.user },
+            profileUser and profileUser.customer and profileUser.customerAccessEnabled and not profileUser.emailVerificationPending ? { key: 'subaccounts', label: 'subaccounts_title'|trans({}, 'customer_subaccounts'), href: path('customer_subaccounts'), iconSvg: icon.shield } : null,
             { key: 'api-access', label: t('api_access_title', page_locale()), href: path('customer_api_access'), iconSvg: icon.lock }
-        ]
-    },
-    gdprItems is not empty ? {
+        ]|filter(v => v)
+    } : null,
+    not isSubaccount and gdprItems is not empty ? {
         label: t('customer_nav_group_gdpr', page_locale()),
         open: false,
         items: gdprItems|map(item => item|merge({ iconSvg: icon.gdpr }))

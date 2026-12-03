@@ -111,7 +111,7 @@ final class CustomerDomainController
         $job = new Job('webspace.domain.apply', $jobPayload);
         $this->entityManager->persist($job);
 
-        $this->auditLogger->log($customer, 'domain.created', [
+        $this->auditLogger->log(RequestActor::user($request), 'domain.created', [
             'domain_id' => $domainEntity->getId(),
             'webspace_id' => $webspace->getId(),
             'job_id' => $job->getId(),
@@ -138,7 +138,7 @@ final class CustomerDomainController
 
     private function requireCustomer(Request $request): User
     {
-        $actor = RequestActor::user($request);
+        $actor = RequestActor::customerTenant($request);
         if (!$actor instanceof User || $actor->getType() !== UserType::Customer) {
             throw new \Symfony\Component\HttpKernel\Exception\UnauthorizedHttpException('session', $this->translator->trans('error_unauthorized'));
         }

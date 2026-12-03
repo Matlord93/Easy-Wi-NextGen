@@ -59,7 +59,7 @@ final readonly class CustomerProxmoxApiController
 
     private function actor(Request $request): User
     {
-        $actor = RequestActor::user($request);
+        $actor = RequestActor::customerTenant($request);
         if (null === $actor || !$actor->isCustomer() || !$actor->isCustomerAccessEnabled()) {
             throw new AccessDeniedHttpException();
         }

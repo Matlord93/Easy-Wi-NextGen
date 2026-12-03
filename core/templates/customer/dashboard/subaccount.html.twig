@@ -1,0 +1,15 @@
+{% extends 'customer/base.html.twig' %}
+
+{% block content %}
+    <div class="cust-page pm-workspace">
+        <header class="pm-page-head">
+            <div>
+                <h1>{{ t('customer_dashboard_welcome', page_locale()) }} {{ subaccountName }}</h1>
+                <p>{{ t('customer_subaccount_dashboard_description', page_locale()) }}</p>
+            </div>
+            <div class="pm-page-head__actions">
+                <a class="ui-button ui-button--ghost" href="{{ path('customer_security') }}">{{ t('customer_subaccount_dashboard_security', page_locale()) }}</a>
+            </div>
+        </header>
+    </div>
+{% endblock %}

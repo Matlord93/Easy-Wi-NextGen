@@ -18,12 +18,14 @@ use App\Module\Core\Domain\Enum\TicketCategory;
 use App\Module\Core\Domain\Enum\TicketPriority;
 use App\Module\Core\Domain\Enum\TicketStatus;
 use App\Module\Core\Domain\Enum\UserType;
+use App\Module\PanelCustomer\Application\CustomerSubaccountPermission;
 use App\Repository\TicketMessageRepository;
 use App\Repository\TicketRepository;
 use App\Repository\UserRepositoryInterface;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Contracts\Translation\TranslatorInterface;
@@ -103,7 +105,7 @@ final class TicketApiController
             'message_id' => $message->getId(),
             'author_id' => $actor->getId(),
         ]);
-        if ($actor->getType() === UserType::Customer) {
+        if ($actor->isCustomer() || $actor->isCustomerSubaccount()) {
             $this->notificationService->notifyAdmins(
                 sprintf('ticket.created.%s', EntityIdentifier::require($ticket->getId())),
                 $this->translator->trans('ticket_notification_created_title', ['%id%' => $ticket->getId()]),
@@ -134,7 +136,9 @@ final class TicketApiController
     public function addMessage(Request $request, int $id): JsonResponse
     {
         $actor = $this->requireUser($request);
-        $ticket = $this->ticketRepository->find($id);
+        $ticket = $actor->isCustomerSubaccount()
+            ? $this->ticketRepository->findOneBy(['id' => $id, 'customer' => $actor])
+            : $this->ticketRepository->find($id);
         if ($ticket === null) {
             return new JsonResponse(['error' => $this->translator->trans('error_ticket_not_found')], JsonResponse::HTTP_NOT_FOUND);
         }
@@ -162,7 +166,7 @@ final class TicketApiController
                 'message_id' => $messageId,
                 'author_id' => $actor->getId(),
             ]);
-            if ($actor->getType() === UserType::Customer) {
+            if ($actor->isCustomer() || $actor->isCustomerSubaccount()) {
                 $this->notificationService->notifyAdmins(
                     $eventKey,
                     $this->translator->trans('ticket_notification_reply_admin_title', ['%id%' => $ticket->getId()], 'portal'),
@@ -228,7 +232,7 @@ final class TicketApiController
     {
         $actor = $this->requireUser($request);
         $page = ApiReadPage::forToken($request);
-        $ticket = $page !== null
+        $ticket = $page !== null || $actor->isCustomerSubaccount()
             ? $this->ticketRepository->findOneBy(['id' => $id, 'customer' => $actor])
             : $this->ticketRepository->find($id);
         if ($ticket === null) {
@@ -266,6 +270,10 @@ final class TicketApiController
         $actor = RequestActor::user($request);
         if (!$actor instanceof User) {
             throw new \Symfony\Component\HttpKernel\Exception\UnauthorizedHttpException('session', 'Unauthorized.');
+        }
+        if ($actor->isCustomerSubaccount() && (!$actor->isCustomerAccessEnabled()
+            || !$actor->hasCustomerSubaccountPermission(CustomerSubaccountPermission::TicketCreate->value))) {
+            throw new AccessDeniedHttpException($this->translator->trans('error_forbidden'));
         }
 
         return $actor;
@@ -322,7 +330,7 @@ final class TicketApiController
             }
         }
 
-        if ($customer->getType() !== UserType::Customer) {
+        if (!$customer->isCustomer() && !$customer->isCustomerSubaccount()) {
             return new JsonResponse(['error' => $this->translator->trans('error_invalid_customer')], JsonResponse::HTTP_BAD_REQUEST);
         }
 

@@ -5,6 +5,9 @@
 {% block title %}{{ t('customer_databases_tables_title', page_locale()) }}{% endblock %}
 
 {% block content %}
+{% set viewer = current_user() %}
+{% set delegated = viewer and viewer.customerSubaccount %}
+{% set canManage = not delegated or viewer.hasCustomerSubaccountPermission('databases.manage') %}
 <div class="ng-grid" style="gap:1rem;">
     <div class="ng-card">
         <div class="ng-card__header">
@@ -12,7 +15,7 @@
             <p class="ng-card__subtitle">{{ t('customer_databases_tables_intro', page_locale()) }}</p>
         </div>
         <div class="ng-card__body">
-            <a class="ui-button ui-button--ghost ui-button--sm" href="/databases">{{ t('customer_databases_tables_back', page_locale()) }}</a> <a class="ui-button ui-button--primary ui-button--sm" href="/databases/{{ database.id }}/export">{{ t('customer_databases_export_database', page_locale()) }}</a> <a class="ui-button ui-button--primary ui-button--sm" href="/databases/{{ database.id }}/tables/create">{{ t('customer_databases_table_create_button', page_locale()) }}</a>
+            <a class="ui-button ui-button--ghost ui-button--sm" href="/databases">{{ t('customer_databases_tables_back', page_locale()) }}</a> {% if not delegated %}<a class="ui-button ui-button--primary ui-button--sm" href="/databases/{{ database.id }}/export">{{ t('customer_databases_export_database', page_locale()) }}</a>{% endif %} {% if canManage %}<a class="ui-button ui-button--primary ui-button--sm" href="/databases/{{ database.id }}/tables/create">{{ t('customer_databases_table_create_button', page_locale()) }}</a>{% endif %}
             {% if tables is empty %}
                 <div class="cust-empty" style="margin-top:1rem;">{{ t('customer_databases_tables_empty', page_locale()) }}</div>
             {% else %}
@@ -20,16 +23,16 @@
                     <thead><tr><th>{{ t('customer_databases_tables_col_name', page_locale()) }}</th><th>{{ t('customer_databases_tables_col_engine', page_locale()) }}</th><th>{{ t('customer_databases_tables_col_rows', page_locale()) }}</th><th>{{ t('customer_databases_table_actions', page_locale()) }}</th></tr></thead>
                     <tbody>
                     {% for table in tables %}
-                        <tr><td>{{ table.name }}</td><td>{{ table.engine ?? '—' }}</td><td>{{ table.rows ?? '—' }}</td><td><a class='ui-button ui-button--ghost ui-button--sm' href='/databases/{{ database.id }}/tables/{{ table.name }}/structure'>{{ t('customer_databases_table_structure_heading', page_locale()) }}</a> <a class='ui-button ui-button--ghost ui-button--sm' href='/databases/{{ database.id }}/tables/{{ table.name }}/rows'>{{ t('customer_databases_table_rows_heading', page_locale()) }}</a> <a class='ui-button ui-button--ghost ui-button--sm' href='/databases/{{ database.id }}/tables/{{ table.name }}/export'>{{ t('customer_databases_export_table', page_locale()) }}</a></td></tr>
+                        <tr><td>{{ table.name }}</td><td>{{ table.engine ?? '—' }}</td><td>{{ table.rows ?? '—' }}</td><td><a class='ui-button ui-button--ghost ui-button--sm' href='/databases/{{ database.id }}/tables/{{ table.name }}/structure'>{{ t('customer_databases_table_structure_heading', page_locale()) }}</a> <a class='ui-button ui-button--ghost ui-button--sm' href='/databases/{{ database.id }}/tables/{{ table.name }}/rows'>{{ t('customer_databases_table_rows_heading', page_locale()) }}</a> {% if not delegated %}<a class='ui-button ui-button--ghost ui-button--sm' href='/databases/{{ database.id }}/tables/{{ table.name }}/export'>{{ t('customer_databases_export_table', page_locale()) }}</a>{% endif %}</td></tr>
                     {% endfor %}
                     </tbody>
                 </table>
             {% endif %}
-<form method="post" action="/databases/{{ database.id }}/import" enctype="multipart/form-data" style="margin-top:1rem;display:flex;gap:.5rem;align-items:center;">
+{% if not delegated %}<form method="post" action="/databases/{{ database.id }}/import" enctype="multipart/form-data" style="margin-top:1rem;display:flex;gap:.5rem;align-items:center;">
 <input type="file" name="sql_file" accept=".sql" required>
 <button class="ui-button ui-button--primary ui-button--sm" type="submit">{{ t('customer_databases_import_database', page_locale()) }}</button>
 <span style="font-size:12px;color:var(--ng-text-muted);">{{ t('customer_databases_import_limit_hint', page_locale()) }}</span>
-</form>
+</form>{% endif %}
 
         </div>
     </div>

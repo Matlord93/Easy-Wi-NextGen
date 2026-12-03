@@ -9,7 +9,7 @@
 
     {# ── Hero / KPI card ── #}
     <header class="pm-page-head"><div><h1>{{ t('customer_security_hero_title',locale) }}</h1><p>{{ t('customer_security_hero_intro',locale) }}</p></div><div class="pm-page-head__actions"></div></header>
-{% if current_user().type.value|default('') != 'admin_staff' %}
+{% if current_user().type.value|default('') not in ['admin_staff', 'customer_subaccount'] %}
     {% include 'customer/profile/_nav.html.twig' with {accountNav:'security'} %}
 {% endif %}
 <div class="pm-stats">

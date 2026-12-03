@@ -32,7 +32,7 @@ final class PortalAccessPolicy
         }
 
         if ($this->isCustomerPath($path)) {
-            return $actor->getType() === UserType::Customer;
+            return $actor->getType() === UserType::Customer || $actor->isCustomerSubaccount();
         }
 
         return true;

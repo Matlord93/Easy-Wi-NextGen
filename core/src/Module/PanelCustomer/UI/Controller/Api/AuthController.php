@@ -114,7 +114,7 @@ final class AuthController
         if ($user->isEmailVerificationPending()) {
             return new JsonResponse(['error' => $this->translator->trans('registration_email_pending', [], 'portal'), 'code' => 'EMAIL_VERIFICATION_REQUIRED'], JsonResponse::HTTP_FORBIDDEN);
         }
-        if ($user->getType() === UserType::AdminStaff) {
+        if ($user->getType() === UserType::AdminStaff || $user->isCustomerSubaccount()) {
             $this->auditLogger->log($user, 'auth.login_failed', [
                 'channel' => 'auth',
                 'ip_address' => $ipAddress,
@@ -125,7 +125,10 @@ final class AuthController
             $this->entityManager->flush();
 
             return new JsonResponse([
-                'error' => $this->translator->trans('admin_staff_browser_login_required', domain: 'portal'),
+                'error' => $this->translator->trans(
+                    $user->isCustomerSubaccount() ? 'customer_subaccount_browser_login_required' : 'admin_staff_browser_login_required',
+                    domain: 'portal',
+                ),
                 'code' => 'BROWSER_LOGIN_REQUIRED',
             ], JsonResponse::HTTP_FORBIDDEN, ['Cache-Control' => 'private, no-store']);
         }

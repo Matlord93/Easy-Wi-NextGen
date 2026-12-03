@@ -122,7 +122,7 @@ final class CustomerDatabaseController
             $this->entityManager->persist($job);
         }
 
-        $this->auditLogger->log($customer, 'database.created', [
+        $this->auditLogger->log(RequestActor::user($request), 'database.created', [
             'database_id' => $database->getId(),
             'customer_id' => $database->getCustomer()->getId(),
             'engine' => $database->getEngine(),
@@ -154,7 +154,8 @@ final class CustomerDatabaseController
             return new Response($this->translator->trans('customer_databases_delete_system_forbidden'), Response::HTTP_FORBIDDEN);
         }
 
-        $credentialJob = $this->findLatestSuccessfulCredentialJob($database);
+        $credentialJob = RequestActor::user($request)?->isCustomerSubaccount() === true
+            ? null : $this->findLatestSuccessfulCredentialJob($database);
         $credentialAvailable = $credentialJob instanceof Job && is_array($database->getEncryptedOneTimeCredential());
 
         return new Response($this->twig->render('customer/databases/details.html.twig', [
@@ -185,7 +186,7 @@ final class CustomerDatabaseController
         $database->setLastError(null, null);
         $this->entityManager->persist($job);
 
-        $this->auditLogger->log($customer, 'database.deleted', [
+        $this->auditLogger->log(RequestActor::user($request), 'database.deleted', [
             'database_id' => $database->getId(),
             'name' => $database->getName(),
             'username' => $database->getUsername(),
@@ -214,7 +215,7 @@ final class CustomerDatabaseController
         $database->setLastError(null, null);
         $this->entityManager->persist($job);
 
-        $this->auditLogger->log($customer, 'database.password_reset', [
+        $this->auditLogger->log(RequestActor::user($request), 'database.password_reset', [
             'database_id' => $database->getId(),
             'name' => $database->getName(),
             'username' => $database->getUsername(),
@@ -529,7 +530,7 @@ final class CustomerDatabaseController
 
     private function requireCustomer(Request $request): User
     {
-        $actor = RequestActor::user($request);
+        $actor = RequestActor::customerTenant($request);
         if (!$actor instanceof User || $actor->getType() !== UserType::Customer) {
             throw new \Symfony\Component\HttpKernel\Exception\UnauthorizedHttpException('session', $this->translator->trans('error_unauthorized'));
         }

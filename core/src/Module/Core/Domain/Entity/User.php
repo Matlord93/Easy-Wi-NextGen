@@ -23,6 +23,7 @@ use Symfony\Component\Security\Core\User\UserInterface;
 #[ORM\UniqueConstraint(name: 'uniq_users_email', columns: ['email'])]
 #[ORM\Index(name: 'idx_users_email_verification_token', columns: ['email_verification_token_hash'])]
 #[ORM\Index(name: 'idx_users_reseller', columns: ['reseller_id'])]
+#[ORM\Index(name: 'idx_users_customer_owner', columns: ['customer_owner_id'])]
 class User implements UserInterface, PasswordAuthenticatedUserInterface
 {
     use TestSettableIdTrait;
@@ -83,6 +84,14 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
     #[ORM\JoinColumn(name: 'reseller_id', referencedColumnName: 'id', nullable: true, onDelete: 'SET NULL')]
     private ?self $resellerOwner = null;
 
+    #[ORM\ManyToOne(targetEntity: self::class)]
+    #[ORM\JoinColumn(name: 'customer_owner_id', referencedColumnName: 'id', nullable: true, onDelete: 'SET NULL')]
+    private ?self $customerOwner = null;
+
+    /** @var list<string>|null */
+    #[ORM\Column(type: 'json', nullable: true)]
+    private ?array $customerSubaccountPermissions = null;
+
     #[ORM\Column(options: ['default' => 0])]
     private int $databaseLimit = 0;
 
@@ -106,11 +115,25 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
     #[ORM\Column(options: ['default' => 1])]
     private int $credentialsVersion = 1;
 
-    public function __construct(string $email, UserType $type)
+    public function __construct(string $email, UserType $type, ?self $customerOwner = null)
     {
+        if ($type === UserType::CustomerSubaccount) {
+            if ($customerOwner === null || !$customerOwner->isCustomer()) {
+                throw new \InvalidArgumentException('A subaccount requires a primary customer.');
+            }
+        } elseif ($customerOwner !== null) {
+            throw new \InvalidArgumentException('Only a subaccount can have a customer owner.');
+        }
+
         $this->email = strtolower($email);
         $this->type = $type->value;
         $this->createdAt = new \DateTimeImmutable();
+        $this->customerOwner = $customerOwner;
+    }
+
+    public static function createCustomerSubaccount(string $email, self $owner): self
+    {
+        return new self($email, UserType::CustomerSubaccount, $owner);
     }
 
     public function getId(): ?int
@@ -167,6 +190,9 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
         if ($this->type === $type->value) {
             return;
         }
+        if ($this->isCustomerSubaccount() || $type === UserType::CustomerSubaccount) {
+            throw new \InvalidArgumentException('A subaccount cannot change its account type.');
+        }
 
         $this->type = $type->value;
         $this->bumpCredentialsVersion();
@@ -183,6 +209,7 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
             UserType::Reseller => ['ROLE_RESELLER', 'ROLE_USER'],
             UserType::ShopStaff => ['ROLE_SHOP_STAFF'],
             UserType::Customer => ['ROLE_USER'],
+            UserType::CustomerSubaccount => $this->isCustomerAccessEnabled() ? ['ROLE_USER', 'ROLE_CUSTOMER_SUBACCOUNT'] : [],
         };
 
         if ($this->isMemberAccessEnabled() && !$this->isAdmin()) {
@@ -198,7 +225,7 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
 
     public function isMemberAccessEnabled(): bool
     {
-        return $this->memberAccessEnabled && !in_array($this->getType(), [UserType::ShopStaff, UserType::AdminStaff], true);
+        return $this->memberAccessEnabled && !in_array($this->getType(), [UserType::ShopStaff, UserType::AdminStaff, UserType::CustomerSubaccount], true);
     }
 
     public function setMemberAccessEnabled(bool $memberAccessEnabled): void
@@ -208,11 +235,26 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
 
     public function isCustomerAccessEnabled(): bool
     {
+        if ($this->isCustomerSubaccount()) {
+            return $this->isCustomerSubaccountEnabled()
+                && !$this->isEmailVerificationPending()
+                && $this->customerOwner !== null
+                && $this->customerOwner->isCustomer()
+                && $this->customerOwner->isCustomerAccessEnabled()
+                && !$this->customerOwner->isEmailVerificationPending();
+        }
+
         return $this->customerAccessEnabled && !in_array($this->getType(), [UserType::ShopStaff, UserType::AdminStaff], true);
     }
 
     public function setCustomerAccessEnabled(bool $customerAccessEnabled): void
     {
+        if ($this->isCustomerSubaccount()) {
+            $this->setCustomerSubaccountEnabled($customerAccessEnabled);
+
+            return;
+        }
+
         $this->customerAccessEnabled = $customerAccessEnabled;
     }
 
@@ -233,6 +275,58 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
     public function isCustomer(): bool
     {
         return $this->getType() === UserType::Customer;
+    }
+
+    public function isCustomerSubaccount(): bool
+    {
+        return $this->getType() === UserType::CustomerSubaccount;
+    }
+
+    public function getCustomerOwner(): ?self
+    {
+        return $this->customerOwner;
+    }
+
+    public function getEffectiveCustomer(): self
+    {
+        return $this->customerOwner ?? $this;
+    }
+
+    public function isCustomerSubaccountEnabled(): bool
+    {
+        return $this->isCustomerSubaccount() && $this->customerAccessEnabled;
+    }
+
+    public function setCustomerSubaccountEnabled(bool $enabled): void
+    {
+        if (!$this->isCustomerSubaccount()) {
+            throw new \InvalidArgumentException('Only a subaccount can be enabled as a delegated account.');
+        }
+        if ($this->customerAccessEnabled !== $enabled) {
+            $this->customerAccessEnabled = $enabled;
+            $this->bumpCredentialsVersion();
+        }
+    }
+
+    /** @return list<string> */
+    public function getCustomerSubaccountPermissions(): array
+    {
+        return $this->customerSubaccountPermissions ?? [];
+    }
+
+    /** @param list<string> $permissions */
+    public function setCustomerSubaccountPermissions(array $permissions): void
+    {
+        if (!$this->isCustomerSubaccount()) {
+            throw new \InvalidArgumentException('Only a subaccount can have delegated customer permissions.');
+        }
+        $this->customerSubaccountPermissions = $permissions;
+    }
+
+    public function hasCustomerSubaccountPermission(string $permission): bool
+    {
+        return $this->isCustomerSubaccount()
+            && in_array($permission, $this->getCustomerSubaccountPermissions(), true);
     }
 
     public function getName(): ?string
@@ -412,7 +506,8 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
     public function anonymize(string $email, string $passwordHash): void
     {
         $this->email = strtolower($email);
-        $this->passwordHash = $passwordHash;
+        $this->setPasswordHash($passwordHash);
+        $this->setCustomerAccessEnabled(false);
         $this->name = null;
         $this->emailVerifiedAt = null;
         $this->emailVerificationTokenHash = null;

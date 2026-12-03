@@ -15,6 +15,7 @@ use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Enum\ShopProductKind;
 use App\Module\Nodes\Application\VmGuestAgentReport;
 use App\Module\Nodes\Domain\Entity\KvmGuestAssignment;
+use App\Module\PanelCustomer\Application\CustomerSubaccountPermission;
 use Doctrine\ORM\EntityManagerInterface;
 
 /**
@@ -29,7 +30,8 @@ use Doctrine\ORM\EntityManagerInterface;
  */
 final readonly class CustomerKvmService
 {
-    public const ACTIONS = ['vm.start', 'vm.shutdown', 'vm.stop', 'vm.reboot', 'vm.cloud_init', 'vm.boot_order', 'vm.agent_status', 'vm.root_password', 'vm.address_switch', 'vm.reinstall', 'snapshot.create', 'snapshot.revert', 'snapshot.delete', 'backup.create', 'backup.restore', 'backup.delete'];
+    public const POWER_ACTIONS = ['vm.start', 'vm.shutdown', 'vm.stop', 'vm.reboot'];
+    public const ACTIONS = [...self::POWER_ACTIONS, 'vm.cloud_init', 'vm.boot_order', 'vm.agent_status', 'vm.root_password', 'vm.address_switch', 'vm.reinstall', 'snapshot.create', 'snapshot.revert', 'snapshot.delete', 'backup.create', 'backup.restore', 'backup.delete'];
 
     /**
      * Symfony constructs this autowired service.
@@ -115,11 +117,17 @@ final readonly class CustomerKvmService
 
     public function submit(KvmGuestAssignment $assignment, User $actor, string $action, array $input, ?string $installPasswordHash = null): AgentJob
     {
-        $this->assertOwner($assignment, $actor);
         if (!in_array($action, self::ACTIONS, true)) {
             throw new \InvalidArgumentException('kvm.customer_forbidden');
         }
-        $guest = $this->guest($assignment, $actor);
+        $customer = $actor->getEffectiveCustomer();
+        $this->assertOwner($assignment, $customer);
+        if ($actor->isCustomerSubaccount() && (!in_array($action, self::POWER_ACTIONS, true)
+            || !$actor->isCustomerAccessEnabled()
+            || !$actor->hasCustomerSubaccountPermission(CustomerSubaccountPermission::VirtualizationPower->value))) {
+            throw new \InvalidArgumentException('kvm.customer_forbidden');
+        }
+        $guest = $this->guest($assignment, $customer);
         if ($guest === null) {
             throw new \InvalidArgumentException('kvm.customer_unavailable');
         }
@@ -182,9 +190,9 @@ final readonly class CustomerKvmService
             }
         }
 
-        return $this->lock->run($assignment->getNode(), function () use ($assignment, $actor, $action, $payload): AgentJob {
+        return $this->lock->run($assignment->getNode(), function () use ($assignment, $actor, $customer, $action, $payload): AgentJob {
             $owner = filter_var($this->em->getConnection()->fetchOne('SELECT customer_id FROM kvm_guest_assignments WHERE id = ?', [$assignment->getId()]), FILTER_VALIDATE_INT);
-            if ($owner === false || (string) $owner !== (string) $actor->getId()) {
+            if ($owner === false || (string) $owner !== (string) $customer->getId()) {
                 throw new \InvalidArgumentException('kvm.customer_forbidden');
             }
             $job = $this->kvm->submit($assignment->getNode(), $action, $payload);
@@ -196,7 +204,7 @@ final readonly class CustomerKvmService
     }
 
     /** @return list<array{id: string, action: string, status: string, created_at: string, restore_error: ?string}> */
-    public function recent(KvmGuestAssignment $assignment, User $actor): array
+    public function recent(KvmGuestAssignment $assignment, User $actor, bool $powerOnly = false): array
     {
         $this->assertOwner($assignment, $actor);
         $rows = EntityQueryResult::all($this->em->getRepository(AgentJob::class)->createQueryBuilder('j')
@@ -207,7 +215,7 @@ final readonly class CustomerKvmService
         foreach ($rows as $job) {
             $payload = JsonMap::strings($job->getPayload());
             $action = $payload['action'] ?? '';
-            if ($this->ownsJob($assignment, $job)) {
+            if ((!$powerOnly || in_array($action, self::POWER_ACTIONS, true)) && $this->ownsJob($assignment, $job)) {
                 $restoreError = 'backup.restore' === $action && AgentJobStatus::Failed === $job->getStatus()
                     ? match ($job->getErrorText()) {
                         'VM must be shut off for this operation' => 'kvm.customer_stopped',

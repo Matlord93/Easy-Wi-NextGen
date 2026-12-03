@@ -233,7 +233,7 @@ final class CustomerInstanceAddonsApiController
 
         $jobPayload += $this->buildCs2MetamodGameInfoPatchPayload($instance, $addon, $action);
 
-        $message = new InstanceActionMessage(sprintf('instance.addon.%s', $action), EntityIdentifier::require($customer->getId()), EntityIdentifier::require($instance->getId()), $jobPayload);
+        $message = new InstanceActionMessage(sprintf('instance.addon.%s', $action), EntityIdentifier::require(RequestActor::user($request)?->getId()), EntityIdentifier::require($instance->getId()), $jobPayload);
 
         $result = $this->dispatch($message);
         if (($result['conflict'] ?? null) === true) {
@@ -287,7 +287,7 @@ final class CustomerInstanceAddonsApiController
 
     private function requireCustomer(Request $request): User
     {
-        $actor = RequestActor::user($request);
+        $actor = RequestActor::customerTenant($request);
         if (!$actor instanceof User || (!$actor->isAdmin() && $actor->getType() !== UserType::Customer)) {
             throw new UnauthorizedHttpException('session', 'Unauthorized.');
         }

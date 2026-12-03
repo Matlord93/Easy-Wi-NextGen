@@ -30,7 +30,7 @@ final readonly class RentalResourceAccessSubscriber implements EventSubscriberIn
     public function check(ControllerEvent $event): void
     {
         $request = $event->getRequest();
-        $actor = RequestActor::user($request);
+        $actor = RequestActor::customerTenant($request);
         if (!$event->isMainRequest() || $request->isMethodSafe() || null === $actor || !$actor->isCustomer()) {
             return;
         }

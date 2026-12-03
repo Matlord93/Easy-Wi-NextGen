@@ -314,7 +314,7 @@ final class CustomerInstanceFileApiController
             return $this->handleActionError($request, 'content_save', EntityIdentifier::require($customer->getId()), EntityIdentifier::require($instance->getId()), $path, $exception);
         }
 
-        $this->auditLogger->log($customer, 'instance.files.saved', [
+        $this->auditLogger->log(RequestActor::user($request), 'instance.files.saved', [
             'instance_id' => $instance->getId(),
             'node_id' => $instance->getNode()->getId(),
             'path' => $path,
@@ -392,7 +392,7 @@ final class CustomerInstanceFileApiController
             ]);
         }
 
-        $this->auditLogger->log($customer, 'instance.files.uploaded', [
+        $this->auditLogger->log(RequestActor::user($request), 'instance.files.uploaded', [
             'instance_id' => $instance->getId(),
             'node_id' => $instance->getNode()->getId(),
             'path' => $path,
@@ -454,7 +454,7 @@ final class CustomerInstanceFileApiController
             ]);
         }
 
-        $this->auditLogger->log($customer, 'instance.files.saved', [
+        $this->auditLogger->log(RequestActor::user($request), 'instance.files.saved', [
             'instance_id' => $instance->getId(),
             'node_id' => $instance->getNode()->getId(),
             'path' => $path,
@@ -494,7 +494,7 @@ final class CustomerInstanceFileApiController
             ]);
         }
 
-        $this->auditLogger->log($customer, 'instance.files.mkdir', [
+        $this->auditLogger->log(RequestActor::user($request), 'instance.files.mkdir', [
             'instance_id' => $instance->getId(),
             'node_id' => $instance->getNode()->getId(),
             'path' => $path,
@@ -539,7 +539,7 @@ final class CustomerInstanceFileApiController
             ]);
         }
 
-        $this->auditLogger->log($customer, 'instance.files.rename', [
+        $this->auditLogger->log(RequestActor::user($request), 'instance.files.rename', [
             'instance_id' => $instance->getId(),
             'node_id' => $instance->getNode()->getId(),
             'path' => $path,
@@ -584,7 +584,7 @@ final class CustomerInstanceFileApiController
             ]);
         }
 
-        $this->auditLogger->log($customer, 'instance.files.delete', [
+        $this->auditLogger->log(RequestActor::user($request), 'instance.files.delete', [
             'instance_id' => $instance->getId(),
             'node_id' => $instance->getNode()->getId(),
             'path' => $path,
@@ -627,7 +627,7 @@ final class CustomerInstanceFileApiController
             ]);
         }
 
-        $this->auditLogger->log($customer, 'instance.files.chmod', [
+        $this->auditLogger->log(RequestActor::user($request), 'instance.files.chmod', [
             'instance_id' => $instance->getId(),
             'node_id' => $instance->getNode()->getId(),
             'path' => $path,
@@ -678,7 +678,7 @@ final class CustomerInstanceFileApiController
             ]);
         }
 
-        $this->auditLogger->log($customer, 'instance.files.extract', [
+        $this->auditLogger->log(RequestActor::user($request), 'instance.files.extract', [
             'instance_id' => $instance->getId(),
             'node_id' => $instance->getNode()->getId(),
             'path' => $path,
@@ -691,7 +691,7 @@ final class CustomerInstanceFileApiController
 
     private function requireCustomer(Request $request): User
     {
-        $actor = RequestActor::user($request);
+        $actor = RequestActor::customerTenant($request);
         if (
             !$actor instanceof User
             || (!$actor->isAdmin() && $actor->getType() !== UserType::Customer)

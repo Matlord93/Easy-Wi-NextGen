@@ -1,3 +1,4 @@
+{% set viewer = current_user() %}
 <div
     id="gameserver-settings"
     class="cust-page"
@@ -10,9 +11,11 @@
     data-url-health="{{ path('customer_instance_settings_api_health', {id: instance.id}) }}"
     data-url-automation="{{ path('customer_instance_settings_api_automation_update', {id: instance.id}) }}"
     data-url-slots="{{ path('customer_instance_slots_update', {id: instance.id}) }}"
+    {% if viewer and not viewer.customerSubaccount %}
     data-url-access-health="{{ path('instances_access_health', {id: instance.id}) }}"
     data-url-access-reveal="{{ path('instances_access_reveal', {id: instance.id}) }}"
     data-url-access-reset="{{ path('instances_access_reset', {id: instance.id}) }}"
+    {% endif %}
     data-i18n="{{ {
         'catalogLoading': 'mc.loading'|trans({}, 'minecraft'),
         'latestStableBuild': t('minecraft_latest_build', page_locale()),

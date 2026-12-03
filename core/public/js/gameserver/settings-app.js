@@ -18,7 +18,6 @@
         'urlConfigCreate',
         'urlHealth',
         'urlAutomation',
-        'urlAccessHealth',
     ]);
 
     const errorPanel = document.getElementById('gs-settings-error');
@@ -446,7 +445,7 @@
         }
 
         if (event.target.id === 'gs-access-reveal') {
-            if (!accessRevealBtn) {
+            if (!accessRevealBtn || !mount.dataset.urlAccessReveal) {
                 return;
             }
             accessRevealBtn.disabled = true;

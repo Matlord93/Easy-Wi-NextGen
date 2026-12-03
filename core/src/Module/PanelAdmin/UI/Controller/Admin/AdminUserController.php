@@ -46,7 +46,8 @@ final class AdminUserController
         }
 
         $type = UserType::tryFrom($typeValue) ?? UserType::Customer;
-        if ($type === UserType::AdminStaff || ($type === UserType::Superadmin && $actor->getType() !== UserType::Superadmin)) {
+        if (in_array($type, [UserType::AdminStaff, UserType::CustomerSubaccount], true)
+            || ($type === UserType::Superadmin && $actor->getType() !== UserType::Superadmin)) {
             return new JsonResponse(['error' => 'Forbidden.'], JsonResponse::HTTP_FORBIDDEN);
         }
 

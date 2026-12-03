@@ -159,6 +159,7 @@
                     <select id="user-type-filter" class="form-input" onchange="filterUsers()">
                         <option value="">{{ t('admin_users_filter_all_types', locale) }}</option>
                         <option value="customer">{{ t('user_type_customer', locale) }}</option>
+                        <option value="customer_subaccount">{{ t('user_type_customer_subaccount', locale) }}</option>
                         <option value="reseller">{{ t('user_type_reseller', locale) }}</option>
                         <option value="shop_staff">{{ t('user_type_shop_staff', locale) }}</option>
                         <option value="admin_staff">{{ t('user_type_admin_staff', locale) }}</option>
@@ -201,6 +202,8 @@
                                     {% endif %}
                                 {% elseif user.type == 'admin_staff' %}
                                     <span class="ui-badge ui-badge--neutral">{{ t('user_type_admin_staff', locale) }}</span>
+                                {% elseif user.type == 'customer_subaccount' %}
+                                    <span class="ui-badge ui-badge--neutral">{{ t('user_type_customer_subaccount', locale) }}</span>
                                 {% else %}
                                     <span class="ui-badge ui-badge--neutral">{{ user.type }}</span>
                                 {% endif %}
@@ -213,12 +216,15 @@
                                     {% else %}
                                         <span class="ui-badge ui-badge--warning" style="font-size:10px;">{{ t('user_no_ssh_key', locale) }}</span>
                                     {% endif %}
+                                {% elseif user.type == 'customer_subaccount' %}
+                                    <span class="ui-badge {{ user.customer_access_enabled ? 'ui-badge--success' : 'ui-badge--neutral' }}">{{ t(user.customer_access_enabled ? 'enabled' : 'disabled', locale) }}</span>
                                 {% else %}
                                     {{ t('portal_language', locale) }}: <strong>{{ user.portal_language|upper }}</strong>
                                 {% endif %}
                             </td>
                             {% if canManageUsers %}
                             <td>
+                                {% if user.type != 'customer_subaccount' %}
                                 <details class="ng-overflow">
                                     <summary class="ng-overflow__trigger">
                                         <span class="ng-overflow__dots"></span>
@@ -302,6 +308,7 @@
                                         </form>
                                     </div>
                                 </details>
+                                {% endif %}
                             </td>
                             {% endif %}
                         </tr>

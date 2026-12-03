@@ -1,4 +1,6 @@
 {% set locale = page_locale() %}
+{% set viewer = current_user() %}
+{% set ownerAccess = viewer and not viewer.customerSubaccount %}
     {% set fileI18n = {
         accessUnavailable: t('customer_instance_files_access_unavailable', locale),
         missingMountData: t('customer_instance_files_missing_mount_data', locale),
@@ -49,9 +51,11 @@
          data-files-rename-url="{{ path('customer_instance_files_api_rename', {id: instance.id}) }}"
          data-files-delete-url="{{ path('customer_instance_files_api_delete', {id: instance.id}) }}"
          data-files-content-url="{{ path('customer_instance_files_api_content', {id: instance.id}) }}"
+         {% if ownerAccess %}
          data-url-access-health="{{ path('instances_access_health', {id: instance.id}) }}"
          data-url-access-reveal="{{ path('instances_access_reveal', {id: instance.id}) }}"
          data-url-access-reset="{{ path('instances_access_reset', {id: instance.id}) }}"
+         {% endif %}
          data-i18n="{{ fileI18n|json_encode|e('html_attr') }}">
 
                 {# ─── Fehleranzeige ─── #}
@@ -68,6 +72,7 @@
                 {# ─── Breadcrumbs ─── #}
                 <div style="margin-top:.75rem;font-size:.8rem;color:var(--ng-text-muted)" id="gf-breadcrumbs"></div>
 
+                {% if ownerAccess %}
                 {# ─── SFTP + Hinweis ─── #}
                 <div class="cust-grid-2" style="margin-top:1rem">
                     <div class="cust-panel">
@@ -93,6 +98,7 @@
                         </div>
                     </div>
                 </div>
+                {% endif %}
 
                 {# ─── Dateiliste ─── #}
                 <div class="cust-ws-table-wrap" style="margin-top:1rem">
@@ -134,6 +140,7 @@
         </div>
     </div>
 
+    {% if ownerAccess %}
     {# ─── Passwort-Modal ─── #}
     <div id="gf-password-modal" class="hidden fixed inset-0 z-50 items-center justify-center bg-slate-950/70 p-4">
         <div class="w-full max-w-lg rounded-lg border border-slate-700 bg-slate-900 p-4 shadow-xl">
@@ -158,6 +165,7 @@
             </div>
         </div>
     </div>
+    {% endif %}
 
     {# ─── Toast ─── #}
     <div id="gameserver-files-toast" class="hidden fixed bottom-4 right-4 z-50 rounded-lg border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-800 shadow-xl"></div>
