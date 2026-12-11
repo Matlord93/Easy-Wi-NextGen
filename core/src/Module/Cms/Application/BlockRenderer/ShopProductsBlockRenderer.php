@@ -43,6 +43,9 @@ final readonly class ShopProductsBlockRenderer implements BlockRendererInterface
         }
         /** @var list<ShopProduct> $products */
         $products = $query->getQuery()->getResult();
+        if ($products === [] && ($payload['hide_empty'] ?? false) === true) {
+            return '';
+        }
 
         return $this->twig->render('public/shop/block.html.twig', ['products' => $products, 'currency' => $this->payments->publicSettings()['currency']]);
     }

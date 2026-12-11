@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace App\Module\PanelCustomer\UI\Controller\Public;
 
+use App\Infrastructure\Http\RequestActor;
+use App\Module\Cms\Application\CmsSettingsProvider;
 use App\Module\Cms\Application\CmsSiteResolver;
+use App\Module\Cms\Application\ThemeResolver;
 use App\Module\Core\Application\ChangelogFetcher;
 use App\Module\Core\Application\ChangelogNotes;
+use App\Module\Core\Application\ModuleRegistry;
 use App\Module\Core\Application\PanelChangelog;
 use App\Module\Core\Domain\Entity\ChangelogEntry;
 use App\Module\Core\Update\ReleaseVersion;
@@ -30,6 +34,9 @@ final class PublicChangelogController
         private readonly ChangelogFetcher $changelogFetcher,
         private readonly PanelChangelog $panelChangelog,
         private readonly CmsSiteResolver $siteResolver,
+        private readonly ThemeResolver $themeResolver,
+        private readonly CmsSettingsProvider $cmsSettings,
+        private readonly ModuleRegistry $modules,
         #[Autowire(service: 'limiter.public_changelog')]
         private readonly RateLimiterFactory $changelogLimiter,
         private readonly Environment $twig,
@@ -91,12 +98,24 @@ final class PublicChangelogController
             return $rightDate->getTimestamp() <=> $leftDate->getTimestamp();
         });
 
+        $cmsEnabled = $this->modules->isEnabled('cms');
         $response = new Response($this->twig->render('public/changelog/index.html.twig', [
             'entries' => $entries,
             'repository' => $bundled === [] && $releaseEntries !== [] ? $this->changelogFetcher->getRepository() : null,
-            'activeNav' => 'changelog',
+            'active_theme' => $cmsEnabled ? $this->themeResolver->resolveThemeKey($site) : 'minimal',
+            'cms_navigation' => $cmsEnabled ? $this->cmsSettings->getNavigationLinks($site) : [],
+            'cms_footer_links' => $cmsEnabled ? $this->cmsSettings->getFooterLinks($site) : [],
+            'cms_branding' => $cmsEnabled ? $this->cmsSettings->getBranding($site) + ['name' => $site->getName()] : [],
         ]));
 
+        if (RequestActor::user($request) !== null) {
+            $response->headers->set('Cache-Control', 'private, no-store');
+
+            return $response;
+        }
+
+        // The layout renders locale and consent state from the request cookies.
+        $response->setVary(['Cookie', 'Authorization'], false);
         $response->setPublic();
         $response->setMaxAge(60);
         $response->headers->addCacheControlDirective('s-maxage', '60');

@@ -13,8 +13,10 @@ use App\Module\Core\Application\EncryptionServiceInterface;
 use App\Module\Core\Domain\Entity\AppSetting;
 use App\Module\Core\Domain\Entity\CmsPage;
 use App\Module\Core\Domain\Entity\CmsSiteSettings;
+use App\Module\Core\Domain\Entity\ModuleSetting;
 use App\Module\Core\Domain\Entity\Site;
 use App\Module\Core\Domain\Entity\User;
+use App\Module\Core\Domain\Enum\ModuleKey;
 use App\Module\Core\Domain\Enum\UserType;
 use App\Module\PanelAdmin\Application\AdminSshKeyService;
 use Doctrine\Common\EventManager;
@@ -29,7 +31,10 @@ use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
+use Symfony\Component\Process\Exception\LogicException as ProcessLogicException;
+use Symfony\Component\Process\Exception\RuntimeException as ProcessRuntimeException;
 use Symfony\Component\Process\PhpExecutableFinder;
+use Symfony\Component\Process\Process;
 
 /**
  * @psalm-type InstallConnection = array{driver?: 'pdo_mysql', host?: string, port?: int, user?: string, password?: string, dbname?: string, charset?: string, serverVersion?: string}
@@ -488,19 +493,24 @@ final class InstallerService
         return $this->configProvider->getConfigPath();
     }
 
-    public function runMigrations(EntityManagerInterface $entityManager): void
+    /** @param (\Closure(string, ?string): void)|null $progress */
+    public function runMigrations(EntityManagerInterface $entityManager, ?\Closure $progress = null): void
     {
+        $progress?->__invoke('database', null);
         $this->waitForDatabaseReady($entityManager->getConnection());
 
         $phpExecutable = $this->resolvePhpExecutableForMigrations();
 
+        $progress?->__invoke('migrations', null);
         $result = $this->runInstallerCommand([
             $phpExecutable,
             'bin/console',
             'doctrine:migrations:migrate',
             '--no-interaction',
             '--allow-no-migration',
-        ]);
+            '--no-debug',
+            ...($progress === null ? [] : ['--no-ansi', '-v']),
+        ], $progress);
 
         $useSchemaSyncFallback = false;
         if ($result['exitCode'] !== 0) {
@@ -520,6 +530,7 @@ final class InstallerService
             $useSchemaSyncFallback = true;
         }
 
+        $progress?->__invoke('schema', null);
         $this->ensureRuntimeRepairTablesExist($entityManager->getConnection());
         if ($useSchemaSyncFallback || !$this->tableExists($entityManager->getConnection(), 'sites')) {
             $this->logger->warning('Falling back to schema sync: sites table missing after migrations.');
@@ -527,9 +538,11 @@ final class InstallerService
         }
     }
 
-    public function initializeDatabase(EntityManagerInterface $entityManager): void
+    /** @param (\Closure(string, ?string): void)|null $progress */
+    public function initializeDatabase(EntityManagerInterface $entityManager, ?\Closure $progress = null): void
     {
-        $this->runMigrations($entityManager);
+        $this->runMigrations($entityManager, $progress);
+        $progress?->__invoke('templates', null);
         $this->seedTemplates($entityManager);
     }
 
@@ -656,37 +669,12 @@ final class InstallerService
             }
             $checked[$candidate] = true;
 
-            if (!$this->isCliPhpCandidate($candidate)) {
-                $probeFailures[$candidate] = 'not_cli_binary';
-                continue;
-            }
-
-            $versionCheck = $this->runInstallerCommand([$candidate, '-v']);
-            if ($versionCheck['exitCode'] !== 0) {
-                $probeFailures[$candidate] = 'version_check_failed';
-                continue;
-            }
-
-            $versionId = $this->readPhpVersionIdFromBinary($candidate);
-            if ($versionId === null) {
-                $probeFailures[$candidate] = 'version_id_probe_failed';
-                continue;
-            }
-            if ($versionId < self::MIN_SUPPORTED_PHP_VERSION_ID) {
-                $probeFailures[$candidate] = sprintf('php_version_too_low:%d', $versionId);
-                continue;
-            }
-
-            $moduleCheck = $this->runInstallerCommand([$candidate, '-m']);
-            if ($moduleCheck['exitCode'] === 0 && preg_match('/^pdo_mysql$/mi', $moduleCheck['output']) === 1) {
+            $failure = $this->getPhpCandidateFailure($candidate);
+            if ($failure === null) {
                 return $candidate;
             }
 
-            $probeFailures[$candidate] = 'pdo_mysql_not_detected';
-            $this->logger->warning('Using PHP binary fallback for installer migrations; pdo_mysql could not be verified via module probe.', [
-                'php_binary' => $candidate,
-                'module_probe_exit_code' => $moduleCheck['exitCode'] ?? null,
-            ]);
+            $probeFailures[$candidate] = $failure;
         }
 
         $this->logger->error('Unable to resolve a PHP CLI binary with pdo_mysql for installer migrations.', [
@@ -697,41 +685,27 @@ final class InstallerService
         throw new \RuntimeException('No executable PHP CLI binary with PHP >= 8.4.1 and pdo_mysql found for installer migrations. Configure EASYWI_PHP_BIN with a valid php-cli path.');
     }
 
-    private function readPhpVersionIdFromBinary(string $candidate): ?int
+    private function getPhpCandidateFailure(string $candidate): ?string
     {
-        $result = $this->runInstallerCommand([$candidate, '-r', 'echo PHP_VERSION_ID;']);
-        if (($result['exitCode'] ?? 1) !== 0) {
-            return null;
+        if (str_contains(strtolower(basename($candidate)), 'fpm')) {
+            return 'not_cli_binary';
         }
 
-        $versionRaw = trim(($result['output'] ?? ''));
-        if ($versionRaw === '' || !ctype_digit($versionRaw)) {
-            return null;
+        $probe = $this->runInstallerCommand([
+            $candidate,
+            '-r',
+            'echo PHP_SAPI, ":", PHP_VERSION_ID, ":", (int) extension_loaded("pdo_mysql"), PHP_EOL;',
+        ]);
+        if ($probe['exitCode'] !== 0 || preg_match('/^(cli|phpdbg):([0-9]+):([01])\r?$/m', $probe['output'], $matches) !== 1) {
+            return 'php_cli_probe_failed';
         }
 
-        return (int) $versionRaw;
-    }
-
-    private function isCliPhpCandidate(string $candidate): bool
-    {
-        $normalized = strtolower(trim($candidate));
-        if ($normalized === '') {
-            return false;
+        $versionId = (int) $matches[2];
+        if ($versionId < self::MIN_SUPPORTED_PHP_VERSION_ID) {
+            return sprintf('php_version_too_low:%d', $versionId);
         }
 
-        $basename = basename($normalized);
-        if (str_contains($basename, 'php-fpm') || str_contains($basename, 'fpm')) {
-            return false;
-        }
-
-        $sapiProbe = $this->runInstallerCommand([$candidate, '-r', 'echo PHP_SAPI;']);
-        if ($sapiProbe['exitCode'] !== 0) {
-            return false;
-        }
-
-        $sapi = strtolower(trim(($sapiProbe['output'] ?? '')));
-
-        return $sapi === 'cli' || $sapi === 'phpdbg';
+        return $matches[3] === '1' ? null : 'pdo_mysql_not_detected';
     }
 
     /**
@@ -802,38 +776,50 @@ final class InstallerService
 
     /**
      * @param list<string> $command
+     * @param (\Closure(string, ?string): void)|null $progress
      *
      * @return array{exitCode: int, output: string}
      */
-    private function runInstallerCommand(array $command): array
+    private function runInstallerCommand(array $command, ?\Closure $progress = null): array
     {
-        $descriptor = [
-            1 => ['pipe', 'w'],
-            2 => ['pipe', 'w'],
-        ];
+        try {
+            $process = new Process($command, $this->projectDir, timeout: null);
+            $buffers = [];
+            $process->start($progress === null ? null : static function (string $type, string $chunk) use (&$buffers, $progress): void {
+                $output = ($buffers[$type] ?? '') . $chunk;
+                $lastNewline = strrpos($output, "\n");
+                if ($lastNewline === false) {
+                    $buffers[$type] = substr($output, -4096);
 
-        $process = proc_open($command, $descriptor, $pipes, $this->projectDir);
-        if (!is_resource($process)) {
-            return ['exitCode' => 1, 'output' => 'Failed to start migration process.'];
+                    return;
+                }
+
+                $buffers[$type] = substr($output, $lastNewline + 1);
+                preg_match_all('~\+\+ migrating DoctrineMigrations\\\\(Version[0-9]{14})\b~', substr($output, 0, $lastNewline + 1), $versions);
+                foreach ($versions[1] as $version) {
+                    $progress('version', $version);
+                }
+            });
+        } catch (ProcessLogicException|ProcessRuntimeException $exception) {
+            return ['exitCode' => 1, 'output' => 'Failed to start migration process. ' . $exception->getMessage()];
         }
 
-        $output = '';
-        foreach ([1, 2] as $index) {
-            if (!isset($pipes[$index]) || !is_resource($pipes[$index])) {
-                continue;
+        if ($progress === null) {
+            $process->wait();
+        } else {
+            $lastHeartbeat = microtime(true);
+            while ($process->isRunning()) {
+                if (microtime(true) - $lastHeartbeat >= 5) {
+                    $progress('heartbeat', null);
+                    $lastHeartbeat = microtime(true);
+                }
+                usleep(100_000);
             }
-            $chunk = stream_get_contents($pipes[$index]);
-            if (is_string($chunk)) {
-                $output .= $chunk;
-            }
-            fclose($pipes[$index]);
         }
-
-        $exitCode = proc_close($process);
 
         return [
-            'exitCode' => $exitCode,
-            'output' => trim($output),
+            'exitCode' => $process->getExitCode() ?? 1,
+            'output' => trim($process->getOutput() . "\n" . $process->getErrorOutput()),
         ];
     }
 
@@ -910,6 +896,14 @@ final class InstallerService
             }
         }
 
+        $cmsEnabled = ($data['cms_enabled'] ?? '1') !== '0';
+        $cms = $entityManager->find(ModuleSetting::class, ModuleKey::Cms->value);
+        if ($cms instanceof ModuleSetting) {
+            $cms->setEnabled($cmsEnabled);
+        } elseif (!$cmsEnabled) {
+            $entityManager->persist(new ModuleSetting(ModuleKey::Cms->value, '1.0.0', false));
+        }
+
         $entityManager->flush();
     }
 
@@ -956,7 +950,7 @@ final class InstallerService
     /**
      * @param array<string, mixed> $state
      */
-    public function writeState(array $state): void
+    public function writeState(array $state): bool
     {
         $path = $this->projectDir . '/' . self::STATE_FILE;
         $directory = dirname($path);
@@ -967,17 +961,23 @@ final class InstallerService
 
         $contents = json_encode($state, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
         if ($contents === false) {
-            return;
+            return false;
         }
 
         $tempPath = $path . '.' . bin2hex(random_bytes(6)) . '.tmp';
-        if (file_put_contents($tempPath, $contents) === false) {
-            return;
+        if (@file_put_contents($tempPath, $contents) === false) {
+            @unlink($tempPath);
+
+            return false;
         }
 
         if (@rename($tempPath, $path) === false) {
             @unlink($tempPath);
+
+            return false;
         }
+
+        return true;
     }
 
     public function clearState(): void
@@ -1064,7 +1064,9 @@ final class InstallerService
         }
 
         $contents = (new \DateTimeImmutable())->format(DATE_ATOM);
-        file_put_contents($path, $contents . "\n");
+        if (@file_put_contents($path, $contents . "\n") === false) {
+            throw new \RuntimeException('Unable to write the installation lock.');
+        }
     }
 
     public function logException(\Throwable $exception, string $message): void

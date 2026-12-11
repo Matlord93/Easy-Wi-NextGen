@@ -1,6 +1,15 @@
 wizard:
   title: "Installationsassistent"
   subtitle: "Führen Sie die Schritte aus, um Ihre Easy-Wi-Instanz einzurichten."
+  steps: "Installationsschritte"
+  step_count: "Schritt %step% von 5"
+  completed_step: "Abgeschlossen"
+  start: "Willkommen"
+  requirements: "Systemprüfung"
+  database: "Datenbank"
+  migrations: "Migrationen"
+  application: "Website und Superadmin"
+  switch_theme: "Erscheinungsbild wechseln"
 
 language:
   label: "Sprache"
@@ -8,20 +17,23 @@ language:
   en: "English"
 
 step1:
-  title: "Willkommen"
-  lead: "Dieser Installer richtet die Anwendung ein und bereitet die Datenbank vor."
+  title: "Easy-Wi einrichten"
+  lead: "Verbinden Sie Ihre Datenbank und legen Sie den ersten Superadmin an. Anschließend können Sie sich direkt am Panel anmelden."
+  preparation_title: "Vor der Installation"
+  preparation_lead: "Halten Sie die Zugangsdaten zu Ihrer MariaDB- oder MySQL-Datenbank bereit."
+  setup_title: "Was der Assistent einrichtet"
   panel_not_installed: "Panel ist noch nicht installiert. Bitte führen Sie die folgenden Schritte vollständig aus."
   points:
-    write_config: "Speichert die Datenbankkonfiguration in /etc/easywi/db.json (verschlüsselt)."
-    run_migrations: "Führt Doctrine-Migrationen aus, um das Datenbankschema anzulegen."
-    create_admin: "Erstellt das erste Superadmin-Konto und den Standard-Site-Eintrag."
+    write_config: "Die Zugangsdaten zur Datenbank werden verschlüsselt gespeichert."
+    run_migrations: "Der Assistent legt die Datenbanktabellen an und lädt die Standard-Spielvorlagen."
+    create_admin: "Danach richtet er Ihr Superadmin-Konto und auf Wunsch eine öffentliche Website ein."
     write_lock: "Schreibt var/install.lock, um den Installer danach zu deaktivieren."
-    extensions: "PHP-Erweiterungen können nicht installiert werden; aktivieren Sie sie in Plesk."
+    extensions: "Fehlende PHP-Erweiterungen müssen auf dem Webserver oder im Hosting-Panel aktiviert werden."
     privileges: "Der Datenbankbenutzer benötigt CREATE-, ALTER- und INDEX-Rechte."
-    root_not_required: "Root-Zugriff auf die Datenbank ist nicht erforderlich."
-    disable_installer: "Nach erfolgreicher Installation wird /install gesperrt."
-  upgrade_notice_title: "Upgrade-Hinweis"
-  upgrade_notice_text: "Für bestehende Installationen bitte den Update-Workflow nutzen (Migrationen + Settings-Defaults), nicht den Fresh-Installer."
+    database_user: "Verwenden Sie einen eigenen Datenbankbenutzer für Easy-Wi."
+    disable_installer: "Nach Abschluss wird der Installationsassistent gesperrt."
+  upgrade_notice_title: "Vorhandene Installation aktualisieren"
+  upgrade_notice_text: "Verwenden Sie dafür die Update-Funktion des Panels."
 
 step2:
   title: "Systemanforderungen"
@@ -29,6 +41,8 @@ step2:
 
 requirements:
   title: "Prüfungen"
+  ready: "Anforderungen erfüllt"
+  needs_attention: "Anforderungen fehlen"
   ok: "OK"
   failed: "Fehlt"
   optional: "Optional"
@@ -83,13 +97,19 @@ errors:
   db_connection_failed: "Datenbankverbindung fehlgeschlagen. Bitte Zugangsdaten und Host prüfen."
   db_privileges_failed: "Datenbankrechteprüfung fehlgeschlagen. Stellen Sie CREATE-, ALTER- und INDEX-Rechte sicher."
   db_migrations_failed: "Datenbank-Migrationen fehlgeschlagen. Prüfen Sie die Logs und versuchen Sie es erneut."
+  install_busy: "Ein anderer Installationsschritt wird bereits ausgeführt. Prüfen Sie den Stand in Kürze erneut."
+  install_state_unwritable: "Der Installationsstatus kann nicht geschrieben werden. Prüfen Sie die Schreibrechte für srv/setup/state."
   php_version_too_low: "Installer-Migrationen benötigen PHP %required% oder neuer, aber Ihre CLI nutzt PHP %current%. Wählen Sie in Plesk eine neuere CLI-Binary oder setzen Sie EASYWI_PHP_BIN."
   db_migrations_not_run: "Bitte führen Sie zuerst die Datenbank-Migrationen im vorherigen Schritt aus."
   db_config_save_required: "Bitte speichern Sie zuerst die Datenbank-Konfiguration im vorherigen Schritt."
   db_config_write_failed: "Die Datenbankkonfiguration konnte nicht gespeichert werden. Prüfen Sie die Rechte für %path%."
   site_required: "Site-Name und Host sind erforderlich."
+  site_name_too_long: "Der Name der Website darf höchstens 160 Zeichen haben."
+  site_host_invalid: "Geben Sie einen gültigen Hostnamen oder eine IP-Adresse ohne Protokoll und Port ein."
   email_invalid: "Bitte eine gültige Superadmin-E-Mail-Adresse angeben."
   admin_name_required: "Bitte einen Namen für den Superadmin angeben."
+  admin_name_too_long: "Der Superadmin-Name darf höchstens 120 Zeichen haben."
+  instance_base_dir_invalid: "Geben Sie einen absoluten Instanzpfad ohne Punktsegmente an, z. B. /srv/games."
   password_length: "Das Superadmin-Passwort muss mindestens 8 Zeichen lang sein."
   password_mismatch: "Die Superadmin-Passwörter stimmen nicht überein."
   admin_ssh_key_invalid: "Bitte einen gültigen SSH Public Key angeben."
@@ -101,12 +121,23 @@ errors:
 
 step4:
   title: "Datenbankmigration"
-  lead: "Die Datenbankdaten sind gespeichert. Starten Sie jetzt die Migrationen."
+  lead: "Richten Sie die Datenbanktabellen ein, bevor Sie Website und Superadmin-Konto anlegen."
+  database_heading: "Datenbank und Spielvorlagen vorbereiten"
+  activity_hint: "Nach dem Start sehen Sie den aktuellen Schritt und die verstrichene Zeit."
   summary: "Die Datenbank-Konfiguration wurde in %path% gespeichert."
+  progress:
+    starting: "Installation wird vorbereitet …"
+    database: "Datenbankverbindung wird geprüft …"
+    migrations: "Datenbankschema wird eingerichtet …"
+    version: "Migration %version% wird ausgeführt …"
+    schema: "Tabellen werden geprüft …"
+    templates: "Standard-Spielvorlagen werden eingerichtet …"
+    elapsed: "Verstrichene Zeit"
+    disconnected: "Die Verbindung zur Fortschrittsanzeige wurde unterbrochen. Prüfen Sie den Stand erneut."
 
 step5:
-  title: "Anwendungseinrichtung"
-  lead: "Legen Sie die Site-Einstellungen und den Superadmin-Benutzer an."
+  title: "Panel einrichten"
+  lead: "Wählen Sie, wie Ihre Website starten soll, und erstellen Sie das erste Superadmin-Konto."
 
 app:
   site_section: "Site-Einstellungen"
@@ -115,18 +146,55 @@ app:
   site_host: "Site-Host"
   site_host_placeholder: "beispiel.de"
   site_host_hint: "Verwenden Sie die Domain, die Sie im Browser aufrufen."
-  cms_template_label: "CMS-Vorlage"
+  cms_template_label: "Website-Design"
   cms_template_placeholder: "CMS-Vorlage auswählen"
-  cms_template_hint: "Wählen Sie Design und Startseiten für die öffentliche Seite."
-  cms_section: "CMS"
+  cms_template_hint: "Wählen Sie das Design für Ihre öffentliche Startseite. Sie können es später im CMS ändern."
+  cms_section: "Website und CMS"
+  site_mode: "Betriebsmodus"
+  site_mode_cms: "Panel mit Website"
+  site_mode_cms_hint: "Öffentliche Startseite mit integriertem CMS."
+  site_mode_panel: "Nur Panel"
+  site_mode_panel_hint: "Startet direkt mit der Anmeldung. Das gewählte Design bleibt für eine spätere CMS-Aktivierung gespeichert."
+  theme_preview: "Vorschau öffnen"
+  theme_preview_label: "Vorschau für %name% in einem neuen Tab öffnen"
+  themes:
+    hosting:
+      description: "Einstieg für Hosting-Angebote, Dienste und Shop."
+    clan:
+      description: "Startseite für Neuigkeiten, Teams und Community."
+    private:
+      description: "Ruhiges Layout für persönliche Seiten und Projekte."
+    esports:
+      name: "E-Sports"
+      description: "Dunkles Layout mit leuchtenden Akzenten und Karten."
+    minimal:
+      name: "Minimal"
+      description: "Schlichtes, dunkles Design mit klarer Navigation."
+    fantasy:
+      name: "Fantasy"
+      description: "Warme Farben und Serifenschrift für Rollenspielwelten."
+    clan-nova:
+      name: "Clan Nova"
+      description: "Kompakte Teamseite mit zentriertem Einstieg."
+    neon-arena:
+      name: "Neon Arena"
+      description: "Gaming-Layout mit dunklem Verlauf und türkisen Akzenten."
+    titan-squad:
+      name: "Titan Squad"
+      description: "Team-Layout mit großem Titelbereich und Inhaltskarten."
+    nexus-gaming:
+      name: "Nexus Gaming"
+      description: "Dunkles Gaming-Portal mit kontrastreichen Akzenten."
   cms_homepage_slug_label: "Startseiten-Slug"
   cms_homepage_slug_hint: "Dieser Slug wird beim Installieren als veröffentlichte Startseite angelegt."
   admin_section: "Superadmin-Konto"
+  admin_section_hint: "Mit dieser E-Mail-Adresse melden Sie sich zur Verwaltung des Panels an."
   admin_name: "Superadmin-Name"
   admin_name_placeholder: "Max Mustermann"
   admin_email: "Superadmin-E-Mail"
   admin_email_placeholder: "admin@beispiel.de"
   admin_ssh_key: "Superadmin SSH Public Key"
+  admin_ssh_key_optional: "Öffentlichen SSH-Schlüssel hinterlegen (optional)"
   admin_ssh_key_placeholder: "ssh-ed25519 AAAAC3... admin@beispiel.de"
   admin_ssh_key_hint: "Optional. Der Key wird in der authorized_keys Datei auf dem Server abgelegt."
   admin_password: "Superadmin-Passwort"
@@ -134,6 +202,7 @@ app:
   password_min: "Mindestens 8 Zeichen"
   password_confirm_placeholder: "Passwort wiederholen"
   system_section: "Core-Einstellungen"
+  instance_base_dir_optional: "Instanzverzeichnis konfigurieren (optional)"
   instance_base_dir: "Basisverzeichnis für Instanzen"
   instance_base_dir_placeholder: "/home"
   instance_base_dir_hint: "Absolutes Basisverzeichnis auf dem Zielagenten, z. B. /srv/games. Wird nicht auf dem Panelserver angelegt."
@@ -154,6 +223,7 @@ app:
   sftp_private_key_passphrase_placeholder: "Leer lassen, falls keine"
 
 actions:
+  begin: "Einrichtung starten"
   continue: "Weiter"
   recheck: "Erneut prüfen"
   back: "Zurück"
@@ -165,11 +235,11 @@ actions:
 
 success:
   title: "Installation abgeschlossen"
-  lead: "Die Datenbank wurde vorbereitet und das Superadmin-Konto erstellt."
-  redirect_notice: "Sie werden in Kürze zur Login-Seite weitergeleitet."
-  login_link: "Zum Login"
+  lead: "Die Datenbank ist eingerichtet. Sie können sich jetzt mit Ihrem Superadmin-Konto anmelden."
+  login_link: "Am Panel anmelden"
+  site_link: "Website ansehen"
 
 already_installed:
   title: "Bereits installiert"
   lead: "Diese Anwendung ist bereits installiert. Der Installer ist deaktiviert."
-  login_link: "Zum Login"
+  login_link: "Am Panel anmelden"

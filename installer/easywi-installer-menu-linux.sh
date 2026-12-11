@@ -1488,9 +1488,46 @@ INFO
 # Symfony setup helpers
 # ---------------------------------------------------------------------------
 
+stream_panel_setup_output() (
+  local started="$1" quiet_interval="$2" line partial="" read_status
+  { exec 3>>"${LOG_FILE:-/dev/null}"; } 2>/dev/null || exec 3>/dev/null
+
+  while true; do
+    if IFS= read -r -t "${quiet_interval}" line; then
+      line="${partial}${line}"
+    else
+      read_status=$?
+      partial+="${line}"
+      if (( read_status > 128 )); then
+        log "   Der Schritt läuft seit $((SECONDS - started)) s."
+        continue
+      fi
+      [[ -n "${partial}" ]] || break
+      line="${partial}"
+    fi
+
+    printf '%s\n' "${line}" >&2
+    printf '%s\n' "${line}" >&3 2>/dev/null || true
+    partial=""
+  done
+)
+
+run_panel_setup_phase() {
+  local description="$1" started="${SECONDS}" status
+  shift
+
+  step "${description}"
+  if "$@" 2>&1 | stream_panel_setup_output "${started}" 15; then
+    ok "Abgeschlossen nach $((SECONDS - started)) s."
+  else
+    status=$?
+    log "FEHLER: ${description} (Exit-Code ${status}). Installation abgebrochen."
+    exit "${status}"
+  fi
+}
+
 run_panel_migrations() {
   local php_bin="$1" console="$2"
-  local log_file; log_file="$(mktemp)"
   local core_dir install_dir release_repository release_channel core_version update_releases_dir update_current_symlink update_lock_file
   core_dir="$(cd "$(dirname "${console}")/.." && pwd)"
   install_dir="$(dirname "${core_dir}")"
@@ -1518,22 +1555,13 @@ run_panel_migrations() {
     APP_CORE_UPDATE_LOCK_FILE="${update_lock_file}"
   )
 
-  step "Führe Datenbankmigrationen aus."
-  if env "${console_env[@]}" "${php_bin}" "${console}" doctrine:migrations:migrate \
-      --no-interaction --allow-no-migration >"${log_file}" 2>&1; then
-    tail -20 "${log_file}" >&2 || true
-    rm -f "${log_file}"
-    rm -rf "${core_dir}/var/cache/prod"
+  run_panel_setup_phase "Führe Datenbankmigrationen aus." \
+    env "${console_env[@]}" "${php_bin}" "${console}" doctrine:migrations:migrate \
+    --no-interaction --allow-no-migration --no-debug --no-ansi -v
+  run_panel_setup_phase "Bereite den Produktionscache vor." \
     env "${console_env[@]}" "${php_bin}" "${console}" cache:clear --env=prod --quiet
+  run_panel_setup_phase "Installiere die Weboberflächen-Dateien." \
     env "${console_env[@]}" "${php_bin}" "${console}" assets:install --env=prod --quiet
-    ok "Migrationen abgeschlossen."
-    return 0
-  fi
-
-  warn "Datenbankmigrationen fehlgeschlagen. Letzte Ausgabe:"
-  tail -40 "${log_file}" >&2 || true
-  rm -f "${log_file}"
-  fatal "Installation abgebrochen, damit der Agent nicht gegen ein unvollständig migriertes Panel registriert wird."
 }
 
 

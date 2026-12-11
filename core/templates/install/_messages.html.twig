@@ -1,27 +1,27 @@
 {% trans_default_domain 'installer' %}
 
-{% if errors is not empty %}
-    <div class="rounded-xl border border-rose-200 bg-rose-50 px-6 py-4 text-sm text-rose-700">
-        <ul class="list-disc space-y-1 pl-5">
-            {% for error in errors %}
-                <li>{{ error.key|trans(error.params|default({}), 'installer') }}</li>
-            {% endfor %}
-        </ul>
-        {% if debugAvailable|default(false) %}
-            <div class="mt-4">
-                <a href="{{ path('public_install_debug') }}" class="inline-flex items-center rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100">
-                    {{ 'actions.download_debug'|trans({}, 'installer') }}
-                </a>
-            </div>
-        {% endif %}
+{% if errors|default([]) is not empty %}
+    <div class="installer-notice installer-notice--error" role="alert">
+        <span class="installer-notice__icon" aria-hidden="true">!</span>
+        <div>
+            <ul class="installer-notice__list">
+                {% for error in errors %}
+                    <li>{{ error.key|trans(error.params|default({})) }}</li>
+                {% endfor %}
+            </ul>
+            {% if debugAvailable|default(false) %}
+                <a class="installer-notice__link" href="{{ path('public_install_debug') }}">{{ 'actions.download_debug'|trans }}</a>
+            {% endif %}
+        </div>
     </div>
 {% endif %}
 
-{% if success is not empty %}
-    <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-6 py-4 text-sm text-emerald-700">
-        <ul class="list-disc space-y-1 pl-5">
+{% if success|default([]) is not empty %}
+    <div class="installer-notice installer-notice--success" role="status">
+        <span class="installer-notice__icon" aria-hidden="true">✓</span>
+        <ul class="installer-notice__list">
             {% for message in success %}
-                <li>{{ message.key|trans(message.params|default({}), 'installer') }}</li>
+                <li>{{ message.key|trans(message.params|default({})) }}</li>
             {% endfor %}
         </ul>
     </div>

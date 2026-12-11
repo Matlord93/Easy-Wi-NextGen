@@ -8,6 +8,7 @@ use App\Infrastructure\Http\RequestActor;
 use App\Module\Core\Application\ModuleRegistry;
 use App\Module\Core\Attribute\RequiresModule;
 use App\Module\Core\Domain\Enum\UserType;
+use App\Module\Setup\Application\InstallerService;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpKernel\Event\ControllerEvent;
@@ -16,7 +17,10 @@ use Symfony\Component\HttpKernel\KernelEvents;
 
 final class ModuleAccessSubscriber implements EventSubscriberInterface
 {
-    public function __construct(private readonly ModuleRegistry $moduleRegistry)
+    public function __construct(
+        private readonly ModuleRegistry $moduleRegistry,
+        private readonly InstallerService $installer,
+    )
     {
     }
 
@@ -41,10 +45,16 @@ final class ModuleAccessSubscriber implements EventSubscriberInterface
             return;
         }
 
+        $route = $event->getRequest()->attributes->getString('_route');
+        if ($route === 'public_cms_home' && !$this->installer->isLocked()) {
+            // The homepage redirects to the wizard while its module tables may not exist yet.
+            return;
+        }
+
         if (str_starts_with($controllerObject::class, 'App\\Module\\Cms\\UI\\Controller\\Public\\')
-            && !str_starts_with($event->getRequest()->attributes->getString('_route'), 'public_cookie_consent_')
+            && !str_starts_with($route, 'public_cookie_consent_')
             && !$this->moduleRegistry->isEnabled('cms')) {
-            if ('public_cms_home' === $event->getRequest()->attributes->get('_route')) {
+            if ($route === 'public_cms_home') {
                 $actor = RequestActor::user($event->getRequest());
                 $target = $actor === null ? '/login' : match ($actor->getType()) {
                     UserType::Admin, UserType::Superadmin => '/admin',

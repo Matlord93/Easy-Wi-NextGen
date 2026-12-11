@@ -144,6 +144,66 @@ final class CmsThemesHttpTest extends AbstractWebTestCase
         self::assertCount(0, $view->filterXPath('//a[starts-with(@href,"javascript:")]'));
     }
 
+    #[DataProvider('themes')]
+    public function testFreshHomepageShowsUsefulLinksUntilContentIsPublished(string $theme): void
+    {
+        $client = self::createClient();
+        $this->configure($theme);
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $site = $em->getRepository(Site::class)->findOneBy(['host' => 'localhost']);
+        $home = $em->getRepository(CmsPage::class)->findOneBy(['site' => $site, 'slug' => 'startseite']);
+        $home->setSlug('willkommen');
+        $em->flush();
+
+        $view = $client->request('GET', '/?lang=en');
+        self::assertResponseIsSuccessful();
+        self::assertSame($theme, $view->filterXPath('//body')->attr('data-cms-theme'));
+        self::assertSame('Welcome to Demo', $view->filterXPath('//*[@data-cms-starter-home]//h1')->text());
+        self::assertCount(1, $view->filterXPath('//*[@data-cms-starter-home]//a[@href="/login"]'));
+        self::assertCount(1, $view->filterXPath('//*[@data-cms-starter-home]//a[@href="/kontakt"]'));
+        self::assertCount(0, $view->filterXPath('//*[@data-cms-starter-home]//a[starts-with(@href,"/admin")]'));
+        self::assertCount(0, $view->filterXPath('//*[@data-cms-home-shop]'));
+
+        $this->loginAsRole($client, 'admin');
+        $view = $client->request('GET', '/?lang=de');
+        self::assertResponseIsSuccessful();
+        self::assertSame('Willkommen bei Demo', $view->filterXPath('//*[@data-cms-starter-home]//h1')->text());
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $home = $em->getRepository(CmsPage::class)->findOneBy(['slug' => 'willkommen']);
+        self::assertCount(1, $view->filterXPath('//*[@data-cms-starter-home]//a[@href="/admin/cms/pages/'.$home->getId().'"]'));
+        $block = new CmsBlock($home, 'rich_text', '', 10);
+        $block->setVersion(2);
+        $block->setPayloadJson(['content' => '<p>REAL HOMEPAGE CONTENT</p>']);
+        $em->persist($block);
+        $em->flush();
+
+        $view = $client->request('GET', '/');
+        self::assertResponseIsSuccessful();
+        self::assertCount(0, $view->filterXPath('//*[@data-cms-starter-home]'));
+        self::assertSame('REAL HOMEPAGE CONTENT', $view->filterXPath('//*[@data-cms-block="rich_text"]//p')->text());
+    }
+
+    public function testLegacyHomepageWithNoPublishedPageAndDisabledCmsRedirect(): void
+    {
+        $client = self::createClient();
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $page = $em->getRepository(CmsPage::class)->findOneBy(['slug' => 'startseite']);
+        $page->setPublished(false);
+        $em->flush();
+
+        $view = $client->request('GET', '/?lang=de');
+        self::assertResponseIsSuccessful();
+        self::assertSame('Willkommen bei Demo', $view->filterXPath('//*[@data-cms-starter-home]//h1')->text());
+        self::assertCount(1, $view->filterXPath('//*[@data-cms-starter-home]//a[@href="/login"]'));
+
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $settings = $em->getRepository(ModuleSetting::class)->findOneBy(['moduleKey' => 'cms']);
+        $settings->setEnabled(false);
+        $em->flush();
+        $client->request('GET', '/');
+        self::assertResponseRedirects('/login');
+    }
+
     public function testAdminCanSwitchThemesWithoutChangingSavedBlocks(): void
     {
         $client = self::createClient();

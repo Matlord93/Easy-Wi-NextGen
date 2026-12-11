@@ -1,10 +1,22 @@
-{% macro line(text) %}
-    {%- set segments = text|split('`') -%}
+{% macro emphasize(text) %}
+    {%- set segments = text|split('**') -%}
     {%- if segments|length is even -%}
         {{- text -}}
     {%- else -%}
         {%- for segment in segments -%}
-            {%- if loop.index0 is odd -%}<code>{{ segment }}</code>{%- else -%}{{ segment }}{%- endif -%}
+            {%- if loop.index0 is odd -%}<strong>{{ segment }}</strong>{%- else -%}{{ segment }}{%- endif -%}
+        {%- endfor -%}
+    {%- endif -%}
+{% endmacro %}
+
+{% macro line(text) %}
+    {%- import _self as notes -%}
+    {%- set segments = text|split('`') -%}
+    {%- if segments|length is even -%}
+        {{- notes.emphasize(text) -}}
+    {%- else -%}
+        {%- for segment in segments -%}
+            {%- if loop.index0 is odd -%}<code>{{ segment }}</code>{%- else -%}{{ notes.emphasize(segment) }}{%- endif -%}
         {%- endfor -%}
     {%- endif -%}
 {% endmacro %}

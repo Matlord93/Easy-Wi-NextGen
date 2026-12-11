@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Module\Core\Application\Scheduler;
 
 use App\Infrastructure\Config\DbConfigProvider;
+use App\Module\Setup\Application\InstallerService;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
@@ -23,6 +24,7 @@ final class RequestDrivenScheduleTriggerSubscriber implements EventSubscriberInt
         private readonly string $kernelEnvironment,
         private readonly DbConfigProvider $configProvider,
         private readonly LoggerInterface $logger,
+        private readonly InstallerService $installer,
         #[Autowire('%env(default:app.php_cli_binary_default:EASYWI_PHP_BIN)%')] private readonly string $phpCliBinary = '',
     ) {
     }
@@ -36,7 +38,7 @@ final class RequestDrivenScheduleTriggerSubscriber implements EventSubscriberInt
 
     public function onTerminate(): void
     {
-        if (\PHP_SAPI === 'cli' || !$this->configProvider->exists()) {
+        if (\PHP_SAPI === 'cli' || !$this->installer->isLocked() || !$this->configProvider->exists()) {
             return;
         }
 

@@ -1,75 +1,57 @@
 {% extends 'install/base.html.twig' %}
 {% trans_default_domain 'installer' %}
 
-{% block title %}{{ 'step3.title'|trans }} · Easy-Wi NextGen{% endblock %}
+{% block title %}{{ 'step3.title'|trans }} · {{ siteTitle }}{% endblock %}
 
 {% block content %}
-<div class="mx-auto max-w-5xl space-y-6">
-    {% include 'install/_language_switcher.html.twig' with { step: step } %}
-    {% include 'install/_messages.html.twig' with { errors: errors, success: success } %}
-
-    <div class="rounded-xl border border-slate-200 bg-white px-6 py-5">
-        <h2 class="text-lg font-semibold text-slate-900">{{ 'step3.title'|trans }}</h2>
-        <p class="mt-2 text-sm text-slate-600">{{ 'step3.lead'|trans }}</p>
-    </div>
-
-    <form method="post" action="{{ path('public_install', {'step': step}) }}" class="space-y-6">
+    <form method="post" action="{{ path('public_install', {'step': step}) }}" class="installer-stack" autocomplete="off">
         <input type="hidden" name="step" value="{{ step }}">
-
-        <div class="rounded-xl border border-slate-200 bg-white px-6 py-5">
-            <div>
-                <label class="text-sm font-medium text-slate-700" for="db_name">{{ 'database.name'|trans }}</label>
-                <input id="db_name" name="db_name" type="text" value="{{ database.name }}" class="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" placeholder="{{ 'database.name_placeholder'|trans }}">
+        <section class="installer-card" aria-labelledby="installer-database-heading">
+            <div class="installer-card__heading">
+                <h2 id="installer-database-heading">{{ 'database.mysql'|trans }}</h2>
+                <p>{{ 'database.host_hint'|trans }}</p>
             </div>
-        </div>
-
-        <div class="rounded-xl border border-slate-200 bg-white px-6 py-5">
-            <h3 class="text-sm font-semibold text-slate-900">{{ 'database.mysql'|trans }}</h3>
-            <p class="mt-2 text-sm text-slate-600">{{ 'database.host_hint'|trans }}</p>
-            <div class="mt-4 grid gap-4 sm:grid-cols-2">
-                <div>
-                    <label class="text-sm font-medium text-slate-700" for="db_host">{{ 'database.host'|trans }}</label>
-                    <input id="db_host" name="db_host" type="text" value="{{ database.host }}" class="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" placeholder="{{ 'database.host_placeholder'|trans }}">
+            <div class="installer-field-grid">
+                <div class="installer-field">
+                    <label for="db_host">{{ 'database.host'|trans }}</label>
+                    <input id="db_host" name="db_host" type="text" value="{{ database.host }}" placeholder="{{ 'database.host_placeholder'|trans }}" autocapitalize="none" spellcheck="false" required>
                 </div>
-                <div>
-                    <label class="text-sm font-medium text-slate-700" for="db_port">{{ 'database.port'|trans }}</label>
-                    <input id="db_port" name="db_port" type="text" value="{{ database.port }}" class="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" placeholder="{{ 'database.port_placeholder'|trans }}">
+                <div class="installer-field">
+                    <label for="db_port">{{ 'database.port'|trans }}</label>
+                    <input id="db_port" name="db_port" type="text" inputmode="numeric" value="{{ database.port }}" placeholder="{{ 'database.port_placeholder'|trans }}">
                 </div>
-                <div>
-                    <label class="text-sm font-medium text-slate-700" for="db_user">{{ 'database.user'|trans }}</label>
-                    <input id="db_user" name="db_user" type="text" value="{{ database.user }}" class="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" placeholder="{{ 'database.user_placeholder'|trans }}">
+                <div class="installer-field installer-field--full">
+                    <label for="db_name">{{ 'database.name'|trans }}</label>
+                    <input id="db_name" name="db_name" type="text" value="{{ database.name }}" placeholder="{{ 'database.name_placeholder'|trans }}" autocapitalize="none" spellcheck="false" required>
                 </div>
-                <div>
-                    <label class="text-sm font-medium text-slate-700" for="db_password">{{ 'database.password'|trans }}</label>
-                    <input id="db_password" name="db_password" type="password" value="" class="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" placeholder="{{ 'database.password_placeholder'|trans }}">
-                    {% if hasStoredPassword %}
-                        <p class="mt-1 text-xs text-slate-700">{{ 'database.password_stored_hint'|trans }}</p>
-                    {% endif %}
+                <div class="installer-field">
+                    <label for="db_user">{{ 'database.user'|trans }}</label>
+                    <input id="db_user" name="db_user" type="text" value="{{ database.user }}" placeholder="{{ 'database.user_placeholder'|trans }}" autocapitalize="none" spellcheck="false" required>
+                </div>
+                <div class="installer-field">
+                    <label for="db_password">{{ 'database.password'|trans }}</label>
+                    <input id="db_password" name="db_password" type="password" autocomplete="new-password" {% if hasStoredPassword %}aria-describedby="db-password-hint"{% endif %}>
+                    {% if hasStoredPassword %}<p class="installer-hint" id="db-password-hint">{{ 'database.password_stored_hint'|trans }}</p>{% endif %}
                 </div>
             </div>
-        </div>
+        </section>
 
         {% if dbVersion %}
-            <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-6 py-4 text-sm text-emerald-700">
-                {{ 'messages.db_version'|trans({'%version%': dbVersion}) }}
+            <div class="installer-notice installer-notice--success" role="status">
+                <span class="installer-notice__icon" aria-hidden="true">✓</span>
+                <p>{{ 'messages.db_version'|trans({'%version%': dbVersion}) }}</p>
             </div>
         {% endif %}
 
-        <div class="flex flex-wrap gap-3">
-            <button type="submit" name="action" value="back" class="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50">
-                {{ 'actions.back'|trans }}
-            </button>
-            <button type="submit" name="action" value="test_connection" class="inline-flex items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-semibold text-emerald-700 shadow-sm transition hover:bg-emerald-100">
-                {{ 'actions.test_connection'|trans }}
-            </button>
-            <button type="submit" name="action" value="test_privileges" class="inline-flex items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-semibold text-emerald-700 shadow-sm transition hover:bg-emerald-100">
-                {{ 'actions.test_privileges'|trans }}
-            </button>
-            <button type="submit" name="action" value="continue" class="inline-flex items-center justify-center rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500">
-                {{ 'actions.continue'|trans }}
-            </button>
+        <div class="installer-actions">
+            <button type="submit" name="action" value="back" class="installer-button" formnovalidate><span aria-hidden="true">←</span> {{ 'actions.back'|trans }}</button>
+            <div class="installer-actions__group">
+                <button type="submit" name="action" value="test_connection" class="installer-button">{{ 'actions.test_connection'|trans }}</button>
+                <button type="submit" name="action" value="test_privileges" class="installer-button">{{ 'actions.test_privileges'|trans }}</button>
+                <button type="submit" name="action" value="continue" class="installer-button installer-button--primary">
+                    {{ 'actions.continue'|trans }} <span aria-hidden="true">→</span>
+                </button>
+            </div>
         </div>
     </form>
-</div>
-
 {% endblock %}

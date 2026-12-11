@@ -7,6 +7,7 @@ bash -n "$repo_root/installer/linux-agent/install-agent.sh"
 bash -n "$repo_root/installer/easywi-installer-menu-linux.sh"
 python3 "$repo_root/installer/tests/test-agent-service-security.py"
 python3 "$repo_root/installer/tests/test-panel-origin.py"
+python3 "$repo_root/installer/tests/test-panel-migration-progress.py"
 python3 "$repo_root/core/tools/console/test_vm_console_setup.py"
 python3 "$repo_root/installer/tests/test-vm-console-integration.py"
 
@@ -340,7 +341,7 @@ if command -v pwsh >/dev/null 2>&1; then
   pwsh -NoProfile -Command "[void][System.Management.Automation.Language.Parser]::ParseFile('$repo_root/installer/windows-agent/install-service.ps1',[ref]\$null,[ref]\$null)"
   pwsh -NoProfile -Command "[void][System.Management.Automation.Language.Parser]::ParseFile('$repo_root/installer/windows-agent/uninstall-service.ps1',[ref]\$null,[ref]\$null)"
   pwsh -NoProfile -Command "[void][System.Management.Automation.Language.Parser]::ParseFile('$repo_root/installer/windows-agent/install-agent.ps1',[ref]\$null,[ref]\$null)"
-  pwsh -NoProfile -Command "[void][System.Management.Automation.Language.Parser]::ParseFile('$repo_root/installer/easywi-installer-menu-windows.ps1',[ref]\$null,[ref]\$null)"
+  pwsh -NoProfile -Command "\$parseErrors = \$null; [void][System.Management.Automation.Language.Parser]::ParseFile('$repo_root/installer/easywi-installer-menu-windows.ps1',[ref]\$null,[ref]\$parseErrors); if (\$parseErrors.Count -gt 0) { throw (\$parseErrors | Out-String) }"
 
   pwsh -NoProfile -Command "if (-not (Select-String -Path '$repo_root/installer/windows-agent/install-agent.ps1' -Pattern 'Assert-Checksum' -Quiet)) { exit 1 }"
   pwsh -NoProfile -Command "if (-not (Select-String -Path '$repo_root/installer/windows-agent/install-agent.ps1' -Pattern 'Resolve-EffectiveProxy' -Quiet)) { exit 1 }"

@@ -4,31 +4,117 @@ declare(strict_types=1);
 
 namespace App\Module\Setup\UI\Controller;
 
-use App\Module\Setup\Application\InstallerService;
-use App\Module\Cms\Application\ThemeResolver;
 use App\Infrastructure\Config\JsonMap;
 use App\Infrastructure\Config\ScalarValue;
+use App\Module\Cms\Application\PageResolver;
+use App\Module\Cms\Application\ThemeResolver;
+use App\Module\Core\Application\InstanceBaseDirectory;
+use App\Module\Setup\Application\InstallerService;
 use App\Module\Setup\Application\InstallerSshKeyException;
 use Doctrine\DBAL\Exception as DbalException;
 use Doctrine\DBAL\Exception\TableNotFoundException;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Contracts\Translation\TranslatorInterface;
 use Twig\Environment;
 
 final class InstallController
 {
+    private const PROGRESS_CONTENT_TYPE = 'application/x-ndjson';
+
     public function __construct(
         private readonly InstallerService $installerService,
         private readonly Environment $twig,
+        private readonly TranslatorInterface $translator,
+        private readonly PageResolver $pageResolver,
     ) {
     }
 
     #[Route(path: '/install', name: 'public_install', methods: ['GET', 'POST'])]
     public function install(Request $request): Response
     {
+        if (!$request->isMethod('POST') || $this->installerService->isLocked()) {
+            return $this->renderInstall($request);
+        }
+
+        $payload = $request->request->all();
+        if ($request->headers->get('Accept') === self::PROGRESS_CONTENT_TYPE
+            && ScalarValue::text($payload['step'] ?? null) === '4'
+            && ($payload['action'] ?? null) === 'run_migrations'
+        ) {
+            return $this->streamMigration($request);
+        }
+
+        return $this->runInstallPost($request);
+    }
+
+    private function streamMigration(Request $request): StreamedResponse
+    {
+        return new StreamedResponse(function () use ($request): void {
+            $emit = static function (array $event): void {
+                echo json_encode($event, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE) . "\n";
+                if (ob_get_level() > 0) {
+                    ob_flush();
+                }
+                flush();
+            };
+
+            // Once launched, finish migrations and persist the outcome even if the browser disconnects.
+            $previous = ignore_user_abort(true);
+            try {
+                if (\function_exists('set_time_limit')) {
+                    set_time_limit(0);
+                }
+                $emit(['event' => 'starting']);
+                $this->runInstallPost($request, $emit);
+            } catch (\Throwable $exception) {
+                $this->installerService->logException($exception, 'Installer migration stream failed.');
+                $emit(['event' => 'failed', 'message' => $this->translator->trans('errors.db_migrations_failed', domain: 'installer', locale: $request->getLocale())]);
+            } finally {
+                ignore_user_abort((bool) $previous);
+            }
+        }, headers: [
+            'Content-Type' => self::PROGRESS_CONTENT_TYPE . '; charset=utf-8',
+            'Cache-Control' => 'no-store, no-transform',
+            'X-Accel-Buffering' => 'no',
+        ]);
+    }
+
+    /** @param (\Closure(array<string, mixed>): void)|null $emit */
+    private function runInstallPost(Request $request, ?\Closure $emit = null): Response
+    {
+        $this->installerService->ensureSetupStateDirectory();
+        $lock = @fopen($this->installerService->getSetupStateDirPath() . '/install-operation.lock', 'c');
+        if ($lock === false) {
+            $message = $this->translator->trans('errors.install_state_unwritable', domain: 'installer', locale: $request->getLocale());
+            $emit?->__invoke(['event' => 'failed', 'message' => $message]);
+
+            return new Response($message, Response::HTTP_INTERNAL_SERVER_ERROR);
+        }
+
+        try {
+            if (!flock($lock, LOCK_EX | LOCK_NB)) {
+                $message = $this->translator->trans('errors.install_busy', domain: 'installer', locale: $request->getLocale());
+                $emit?->__invoke(['event' => 'busy', 'message' => $message]);
+
+                return new Response($message, Response::HTTP_CONFLICT);
+            }
+
+            return $this->renderInstall($request, $emit);
+        } finally {
+            fclose($lock);
+        }
+    }
+
+    /** @param (\Closure(array<string, mixed>): void)|null $emit */
+    private function renderInstall(Request $request, ?\Closure $emit = null): Response
+    {
         if ($this->installerService->isLocked()) {
+            $emit?->__invoke(['event' => 'failed', 'message' => $this->translator->trans('already_installed.lead', domain: 'installer', locale: $request->getLocale())]);
+
             return new Response($this->twig->render('install/already_installed.html.twig', [
                 'step' => 1,
                 'loginUrl' => '/login?lang=' . $request->getLocale(),
@@ -39,7 +125,7 @@ final class InstallController
 
         $state = $this->installerService->readState();
         $stepParam = $request->query->get('step');
-        $step = max(1, min(5, (int) ($stepParam ?? 1)));
+        $step = max(1, min(5, ScalarValue::integer($stepParam ?? $state['step'] ?? null, 1)));
         $errors = [];
         if (!($bootstrapStatus['ok'] ?? false)) {
             $errors[] = [
@@ -61,11 +147,12 @@ final class InstallController
             'password' => '',
         ];
         $applicationDefaults = [
-            'site_name' => 'Default Site',
+            'site_name' => 'Easy-Wi NextGen',
             'site_host' => $request->getHost() ?: 'localhost',
             'admin_name' => '',
             'admin_email' => '',
             'admin_ssh_key' => '',
+            'cms_enabled' => '1',
             'cms_template' => 'minimal',
             'cms_homepage_slug' => 'startseite',
         ];
@@ -85,6 +172,15 @@ final class InstallController
         $settingsState = array_merge($settingsDefaults, JsonMap::fromValue($state['settings'] ?? null) ?? []);
         if (($databaseState['saved'] ?? false) !== true) {
             $databaseState['initialized'] = false;
+        }
+        if ($request->isMethod('GET')) {
+            $maxStep = match (true) {
+                !$requirementsOk => 2,
+                ($databaseState['saved'] ?? false) !== true => 3,
+                ($databaseState['initialized'] ?? false) !== true => 4,
+                default => 5,
+            };
+            $step = min($step, $maxStep);
         }
 
         if (!$this->installerService->ensureProjectDirectory('var/easywi')) {
@@ -221,13 +317,22 @@ final class InstallController
                     } elseif (($databaseState['saved'] ?? false) !== true) {
                         $errors[] = ['key' => 'errors.db_config_save_required'];
                         $step = 3;
-                    } else {
+                    } elseif (!$requirementsOk) {
+                        $errors[] = ['key' => 'errors.requirements_not_met'];
+                        $step = 2;
+                    } elseif ($errors === []) {
                         try {
                             $dbConfig = $this->installerService->buildDatabaseConfig($databaseState);
                             $entityManager = $this->installerService->createInstallEntityManager($dbConfig['connection']);
-                            $this->installerService->initializeDatabase($entityManager);
-                            $entityManager->clear();
-                            $entityManager->getConnection()->close();
+                            $progress = $emit === null ? null : static function (string $stage, ?string $version) use ($emit): void {
+                                $emit(['event' => $stage, 'version' => $version]);
+                            };
+                            try {
+                                $this->installerService->initializeDatabase($entityManager, $progress);
+                            } finally {
+                                $entityManager->clear();
+                                $entityManager->getConnection()->close();
+                            }
                             $databaseState['initialized'] = true;
                             $success[] = ['key' => 'messages.db_migrations_success'];
                             $step = 5;
@@ -241,17 +346,17 @@ final class InstallController
                     }
                 }
             } elseif ($step === 5) {
-                $applicationState = array_merge($applicationState, [
+                $applicationState = [
                     'site_name' => trim(ScalarValue::text($payload['site_name'] ?? $applicationState['site_name'])),
-                    'site_host' => trim(ScalarValue::text($payload['site_host'] ?? $applicationState['site_host'])),
+                    'site_host' => strtolower(trim(ScalarValue::text($payload['site_host'] ?? $applicationState['site_host']))),
                     'admin_name' => trim(ScalarValue::text($payload['admin_name'] ?? $applicationState['admin_name'])),
                     'admin_email' => trim(ScalarValue::text($payload['admin_email'] ?? $applicationState['admin_email'])),
                     'admin_ssh_key' => trim(ScalarValue::text($payload['admin_ssh_key'] ?? $applicationState['admin_ssh_key'])),
+                    'cms_enabled' => ($payload['cms_enabled'] ?? $applicationState['cms_enabled']) === '0' ? '0' : '1',
                     'cms_template' => trim(ScalarValue::text($payload['cms_template'] ?? $applicationState['cms_template'])),
                     'cms_homepage_slug' => trim(ScalarValue::text($payload['cms_homepage_slug'] ?? $applicationState['cms_homepage_slug'])),
-                ]);
-                // Step 5 intentionally only captures site/CMS/admin data.
-                // Core and SFTP settings can be configured later in admin settings.
+                ];
+                $settingsState['instance_base_dir'] = trim(ScalarValue::text($payload['instance_base_dir'] ?? $settingsState['instance_base_dir']));
 
                 if ($databaseState['password'] === '' && $storedPassword !== '') {
                     $databaseState['password'] = $storedPassword;
@@ -260,44 +365,19 @@ final class InstallController
                 $adminPassword = ScalarValue::text($payload['admin_password'] ?? '');
                 $adminPasswordConfirm = ScalarValue::text($payload['admin_password_confirm'] ?? '');
 
-                if ($applicationState['site_name'] === '' || $applicationState['site_host'] === '') {
-                    $errors[] = ['key' => 'errors.site_required'];
-                }
-
-                if ($applicationState['admin_name'] === '') {
-                    $errors[] = ['key' => 'errors.admin_name_required'];
-                }
-
-                if ($applicationState['admin_email'] === '' || !filter_var($applicationState['admin_email'], FILTER_VALIDATE_EMAIL)) {
-                    $errors[] = ['key' => 'errors.email_invalid'];
-                }
-
-                if ($applicationState['admin_ssh_key'] !== '' && !$this->isValidSshPublicKey($applicationState['admin_ssh_key'])) {
-                    $errors[] = ['key' => 'errors.admin_ssh_key_invalid'];
-                }
-
-                $supportedThemes = ThemeResolver::SUPPORTED_THEMES;
-                if (!in_array($applicationState['cms_template'], $supportedThemes, true)) {
-                    $errors[] = ['key' => 'errors.cms_template_invalid'];
-                }
-
                 if ($applicationState['cms_homepage_slug'] === '') {
                     $applicationState['cms_homepage_slug'] = 'startseite';
-                }
-                if (!preg_match('/^[a-z0-9][a-z0-9-]*$/', $applicationState['cms_homepage_slug'])) {
-                    $errors[] = ['key' => 'errors.cms_homepage_slug_invalid'];
-                }
-
-                if (mb_strlen($adminPassword) < 8) {
-                    $errors[] = ['key' => 'errors.password_length'];
-                }
-
-                if ($adminPassword !== $adminPasswordConfirm) {
-                    $errors[] = ['key' => 'errors.password_mismatch'];
                 }
 
                 if ($action === 'back') {
                     $step = 4;
+                } elseif ($action === 'install') {
+                    $errors = [...$errors, ...$this->validateApplicationInput($applicationState, $adminPassword, $adminPasswordConfirm)];
+                    try {
+                        $settingsState['instance_base_dir'] = InstanceBaseDirectory::normalize($settingsState['instance_base_dir'] !== '' ? $settingsState['instance_base_dir'] : '/home');
+                    } catch (\InvalidArgumentException) {
+                        $errors[] = ['key' => 'errors.instance_base_dir_invalid'];
+                    }
                 }
 
                 if ($errors === [] && $action === 'install') {
@@ -306,8 +386,14 @@ final class InstallController
                         $errors[] = $validationError;
                     }
 
-                    if ($errors !== []) {
+                    if ($errors !== [] || ($databaseState['saved'] ?? false) !== true) {
+                        if ($errors === []) {
+                            $errors[] = ['key' => 'errors.db_config_save_required'];
+                        }
                         $step = 3;
+                    } elseif (($databaseState['initialized'] ?? false) !== true) {
+                        $errors[] = ['key' => 'errors.db_migrations_not_run'];
+                        $step = 4;
                     } else {
                         $requirements = $this->installerService->checkRequirements();
                         $requirementsOk = $this->installerService->requirementsSatisfied($requirements);
@@ -322,15 +408,6 @@ final class InstallController
                                 $persistentConfig = $this->installerService->buildPersistentDatabaseConfig($databaseState);
                                 $this->installerService->storeDatabaseConfig($persistentConfig);
 
-                                if (($databaseState['initialized'] ?? false) !== true) {
-                                    $errors[] = ['key' => 'errors.db_migrations_not_run'];
-                                    $step = 4;
-                                    throw new \RuntimeException('Database migrations were not executed before final installation.');
-                                }
-
-                                // This directory belongs to the target agent, not the panel host.
-                                $settingsState['instance_base_dir'] = \App\Module\Core\Application\InstanceBaseDirectory::normalize(ScalarValue::text($settingsState['instance_base_dir'] ?? '/home'));
-
                                 $entityManager = $this->installerService->createInstallEntityManager($dbConfig['connection']);
                                 $this->installerService->createSiteAndAdmin($entityManager, $applicationState, $adminPassword);
                                 $this->installerService->storeAppSettings($entityManager, $settingsState);
@@ -343,6 +420,7 @@ final class InstallController
 
                                 return new Response($this->twig->render('install/success.html.twig', [
                                     'loginUrl' => $loginUrl,
+                                    'cmsEnabled' => $applicationState['cms_enabled'] === '1',
                                     'step' => 5,
                                 ]));
                             } catch (InstallerSshKeyException) {
@@ -355,19 +433,9 @@ final class InstallController
                             } catch (DbalException $exception) {
                                 $this->installerService->logException($exception, 'Database connection failed during installation.');
                                 $errors[] = $this->resolveDatabaseConnectionError($databaseState, $exception);
-                            } catch (\RuntimeException $exception) {
-                                if ($step === 4 && $errors !== []) {
-                                    // validation error already surfaced for missing migration step
-                                } else {
-                                    $this->installerService->logException($exception, 'Database config persistence failed during installation.');
-                                    $errors[] = [
-                                        'key' => 'errors.db_config_write_failed',
-                                        'params' => ['%path%' => $this->installerService->getDatabaseConfigPath()],
-                                    ];
-                                }
                             } catch (\Throwable $exception) {
                                 $this->installerService->logException($exception, 'Installer failed during install step.');
-                                $errors[] = ['key' => 'errors.cms_homepage_slug_invalid'];
+                                $errors[] = ['key' => 'errors.install_failed'];
                             }
                         }
                     }
@@ -375,12 +443,20 @@ final class InstallController
             }
 
             $databaseState['password'] = ScalarValue::text($databaseState['password'] ?? '');
-            $this->installerService->writeState([
+            $stateSaved = $this->installerService->writeState([
                 'step' => $step,
                 'database' => $databaseState,
                 'application' => $applicationState,
                 'settings' => $settingsState,
             ]);
+            if (!$stateSaved) {
+                $errors[] = ['key' => 'errors.install_state_unwritable'];
+                if ($action === 'run_migrations') {
+                    $step = 4;
+                    $databaseState['initialized'] = false;
+                    $success = [];
+                }
+            }
 
             if ($errors !== []) {
                 $this->installerService->writeDebugReport($this->buildDebugReport(
@@ -392,6 +468,21 @@ final class InstallController
                 ));
                 $debugAvailable = true;
             }
+        }
+
+        if ($emit !== null) {
+            if ($step === 5 && $errors === [] && ($databaseState['initialized'] ?? false) === true) {
+                $emit(['event' => 'complete']);
+            } else {
+                $error = $errors === [] ? ['key' => 'errors.db_migrations_failed'] : $errors[array_key_last($errors)];
+                $emit([
+                    'event' => 'failed',
+                    'message' => $this->translator->trans($error['key'], $error['params'] ?? [], 'installer', $request->getLocale()),
+                    'debug' => $debugAvailable,
+                ]);
+            }
+
+            return new Response('', Response::HTTP_NO_CONTENT);
         }
 
         $viewDatabase = $databaseState;
@@ -417,6 +508,7 @@ final class InstallController
             'phpVersion' => PHP_VERSION,
             'phpExtensions' => $this->installerService->getPhpExtensions(),
             'dbVersion' => $dbVersion,
+            'databaseConfigPath' => $this->installerService->getDatabaseConfigPath(),
             'hasStoredPassword' => $storedPassword !== '',
             'debugAvailable' => $debugAvailable,
         ]));
@@ -435,6 +527,53 @@ final class InstallController
         }
 
         return new BinaryFileResponse($path);
+    }
+
+    /**
+     * @param array{site_name: string, site_host: string, admin_name: string, admin_email: string, admin_ssh_key: string, cms_enabled: '0'|'1', cms_template: string, cms_homepage_slug: string} $application
+     * @return list<array{key: string}>
+     */
+    private function validateApplicationInput(array $application, string $password, string $confirmation): array
+    {
+        $errors = [];
+        if ($application['site_name'] === '' || $application['site_host'] === '') {
+            $errors[] = ['key' => 'errors.site_required'];
+        } elseif (mb_strlen($application['site_name']) > 160) {
+            $errors[] = ['key' => 'errors.site_name_too_long'];
+        }
+        $host = $application['site_host'];
+        if ($host !== '' && (strlen($host) > 160 || !(
+            filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) !== false
+            || (str_starts_with($host, '[') && str_ends_with($host, ']') && filter_var(substr($host, 1, -1), FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false)
+        ))) {
+            $errors[] = ['key' => 'errors.site_host_invalid'];
+        }
+        if ($application['admin_name'] === '') {
+            $errors[] = ['key' => 'errors.admin_name_required'];
+        } elseif (mb_strlen($application['admin_name']) > 120) {
+            $errors[] = ['key' => 'errors.admin_name_too_long'];
+        }
+        if (strlen($application['admin_email']) > 180 || !filter_var($application['admin_email'], FILTER_VALIDATE_EMAIL)) {
+            $errors[] = ['key' => 'errors.email_invalid'];
+        }
+        if ($application['admin_ssh_key'] !== '' && !$this->isValidSshPublicKey($application['admin_ssh_key'])) {
+            $errors[] = ['key' => 'errors.admin_ssh_key_invalid'];
+        }
+        if (!in_array($application['cms_template'], ThemeResolver::SUPPORTED_THEMES, true)) {
+            $errors[] = ['key' => 'errors.cms_template_invalid'];
+        }
+        $slug = $application['cms_homepage_slug'];
+        if (!preg_match('/^[a-z0-9][a-z0-9-]{0,159}$/D', $slug) || $this->pageResolver->isReservedSlug($slug)) {
+            $errors[] = ['key' => 'errors.cms_homepage_slug_invalid'];
+        }
+        if (mb_strlen($password) < 8) {
+            $errors[] = ['key' => 'errors.password_length'];
+        }
+        if ($password !== $confirmation) {
+            $errors[] = ['key' => 'errors.password_mismatch'];
+        }
+
+        return $errors;
     }
 
     /**

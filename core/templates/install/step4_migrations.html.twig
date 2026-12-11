@@ -1,41 +1,58 @@
 {% extends 'install/base.html.twig' %}
 {% trans_default_domain 'installer' %}
 
-{% block title %}{{ 'step4.title'|trans }} · Easy-Wi NextGen{% endblock %}
+{% block title %}{{ 'step4.title'|trans }} · {{ siteTitle }}{% endblock %}
 
 {% block content %}
-<div class="mx-auto max-w-4xl space-y-6">
-    {% include 'install/_language_switcher.html.twig' with { step: step } %}
-    {% include 'install/_messages.html.twig' with { errors: errors, success: success } %}
-
-    <div class="rounded-xl border border-slate-200 bg-white px-6 py-5">
-        <h2 class="text-lg font-semibold text-slate-900">{{ 'step4.title'|trans }}</h2>
-        <p class="mt-2 text-sm text-slate-600">{{ 'step4.lead'|trans }}</p>
-    </div>
-
-    <div class="rounded-xl border border-slate-200 bg-white px-6 py-5 text-sm text-slate-700">
-        <p>{{ 'step4.summary'|trans({'%path%': '/etc/easywi/db.json'}) }}</p>
+    <section class="installer-card" aria-labelledby="installer-migrations-heading">
+        <div class="installer-card__heading">
+            <h2 id="installer-migrations-heading">{{ 'step4.database_heading'|trans }}</h2>
+            <p>{{ 'step4.summary'|trans({'%path%': databaseConfigPath}) }}</p>
+        </div>
         {% if database.initialized %}
-            <p class="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-emerald-700">{{ 'messages.db_migrations_success'|trans }}</p>
-        {% endif %}
-    </div>
-
-    <form method="post" action="{{ path('public_install', {'step': step}) }}" class="flex flex-wrap gap-3">
-        <input type="hidden" name="step" value="{{ step }}">
-
-        <button type="submit" name="action" value="back" class="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50">
-            {{ 'actions.back'|trans }}
-        </button>
-
-        {% if not database.initialized %}
-            <button type="submit" name="action" value="run_migrations" class="inline-flex items-center justify-center rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500">
-                {{ 'actions.run_migrations'|trans }}
-            </button>
+            <div class="installer-notice installer-notice--success" role="status">
+                <span class="installer-notice__icon" aria-hidden="true">✓</span>
+                <p>{{ 'messages.db_migrations_success'|trans }}</p>
+            </div>
         {% else %}
-            <a href="{{ path('public_install', {'step': 5}) }}" class="inline-flex items-center justify-center rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500">
-                {{ 'actions.continue'|trans }}
-            </a>
+            <p class="installer-hint">{{ 'step4.activity_hint'|trans }}</p>
+        {% endif %}
+    </section>
+
+    {% if not database.initialized %}
+        <section id="migration-progress" class="installer-card installer-migration" hidden
+                 data-starting="{{ 'step4.progress.starting'|trans }}"
+                 data-database="{{ 'step4.progress.database'|trans }}"
+                 data-migrations="{{ 'step4.progress.migrations'|trans }}"
+                 data-version="{{ 'step4.progress.version'|trans }}"
+                 data-schema="{{ 'step4.progress.schema'|trans }}"
+                 data-templates="{{ 'step4.progress.templates'|trans }}"
+                 data-complete="{{ 'messages.db_migrations_success'|trans }}"
+                 data-disconnected="{{ 'step4.progress.disconnected'|trans }}">
+            <div class="installer-migration__heading">
+                <p data-migration-status role="status"></p>
+                <p class="installer-hint" data-migration-clock>{{ 'step4.progress.elapsed'|trans }} <time>00:00</time></p>
+            </div>
+            <progress aria-label="{{ 'step4.title'|trans }}"></progress>
+            <div class="installer-actions__group">
+                <div data-migration-continue hidden><a href="{{ path('public_install', {'step': 5}) }}" class="installer-button installer-button--primary">{{ 'actions.continue'|trans }} <span aria-hidden="true">→</span></a></div>
+                <div data-migration-debug hidden><a href="{{ path('public_install_debug') }}" class="installer-button">{{ 'actions.download_debug'|trans }}</a></div>
+                <div data-migration-refresh hidden><a href="{{ path('public_install', {'step': 4}) }}" class="installer-button">{{ 'actions.recheck'|trans }}</a></div>
+            </div>
+        </section>
+    {% endif %}
+
+    <form method="post" action="{{ path('public_install', {'step': step}) }}" id="migration-form" class="installer-actions">
+        <input type="hidden" name="step" value="{{ step }}">
+        <button type="submit" name="action" value="back" class="installer-button"><span aria-hidden="true">←</span> {{ 'actions.back'|trans }}</button>
+        {% if not database.initialized %}
+            <button type="submit" name="action" value="run_migrations" class="installer-button installer-button--primary">{{ 'actions.run_migrations'|trans }}</button>
+        {% else %}
+            <a href="{{ path('public_install', {'step': 5}) }}" class="installer-button installer-button--primary">{{ 'actions.continue'|trans }} <span aria-hidden="true">→</span></a>
         {% endif %}
     </form>
-</div>
+
+    {% if not database.initialized %}
+        <script defer src="{{ asset('js/install/migration-progress.js') }}"></script>
+    {% endif %}
 {% endblock %}

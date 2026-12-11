@@ -4,13 +4,17 @@ declare(strict_types=1);
 
 namespace App\Tests\Controller;
 
+use App\Module\Cms\Application\ThemeResolver;
 use App\Module\Core\Application\ChangelogFetcher;
 use App\Module\Core\Application\GithubReleaseResolver;
 use App\Module\Core\Application\PanelChangelog;
 use App\Module\Core\Domain\Entity\ChangelogEntry;
+use App\Module\Core\Domain\Entity\CmsSiteSettings;
+use App\Module\Core\Domain\Entity\ModuleSetting;
 use App\Module\Core\Domain\Entity\Site;
 use App\Repository\ChangelogEntryRepository;
 use Doctrine\ORM\EntityManagerInterface;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\HttpClient\MockHttpClient;
@@ -45,6 +49,7 @@ final class PublicChangelogHttpTest extends AbstractWebTestCase
             ### Gameserver changes
 
             - Loads `server.cfg`.
+            - **New settings are available.**
             - <script>alert('example')</script> [unsafe](javascript:alert(1))
             MARKDOWN);
         self::getContainer()->set(PanelChangelog::class, new PanelChangelog($this->workspace.'/core'));
@@ -68,6 +73,7 @@ final class PublicChangelogHttpTest extends AbstractWebTestCase
         self::assertResponseIsSuccessful();
         self::assertCount(1, $crawler->filterXPath('//h3[text()="Gameserver changes"]'));
         self::assertCount(1, $crawler->filterXPath('//li/code[text()="server.cfg"]'));
+        self::assertCount(1, $crawler->filterXPath('//li/strong[text()="New settings are available."]'));
         $body = $crawler->filterXPath('//body')->text();
         self::assertStringContainsString('Local notice.', $body);
         self::assertStringNotContainsString('Automated duplicate.', $body);
@@ -97,5 +103,77 @@ final class PublicChangelogHttpTest extends AbstractWebTestCase
         $body = $crawler->filterXPath('//body')->text();
         self::assertStringNotContainsString('Compare only', $body);
         self::assertStringNotContainsString('Full Changelog**', $body);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function themes(): iterable
+    {
+        foreach (ThemeResolver::SUPPORTED_THEMES as $theme) {
+            yield $theme => [$theme];
+        }
+    }
+
+    #[DataProvider('themes')]
+    public function testChangelogUsesTheConfiguredThemeAndLinksToDatedEntries(string $theme): void
+    {
+        $client = self::createClient();
+        file_put_contents($this->workspace.'/core/CHANGELOG.md', "# Changelog\n\n## 2026-12-01 · Unveröffentlicht\n\n- Upcoming change.\n\n## 2026-11-30 · v1.4.0\n\n- Released change.\n");
+        self::getContainer()->set(PanelChangelog::class, new PanelChangelog($this->workspace.'/core'));
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $site = $em->getRepository(Site::class)->findOneBy(['host' => 'localhost']);
+        $settings = $em->getRepository(CmsSiteSettings::class)->findOneBy(['site' => $site]);
+        $settings->setActiveTheme($theme);
+        $em->flush();
+
+        $crawler = $client->request('GET', '/changelog?lang=en');
+        self::assertResponseIsSuccessful();
+        if (in_array($theme, ['hosting', 'clan', 'private'], true)) {
+            self::assertSame($theme, $crawler->filterXPath('//body')->attr('data-cms-theme'));
+        } else {
+            self::assertCount(1, $crawler->filterXPath('//link[starts-with(@href, "/themes/'.$theme.'/css/theme.css")]'));
+        }
+        self::assertCount(1, $crawler->filterXPath('//link[starts-with(@href, "/changelog.css")]'));
+        self::assertSame('Changelog', $crawler->filterXPath('//*[@data-public-changelog]//h1')->text());
+        self::assertSame('Unreleased Dec 1, 2026', $crawler->filterXPath('//nav[@aria-label="Changelog entries"]//a[@href="#changelog-entry-1"]')->text());
+        self::assertSame('Unreleased', $crawler->filterXPath('//article[@id="changelog-entry-1"]//h2')->text());
+        self::assertSame('2026-12-01', $crawler->filterXPath('//article[@id="changelog-entry-1"]//time')->attr('datetime'));
+        self::assertSame('v1.4.0', $crawler->filterXPath('//article[@id="changelog-entry-2"]//h2')->text());
+        self::assertContains('Cookie', $client->getResponse()->getVary());
+    }
+
+    public function testSignedInPanelCanReadChangelogWithCmsDisabledWithoutPublicCaching(): void
+    {
+        $client = self::createClient();
+        $client->disableReboot();
+        $this->loginAsRole($client, 'admin');
+        $em = self::getContainer()->get(EntityManagerInterface::class);
+        $module = $em->getRepository(ModuleSetting::class)->findOneBy(['moduleKey' => 'cms']);
+        $previousState = $module?->isEnabled();
+        if ($module === null) {
+            $module = new ModuleSetting('cms', '1', false);
+            $em->persist($module);
+        }
+        $module->setEnabled(false);
+        $em->flush();
+
+        try {
+            file_put_contents($this->workspace.'/core/CHANGELOG.md', "# Changelog\n\n## 2026-12-01 · v1.4.0\n\n- Included in the panel.\n");
+            self::getContainer()->set(PanelChangelog::class, new PanelChangelog($this->workspace.'/core'));
+            $crawler = $client->request('GET', '/changelog');
+            self::assertResponseIsSuccessful();
+            self::assertStringContainsString('Included in the panel.', $crawler->filterXPath('//*[@data-public-changelog]//article')->text());
+            self::assertStringNotContainsString('href="/forum"', (string) $client->getResponse()->getContent());
+            self::assertTrue($client->getResponse()->headers->hasCacheControlDirective('private'));
+            self::assertTrue($client->getResponse()->headers->hasCacheControlDirective('no-store'));
+        } finally {
+            $em = self::getContainer()->get(EntityManagerInterface::class);
+            $module = $em->getRepository(ModuleSetting::class)->findOneBy(['moduleKey' => 'cms']);
+            if ($previousState === null) {
+                $em->remove($module);
+            } else {
+                $module->setEnabled($previousState);
+            }
+            $em->flush();
+        }
     }
 }

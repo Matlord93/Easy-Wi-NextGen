@@ -1,0 +1,35 @@
+{% extends active_theme in ['hosting', 'clan', 'private'] ? 'themes/site/base.html.twig' : 'themes/' ~ active_theme ~ '/base.html.twig' %}
+
+{% block content %}
+    {% set modernTheme = active_theme in ['hosting', 'clan', 'private'] %}
+    {% set visitor = current_user() %}
+    {% set panelPaths = {admin: '/admin', superadmin: '/admin', admin_staff: '/admin/staff', reseller: '/reseller', shop_staff: '/staff/shop', customer_subaccount: '/customer'} %}
+    {% set accountUrl = visitor ? panelPaths[visitor.type.value]|default(visitor.customerAccessEnabled ? path('customer_dashboard') : path('public_profile')) : path('public_login') %}
+    {% set primaryButton = modernTheme ? 'cms-button' : 'ui-button ui-button--primary' %}
+    {% set secondaryButton = modernTheme ? 'cms-button cms-button--secondary' : 'ui-button ui-button--ghost' %}
+    <section class="{{ modernTheme ? 'cms-page-heading cms-page-heading--home' : 'theme-wrap theme-home mx-auto px-6 py-10' }}" data-cms-starter-home>
+        <div class="{{ modernTheme ? 'cms-container cms-page-heading__inner' : 'theme-hero space-y-4' }}">
+            <div>
+                <h1 class="text-3xl font-bold">{{ 'home_welcome_title'|cms_trans({'%site%': cms_site_name}) }}</h1>
+                <p class="{{ modernTheme ? 'cms-lead' : 'mt-3 theme-lead' }}">{{ (modernTheme ? 'intro_' ~ active_theme : 'home_welcome_intro')|cms_trans }}</p>
+            </div>
+            <div class="{{ modernTheme ? 'cms-heading-actions' : 'theme-hero-actions flex flex-wrap gap-2' }}">
+                <a class="{{ primaryButton }}" href="{{ accountUrl }}">{{ visitor ? 'open_panel'|cms_trans : t('login', page_locale()) }}</a>
+                {% if active_theme == 'hosting' and cmsSite.shop %}
+                    <a class="{{ secondaryButton }}" href="{{ path('public_cms_shop') }}">{{ 'browse_products'|cms_trans }}</a>
+                {% elseif active_theme == 'clan' %}
+                    {% if cmsSite.modules.team|default(false) %}<a class="{{ secondaryButton }}" href="/teams">{{ 'nav_team'|cms_trans }}</a>{% endif %}
+                    {% if cmsSite.modules.events|default(false) %}<a class="{{ secondaryButton }}" href="/events">{{ 'nav_events'|cms_trans }}</a>{% endif %}
+                {% endif %}
+                <a class="{{ secondaryButton }}" href="{{ path('public_kontakt') }}">{{ 'nav_contact'|cms_trans }}</a>
+                {% if visitor and visitor.isAdmin %}
+                    <a class="{{ secondaryButton }}" href="{{ page.id ? path('admin_cms_pages_show', {id: page.id}) : path('admin_cms_pages') }}">{{ 'home_edit_page'|cms_trans }}</a>
+                {% endif %}
+            </div>
+        </div>
+    </section>
+    {% if active_theme == 'hosting' and cmsSite.shop %}
+        {% set shopPreview = cms_shop_preview(true) %}
+        {% if shopPreview is not empty %}<section class="cms-container cms-home-shop" data-cms-home-shop>{{ shopPreview|raw }}</section>{% endif %}
+    {% endif %}
+{% endblock %}

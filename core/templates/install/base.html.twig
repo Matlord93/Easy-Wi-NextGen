@@ -1,27 +1,49 @@
+{% trans_default_domain 'installer' %}
 {% set siteTitle = app_setting('site_title', 'Easy-Wi NextGen') %}
 <!DOCTYPE html>
-<html lang="{{ app.request.locale }}">
+<html lang="{{ app.request.locale }}" class="dark">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <script>
-        (function () {
-            const storedTheme = localStorage.getItem('theme');
-            if (storedTheme === 'light') {
-                document.documentElement.classList.remove('dark');
-            } else {
-                document.documentElement.classList.add('dark');
-            }
-        })();
-    </script>
-    {% block title %}{{ siteTitle }}{% endblock %}
-    <title>{{ block('title')|replace({'Easy-Wi NextGen': siteTitle}) }}</title>
-    <link rel="stylesheet" href="/ui.css">
-    <link rel="stylesheet" href="/admin-customer.css">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}{{ 'wizard.title'|trans }} · {{ siteTitle }}{% endblock %}</title>
+    <link rel="icon" href="{{ asset('favicon.ico') }}">
+    <script src="{{ asset('js/panel-theme.js') }}"></script>
+    <link rel="stylesheet" href="{{ asset('ui.css') }}">
+    <link rel="stylesheet" href="{{ asset('css/installer.css') }}">
+    {% block head %}{% endblock %}
 </head>
-<body class="bg-slate-50 text-slate-900">
-    <main class="min-h-screen px-4 py-6 sm:px-6">
-        {% block content %}{% endblock %}
+<body class="installer">
+    <header class="installer-header">
+        <div class="installer-container installer-header__inner">
+            <div class="installer-brand">
+                <img src="{{ asset('favicon.ico') }}" alt="" width="40" height="40">
+                <div>
+                    <strong>{{ siteTitle }}</strong>
+                    <span>{{ 'wizard.title'|trans }}</span>
+                </div>
+            </div>
+            <div class="installer-header__actions">
+                {% block locale_switcher %}{% include 'install/_language_switcher.html.twig' %}{% endblock %}
+                <button type="button" class="installer-theme-toggle" data-panel-theme-toggle aria-label="{{ 'wizard.switch_theme'|trans }}">
+                    <span class="theme-icon-light" aria-hidden="true">☼</span>
+                    <span class="theme-icon-dark" aria-hidden="true">☾</span>
+                </button>
+            </div>
+        </div>
+    </header>
+    <main class="installer-container installer-main {% block main_class %}{% endblock %}">
+        {% block wizard_navigation %}{% include 'install/_steps.html.twig' %}{% endblock %}
+        <div class="installer-content">
+            {% block page_heading %}
+                <header class="installer-page-heading">
+                    <p class="installer-step-caption">{{ 'wizard.step_count'|trans({'%step%': step|default(1)}) }}</p>
+                    <h1>{% block page_title %}{{ ('step' ~ (step|default(1)) ~ '.title')|trans }}{% endblock %}</h1>
+                    <p>{% block page_intro %}{{ ('step' ~ (step|default(1)) ~ '.lead')|trans }}{% endblock %}</p>
+                </header>
+            {% endblock %}
+            {% include 'install/_messages.html.twig' %}
+            {% block content %}{% endblock %}
+        </div>
     </main>
 </body>
 </html>

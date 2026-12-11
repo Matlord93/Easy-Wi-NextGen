@@ -4,6 +4,13 @@
 
 ## 2026-12-11 · Unveröffentlicht
 
+### Installation und CMS
+
+- Der Webinstaller führt im aktuellen Panel-Design mit hellem und dunklem Modus durch die Ersteinrichtung und setzt beim zuletzt gespeicherten Schritt fort. Alle zehn CMS-Designs lassen sich vor der Auswahl ansehen. Der Assistent richtet auch den reinen Panel-Betrieb und auf Wunsch das Basisverzeichnis für Instanzen ein.
+- Der Webinstaller zeigt den laufenden Migrationsschritt und die verstrichene Zeit. Er liest beide Ausgabekanäle parallel, damit volle Ausgabepuffer die Installation nicht blockieren, und verhindert gleichzeitige Migrationsläufe. Im Linux- und Windows-Installer sind die Migrationsschritte im Terminal sichtbar. Die zeitgesteuerten Panel-Aufgaben starten erst nach Abschluss der Ersteinrichtung.
+- Eine neue oder noch leere CMS-Startseite zeigt eine Begrüßung und führt zu Anmeldung und Kontakt. Im Hosting-Theme erscheinen veröffentlichte Shop-Produkte, sobald sie vorhanden sind.
+- Der öffentliche Changelog verwendet das aktive CMS-Design. Aufschlüsselung nach Datum und eine Versionsübersicht erleichtern das Nachschlagen auch auf kleinen Bildschirmen.
+
 ### Benutzerverwaltung und Anmeldung
 
 - Die Benutzerverwaltung zeigt, ob eine E-Mail-Adresse bestätigt, ausstehend oder unbestätigt ist. Superadmins können die Adresse manuell bestätigen. Das Panel protokolliert die Freigabe und macht einen offenen Bestätigungslink ungültig.

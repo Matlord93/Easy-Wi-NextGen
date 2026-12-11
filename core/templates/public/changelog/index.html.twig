@@ -1,63 +1,83 @@
-{% extends 'themes/' ~ (active_theme|default('minimal')) ~ '/base.html.twig' %}
+{% extends 'themes/' ~ active_theme ~ '/base.html.twig' %}
+{% set locale = page_locale() %}
+{% set page = {title: t('changelog', locale)} %}
 
-{% block title %}{{ t('changelog', page_locale()) }} · {{ app_setting('site_title', 'Easy-Wi NextGen') }}{% endblock %}
+{% macro entry_title(entry, locale) %}
+    {{- entry.source == 'project' ? (entry.version ?? t('changelog_unreleased', locale)) : entry.title -}}
+{% endmacro %}
+
+{% macro entry_date(entry, locale) %}
+    {% if entry.published_at %}
+        {% set timezone = entry.source == 'project' ? 'UTC' : null %}
+        <time datetime="{{ entry.published_at|date('Y-m-d', timezone) }}">{{ entry.published_at|date(locale == 'de' ? 'd.m.Y' : 'M j, Y', timezone) }}</time>
+    {% else %}
+        <span>{{ t('unscheduled', locale) }}</span>
+    {% endif %}
+{% endmacro %}
+
+{% block title %}{{ page.title }} · {{ app_setting('site_title', 'Easy-Wi NextGen') }}{% endblock %}
+
+{% block head %}
+    <link rel="stylesheet" href="{{ asset('changelog.css') }}">
+{% endblock %}
 
 {% block content %}
-<div class="ng-page-hero">
-    <div class="ng-container">
-        <nav class="ng-breadcrumb">
-            <a href="/">Home</a>
-            <span>{{ t('changelog', page_locale()) }}</span>
-        </nav>
-        <h1 class="text-3xl font-bold ng-gradient-text">{{ t('changelog', page_locale()) }}</h1>
-        <p class="mt-2 text-sm text-slate-400">{{ t('changelog_description', page_locale()) }}</p>
-    </div>
-</div>
+    {% import _self as history %}
+    <div class="changelog-page" data-public-changelog>
+        <header class="changelog-heading">
+            <nav class="changelog-breadcrumb" aria-label="{{ 'media_breadcrumb'|cms_trans }}">
+                <a href="{{ path('public_cms_home') }}">{{ 'media_home'|cms_trans }}</a>
+                <span aria-current="page">{{ page.title }}</span>
+            </nav>
+            <h1>{{ page.title }}</h1>
+            <p>{{ t('changelog_description', locale) }}</p>
+        </header>
 
-<div class="ng-container ng-section">
-    {% if repository %}
-        <div class="mb-6 rounded-lg border border-slate-800 bg-slate-900/60 px-4 py-3 text-sm text-slate-400">
-            {{ t('pulling_releases_from', page_locale()) }}
-            <span class="font-semibold text-slate-300">{{ repository }}</span>
-        </div>
-    {% endif %}
+        <div class="changelog-layout{% if entries|length > 1 %} changelog-layout--indexed{% endif %}">
+            {% if entries|length > 1 %}
+                <nav class="changelog-index" aria-label="{{ t('changelog_entry_navigation', locale) }}">
+                    <h2>{{ t('changelog_entry_navigation', locale) }}</h2>
+                    <ol>
+                        {% for entry in entries %}
+                            <li>
+                                <a href="#changelog-entry-{{ loop.index }}">
+                                    {{ history.entry_title(entry, locale) }}
+                                    <span>{{ history.entry_date(entry, locale) }}</span>
+                                </a>
+                            </li>
+                        {% endfor %}
+                    </ol>
+                </nav>
+            {% endif %}
 
-    <div class="space-y-4">
-        {% for entry in entries %}
-            <div class="rounded-xl border border-slate-800 bg-slate-900/60 p-5 transition hover:border-slate-700">
-                <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                    <div>
-                        <h2 class="text-lg font-semibold text-slate-100">{{ entry.source == 'project' ? (entry.version ?? t('changelog_unreleased', page_locale())) : entry.title }}</h2>
-                        <p class="text-xs uppercase tracking-wider text-slate-500">
-                            {% if entry.published_at %}
-                                {{ entry.source == 'project' ? entry.published_at|date('d.m.Y', 'UTC') : entry.published_at|date('d.m.Y') }}
-                            {% else %}
-                                {{ t('unscheduled', page_locale()) }}
-                            {% endif %}
-                        </p>
-                    </div>
-                    <div class="flex items-center gap-2">
-                        {% if entry.version and entry.source != 'project' %}
-                            <span class="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-3 py-0.5 text-xs font-semibold text-cyan-400">{{ entry.version }}</span>
-                        {% endif %}
-                    </div>
-                </div>
-                {% if entry.blocks is not empty %}
-                    <div class="mt-3 text-sm text-slate-300">
-                        {% include 'components/_changelog_notes.html.twig' with {blocks: entry.blocks} only %}
-                    </div>
-                {% elseif entry.content %}
-                    <div class="mt-3 whitespace-pre-line text-sm text-slate-400">{{ entry.content }}</div>
-                {% else %}
-                    <p class="mt-3 text-sm text-slate-600">{{ t('no_details_provided', page_locale()) }}</p>
+            <div class="changelog-entries">
+                {% if repository %}
+                    <p class="changelog-source">{{ t('pulling_releases_from', locale) }} <strong>{{ repository }}</strong></p>
                 {% endif %}
+
+                {% for entry in entries %}
+                    <article id="changelog-entry-{{ loop.index }}" class="changelog-entry" aria-labelledby="changelog-title-{{ loop.index }}">
+                        <header>
+                            <div class="changelog-entry__meta">{{ history.entry_date(entry, locale) }}</div>
+                            <h2 id="changelog-title-{{ loop.index }}">{{ history.entry_title(entry, locale) }}</h2>
+                            {% if entry.version and entry.source != 'project' and entry.version != entry.title %}
+                                <span class="changelog-version">{{ entry.version }}</span>
+                            {% endif %}
+                        </header>
+                        {% if entry.blocks is not empty %}
+                            <div class="changelog-entry__notes">
+                                {% include 'components/_changelog_notes.html.twig' with {blocks: entry.blocks} only %}
+                            </div>
+                        {% elseif entry.content %}
+                            <p class="changelog-entry__notes changelog-entry__notes--plain">{{ entry.content }}</p>
+                        {% else %}
+                            <p class="changelog-entry__meta">{{ t('no_details_provided', locale) }}</p>
+                        {% endif %}
+                    </article>
+                {% else %}
+                    <p class="changelog-empty">{{ t('no_changelog_entries', locale) }}</p>
+                {% endfor %}
             </div>
-        {% else %}
-            <div class="ng-empty-state">
-                <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-                <p>{{ t('no_changelog_entries', page_locale()) }}</p>
-            </div>
-        {% endfor %}
+        </div>
     </div>
-</div>
 {% endblock %}

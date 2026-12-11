@@ -1,0 +1,31 @@
+{% trans_default_domain 'installer' %}
+
+{% set currentStep = step|default(1) %}
+{% set completed = [true, requirementsOk|default(false), database.saved|default(false), database.initialized|default(false), false] %}
+{% set labels = ['wizard.start', 'wizard.requirements', 'wizard.database', 'wizard.migrations', 'wizard.application'] %}
+<aside class="installer-sidebar">
+    <nav aria-label="{{ 'wizard.steps'|trans }}">
+        <h2 class="installer-sidebar__title">{{ 'wizard.steps'|trans }}</h2>
+        <ol class="installer-stepper">
+            {% for label in labels %}
+                {% set number = loop.index %}
+                {% set isCurrent = number == currentStep %}
+                {% set isComplete = number < currentStep and completed[loop.index0] %}
+                <li>
+                    {% if isComplete %}
+                        <a class="installer-step is-complete" href="{{ path('public_install', {'step': number}) }}">
+                            <span class="installer-step__marker" aria-hidden="true">✓</span>
+                            <span class="installer-step__label">{{ label|trans }}</span>
+                            <span class="installer-sr-only">{{ 'wizard.completed_step'|trans }}</span>
+                        </a>
+                    {% else %}
+                        <span class="installer-step {{ isCurrent ? 'is-current' : 'is-pending' }}"{% if isCurrent %} aria-current="step"{% endif %}>
+                            <span class="installer-step__marker" aria-hidden="true">{{ number }}</span>
+                            <span class="installer-step__label">{{ label|trans }}</span>
+                        </span>
+                    {% endif %}
+                </li>
+            {% endfor %}
+        </ol>
+    </nav>
+</aside>

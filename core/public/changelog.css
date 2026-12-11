@@ -1,0 +1,73 @@
+.changelog-page {
+    --changelog-surface: var(--cms-surface, var(--ng-surface-alt, var(--card, color-mix(in srgb, currentColor 5%, transparent))));
+    --changelog-border: var(--cms-line, var(--ng-border-strong, color-mix(in srgb, currentColor 23%, transparent)));
+    --changelog-muted: var(--cms-muted, var(--ng-text-2, color-mix(in srgb, currentColor 82%, transparent)));
+    --changelog-accent: var(--cms-brand, var(--ng-cyan, var(--acc, currentColor)));
+    box-sizing: border-box;
+    width: min(100%, 74rem);
+    margin-inline: auto;
+    padding: clamp(1.25rem, 3vw, 2.5rem) clamp(1rem, 3vw, 2rem) clamp(2.5rem, 6vw, 4rem);
+    overflow-wrap: anywhere;
+}
+
+.changelog-heading { margin-bottom: clamp(1.25rem, 3vw, 2rem); }
+.changelog-breadcrumb { display: flex; flex-wrap: wrap; gap: .55rem; font-size: .8125rem; color: var(--changelog-muted); }
+.changelog-breadcrumb a { color: inherit; text-decoration: underline; text-underline-offset: .2em; }
+.changelog-breadcrumb span::before { content: '/'; margin-inline-end: .55rem; }
+.changelog-page .changelog-heading h1 { margin: .45rem 0 .25rem; font-size: clamp(2rem, 5vw, 3.25rem); font-weight: 750; line-height: 1.12; }
+.changelog-heading p { color: var(--changelog-muted); margin: 0; }
+
+.changelog-layout { display: grid; gap: 1.25rem; min-width: 0; }
+.changelog-entries { display: grid; gap: 1rem; min-width: 0; }
+.changelog-entry, .changelog-index, .changelog-empty {
+    min-width: 0;
+    padding: clamp(1rem, 2.5vw, 1.75rem);
+    border: 1px solid var(--changelog-border);
+    border-radius: 12px;
+    background: var(--changelog-surface);
+}
+.changelog-entry { scroll-margin-block-start: 1rem; }
+.changelog-entry:target { border-color: var(--changelog-accent); }
+.changelog-entry header { margin-bottom: 1rem; }
+.changelog-page .changelog-entry h2 { margin: .2rem 0 0; font-size: clamp(1.35rem, 2.4vw, 1.7rem); font-weight: 700; line-height: 1.25; }
+.changelog-entry__meta, .changelog-source, .changelog-empty { color: var(--changelog-muted); }
+.changelog-entry__meta, .changelog-source { font-size: .875rem; }
+.changelog-version {
+    display: inline-block;
+    margin-top: .55rem;
+    padding: .15rem .55rem;
+    border: 1px solid var(--changelog-border);
+    border-radius: 999px;
+    font-size: .8rem;
+    font-weight: 650;
+}
+.changelog-entry__notes { max-width: 85ch; font-size: .975rem; line-height: 1.65; }
+.changelog-entry__notes :is(h3, p, ul) { margin: .55em 0; }
+.changelog-entry__notes h3 { margin-top: 1.25em; font-size: 1.0625rem; line-height: 1.35; }
+.changelog-entry__notes ul { padding-inline-start: 1.3em; list-style: disc; }
+.changelog-entry__notes li + li { margin-top: .28em; }
+.changelog-entry__notes code { padding: .1em .3em; border-radius: .25rem; background: color-mix(in srgb, currentColor 11%, transparent); }
+.changelog-entry__notes--plain { white-space: pre-line; }
+
+.changelog-index { padding: 1rem; }
+.changelog-page .changelog-index h2 { margin: 0 0 .4rem; font-size: .95rem; font-weight: 700; }
+.changelog-index ol { display: flex; list-style: none; margin: 0; padding: 0; overflow: auto; }
+.changelog-index li { flex: 0 0 auto; max-width: 13rem; }
+.changelog-index li + li { border-inline-start: 1px solid var(--changelog-border); }
+.changelog-index a { display: block; padding: .5rem .3rem; color: inherit; text-decoration: none; font-weight: 600; }
+.changelog-index a:hover { text-decoration: underline; text-underline-offset: .2em; }
+.changelog-index a:focus-visible { outline: 2px solid var(--changelog-accent); outline-offset: -2px; }
+.changelog-index a span { display: block; color: var(--changelog-muted); font-size: .8rem; font-weight: 400; }
+
+@media (width < 52rem) {
+    .changelog-index li + li a { padding-inline-start: .65rem; }
+    .changelog-index li:not(:last-child) a { padding-inline-end: .65rem; }
+}
+
+@media (width >= 52rem) {
+    .changelog-layout--indexed { grid-template-columns: minmax(12rem, 15rem) minmax(0, 1fr); align-items: start; }
+    .changelog-index { position: sticky; top: 1rem; }
+    .changelog-index ol { display: block; max-height: min(60vh, 30rem); }
+    .changelog-index li { max-width: none; }
+    .changelog-index li + li { border-inline-start: 0; border-top: 1px solid var(--changelog-border); }
+}

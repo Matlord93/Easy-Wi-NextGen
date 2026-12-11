@@ -27,8 +27,10 @@ final class RequestDrivenScheduleTriggerTest extends TestCase
             if ($_SERVER['REQUEST_URI'] === '/run') {
                 $keys = new \App\Infrastructure\Security\SecretKeyLoader(__DIR__.'/unused.key');
                 $config = new \App\Infrastructure\Config\DbConfigProvider(new \App\Infrastructure\Security\CryptoService($keys), $keys, __DIR__.'/db.json');
+                $installer = (new \ReflectionClass(\App\Module\Setup\Application\InstallerService::class))->newInstanceWithoutConstructor();
+                (new \ReflectionProperty($installer, 'projectDir'))->setValue($installer, __DIR__);
                 $subscriber = new \App\Module\Core\Application\Scheduler\RequestDrivenScheduleTriggerSubscriber(
-                    __DIR__, 'test config', $config, new \Psr\Log\NullLogger(), getenv('EASYWI_TEST_PHP'),
+                    __DIR__, 'test config', $config, new \Psr\Log\NullLogger(), $installer, getenv('EASYWI_TEST_PHP'),
                 );
                 $subscriber->onTerminate();
             }
@@ -60,6 +62,11 @@ final class RequestDrivenScheduleTriggerTest extends TestCase
             $server->start();
             $context = stream_context_create(['http' => ['timeout' => 5]]);
             self::waitUntil(static fn (): bool => @file_get_contents('http://'.$address.'/ready', false, $context) === 'ok');
+
+            self::assertSame('ok', file_get_contents('http://'.$address.'/run', false, $context));
+            self::assertFileDoesNotExist($directory.'/var/cache/.run_schedules_last_trigger');
+            $filesystem->mkdir($directory.'/srv/setup/state');
+            touch($directory.'/srv/setup/state/install.lock');
 
             $cronLock = $directory.'/tmp/easywi-run-schedules.lock';
             touch($cronLock);

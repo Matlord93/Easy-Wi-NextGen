@@ -14,6 +14,7 @@ use App\Module\Cms\Application\ThemeResolver;
 use App\Module\Cms\UI\Http\MaintenancePageResponseFactory;
 use App\Module\Cms\Application\CmsSiteResolver;
 use App\Module\Core\Domain\Entity\CmsBlock;
+use App\Module\Core\Domain\Entity\CmsPage;
 use App\Module\Core\Domain\Entity\Site;
 use App\Module\Setup\Application\InstallerService;
 use App\Repository\CmsBlockRepository;
@@ -79,11 +80,8 @@ final class PublicCmsPageController
         }
 
         $page = $this->pageResolver->resolveHomePage($site);
-        if ($page === null) {
-            return new Response($this->translator->trans('error_not_found'), Response::HTTP_NOT_FOUND);
-        }
 
-        return $this->renderResolvedPage($site, $page);
+        return $this->renderResolvedPage($site, $page, home: true);
     }
 
     private function renderPage(Request $request, string $slug): Response
@@ -115,24 +113,31 @@ final class PublicCmsPageController
         return $this->renderResolvedPage($site, $page);
     }
 
-    public function renderForPreview(\App\Module\Core\Domain\Entity\CmsPage $page, string $theme): Response
+    public function renderForPreview(CmsPage $page, string $theme): Response
     {
         return $this->renderResolvedPage($page->getSite(), $page, $theme);
     }
 
-    private function renderResolvedPage(\App\Module\Core\Domain\Entity\Site $site, \App\Module\Core\Domain\Entity\CmsPage $page, ?string $previewTheme = null): Response
+    private function renderResolvedPage(Site $site, ?CmsPage $page, ?string $previewTheme = null, bool $home = false): Response
     {
-        $blocks = $this->blockRepository->findBy(['page' => $page], ['sortOrder' => 'ASC']);
+        $blocks = $page === null ? [] : $this->blockRepository->findBy(['page' => $page], ['sortOrder' => 'ASC']);
         $templateKey = $previewTheme ?? $this->themeResolver->resolveThemeKey($site);
-        $slug = $page->getSlug();
+        $slug = $page?->getSlug() ?? 'startseite';
+        $home = $home || $slug === 'startseite';
+        $template = $this->resolveTemplate($templateKey, $slug);
+        $hasCommunityDashboard = $template === 'themes/nexus-gaming/pages/startseite.html.twig' && $page !== null;
+        $showWelcome = $home && $blocks === [] && !$hasCommunityDashboard;
 
-        $extraVars = $this->resolveSlugExtras($site, $slug);
+        $extraVars = $showWelcome ? [] : $this->resolveSlugExtras($site, $slug);
 
-        return new Response($this->twig->render($this->resolveTemplate($templateKey, $slug), array_merge([
+        return new Response($this->twig->render($showWelcome ? 'themes/site/starter_homepage.html.twig' : $template, array_merge([
             'page' => [
-                'title' => $page->getTitle(),
+                'title' => $page?->getTitle() ?? $site->getName(),
+                'id' => $page?->getId(),
                 'slug' => $slug,
             ],
+            'cms_is_homepage' => $home,
+            'cms_site_name' => $site->getName(),
             'blocks' => $this->normalizeBlocks($blocks),
             'template_key' => $templateKey,
             'active_theme' => $templateKey,

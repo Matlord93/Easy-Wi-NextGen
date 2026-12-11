@@ -1,6 +1,15 @@
 wizard:
   title: "Installation Wizard"
   subtitle: "Follow the steps to set up your Easy-Wi instance."
+  steps: "Installation steps"
+  step_count: "Step %step% of 5"
+  completed_step: "Complete"
+  start: "Welcome"
+  requirements: "System checks"
+  database: "Database"
+  migrations: "Migrations"
+  application: "Website and superadmin"
+  switch_theme: "Switch color theme"
 
 language:
   label: "Language"
@@ -8,20 +17,23 @@ language:
   en: "English"
 
 step1:
-  title: "Welcome"
-  lead: "This installer will configure your application and prepare the database."
+  title: "Set up Easy-Wi"
+  lead: "Connect your database and create the first superadmin account. You can then sign in to the panel."
+  preparation_title: "Before you start"
+  preparation_lead: "Have your MariaDB or MySQL database credentials ready."
+  setup_title: "What the wizard sets up"
   panel_not_installed: "The panel is not installed yet. Please complete all installation steps below."
   points:
-    write_config: "Stores database configuration in /etc/easywi/db.json (encrypted)."
-    run_migrations: "Runs Doctrine migrations to set up the database schema."
-    create_admin: "Creates the first superadmin account and the default site entry."
+    write_config: "The wizard encrypts and saves the database credentials."
+    run_migrations: "It creates the database tables and loads the default game templates."
+    create_admin: "It then sets up your superadmin account and an optional public website."
     write_lock: "Writes var/install.lock to disable the installer after completion."
-    extensions: "Cannot install PHP extensions for you; enable them in Plesk if missing."
+    extensions: "Enable missing PHP extensions on the web server or in your hosting panel."
     privileges: "Database user needs CREATE, ALTER, and INDEX privileges."
-    root_not_required: "Root database access is not required."
-    disable_installer: "After success, /install will be blocked."
-  upgrade_notice_title: "Upgrade Notice"
-  upgrade_notice_text: "For existing installations, please use the update workflow (migrations + settings defaults), not the fresh installer."
+    database_user: "Use a dedicated database user for Easy-Wi."
+    disable_installer: "The wizard is locked once setup is complete."
+  upgrade_notice_title: "Updating an existing installation"
+  upgrade_notice_text: "Use the update feature in the panel."
 
 step2:
   title: "System Requirements"
@@ -29,6 +41,8 @@ step2:
 
 requirements:
   title: "Checks"
+  ready: "Requirements met"
+  needs_attention: "Requirements missing"
   ok: "OK"
   failed: "Missing"
   optional: "Optional"
@@ -83,13 +97,19 @@ errors:
   db_connection_failed: "Database connection failed. Please verify the credentials and host."
   db_privileges_failed: "Database privilege test failed. Ensure CREATE, ALTER, and INDEX rights."
   db_migrations_failed: "Database migrations failed. Check logs for details and try again."
+  install_busy: "Another installation step is already running. Check its status again shortly."
+  install_state_unwritable: "The installation status could not be saved. Check write permissions for srv/setup/state."
   php_version_too_low: "Installer migrations require PHP %required% or newer, but your CLI uses PHP %current%. Select a newer CLI binary in Plesk or set EASYWI_PHP_BIN."
   db_migrations_not_run: "Please run database migrations in the previous step first."
   db_config_save_required: "Please save your database configuration in the previous step first."
   db_config_write_failed: "Database configuration could not be saved. Check file permissions for %path%."
   site_required: "Site name and host are required."
+  site_name_too_long: "The site name must be 160 characters or fewer."
+  site_host_invalid: "Enter a valid hostname or IP address without a protocol or port."
   email_invalid: "Enter a valid superadmin email address."
   admin_name_required: "Enter a name for the superadmin."
+  admin_name_too_long: "The superadmin name must be 120 characters or fewer."
+  instance_base_dir_invalid: "Enter an absolute instance path without dot segments, e.g. /srv/games."
   password_length: "Superadmin password must be at least 8 characters long."
   password_mismatch: "Superadmin passwords do not match."
   admin_ssh_key_invalid: "Enter a valid SSH public key."
@@ -101,12 +121,23 @@ errors:
 
 step4:
   title: "Database Migration"
-  lead: "Database credentials are saved. Start migrations now."
+  lead: "Set up the database tables before creating the website and superadmin account."
+  database_heading: "Prepare the database and game templates"
+  activity_hint: "Once started, you can follow the current step and elapsed time."
   summary: "Database configuration has been stored at %path%."
+  progress:
+    starting: "Preparing the installation …"
+    database: "Checking the database connection …"
+    migrations: "Setting up the database schema …"
+    version: "Running migration %version% …"
+    schema: "Checking database tables …"
+    templates: "Setting up default game templates …"
+    elapsed: "Elapsed time"
+    disconnected: "The connection to the progress display was interrupted. Check the installation status again."
 
 step5:
-  title: "Application Setup"
-  lead: "Create the initial site settings and superadmin user."
+  title: "Set up the panel"
+  lead: "Choose how your site should launch and create the first superadmin account."
 
 app:
   site_section: "Site settings"
@@ -115,18 +146,55 @@ app:
   site_host: "Site host"
   site_host_placeholder: "example.com"
   site_host_hint: "Use the domain you will access in the browser."
-  cms_template_label: "CMS template"
+  cms_template_label: "Website design"
   cms_template_placeholder: "Select a CMS template"
-  cms_template_hint: "Choose the design and starter pages for the public site."
-  cms_section: "CMS"
+  cms_template_hint: "Choose a design for your public homepage. You can change it later in the CMS."
+  cms_section: "Website and CMS"
+  site_mode: "Site mode"
+  site_mode_cms: "Panel with website"
+  site_mode_cms_hint: "A public homepage with the integrated CMS."
+  site_mode_panel: "Panel only"
+  site_mode_panel_hint: "Opens at sign-in. Your selected design is saved if you enable the CMS later."
+  theme_preview: "Open preview"
+  theme_preview_label: "Open the %name% preview in a new tab"
+  themes:
+    hosting:
+      description: "A home for hosting offers, services, and your shop."
+    clan:
+      description: "A homepage for news, teams, and your community."
+    private:
+      description: "A quiet layout for personal pages and projects."
+    esports:
+      name: "E-Sports"
+      description: "A dark layout with vivid accents and content cards."
+    minimal:
+      name: "Minimal"
+      description: "An understated dark design with clear navigation."
+    fantasy:
+      name: "Fantasy"
+      description: "Warm colors and serif typography for roleplaying worlds."
+    clan-nova:
+      name: "Clan Nova"
+      description: "A compact team site with a centered introduction."
+    neon-arena:
+      name: "Neon Arena"
+      description: "A gaming layout with a dark gradient and teal accents."
+    titan-squad:
+      name: "Titan Squad"
+      description: "A team layout with a prominent header and content cards."
+    nexus-gaming:
+      name: "Nexus Gaming"
+      description: "A dark gaming portal with high-contrast accents."
   cms_homepage_slug_label: "Homepage slug"
   cms_homepage_slug_hint: "This slug is created as the published homepage during installation."
   admin_section: "Superadmin account"
+  admin_section_hint: "Use this email address to sign in and manage the panel."
   admin_name: "Superadmin name"
   admin_name_placeholder: "Jane Doe"
   admin_email: "Superadmin email"
   admin_email_placeholder: "admin@example.com"
   admin_ssh_key: "Superadmin SSH public key"
+  admin_ssh_key_optional: "Add a public SSH key (optional)"
   admin_ssh_key_placeholder: "ssh-ed25519 AAAAC3... admin@example.com"
   admin_ssh_key_hint: "Optional. The key is stored in the server's authorized_keys file."
   admin_password: "Superadmin password"
@@ -134,6 +202,7 @@ app:
   password_min: "Minimum 8 characters"
   password_confirm_placeholder: "Repeat the password"
   system_section: "Core settings"
+  instance_base_dir_optional: "Configure the instance directory (optional)"
   instance_base_dir: "Instance base directory"
   instance_base_dir_placeholder: "/home"
   instance_base_dir_hint: "Absolute root directory on the target agent, e.g. /srv/games. It is not created on the panel host."
@@ -154,6 +223,7 @@ app:
   sftp_private_key_passphrase_placeholder: "Leave empty if none"
 
 actions:
+  begin: "Start setup"
   continue: "Continue"
   recheck: "Re-check"
   back: "Back"
@@ -165,11 +235,11 @@ actions:
 
 success:
   title: "Installation complete"
-  lead: "Your database has been prepared and the superadmin account was created."
-  redirect_notice: "You will be redirected to the login page shortly."
-  login_link: "Go to login"
+  lead: "Your database is ready. You can now sign in with your superadmin account."
+  login_link: "Sign in to the panel"
+  site_link: "View website"
 
 already_installed:
   title: "Already installed"
   lead: "This application has already been installed. The installer is disabled."
-  login_link: "Go to login"
+  login_link: "Sign in to the panel"

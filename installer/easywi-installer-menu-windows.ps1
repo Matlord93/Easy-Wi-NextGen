@@ -78,7 +78,8 @@ function Invoke-LoggedCommand {
         [string]$Description,
         [string]$FilePath,
         [string[]]$Arguments,
-        [string]$WorkingDirectory = ''
+        [string]$WorkingDirectory = '',
+        [switch]$ShowProgress
     )
 
     Write-Log $Description
@@ -87,18 +88,36 @@ function Invoke-LoggedCommand {
     foreach ($argument in $Arguments) { [void]$psi.ArgumentList.Add($argument) }
     if (-not [string]::IsNullOrWhiteSpace($WorkingDirectory)) { $psi.WorkingDirectory = $WorkingDirectory }
     $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
+    $psi.RedirectStandardOutput = -not $ShowProgress
+    $psi.RedirectStandardError = -not $ShowProgress
 
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
     $process = [System.Diagnostics.Process]::Start($psi)
-    $stdout = $process.StandardOutput.ReadToEnd()
-    $stderr = $process.StandardError.ReadToEnd()
-    $process.WaitForExit()
+    try {
+        if ($ShowProgress) {
+            while (-not $process.WaitForExit(15000)) {
+                Write-Log "Der Schritt läuft seit $([int]$clock.Elapsed.TotalSeconds) s."
+            }
+        } else {
+            $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+            $stderrTask = $process.StandardError.ReadToEndAsync()
+            $process.WaitForExit()
+            if ($process.ExitCode -ne 0) {
+                $stdout = $stdoutTask.GetAwaiter().GetResult()
+                $stderr = $stderrTask.GetAwaiter().GetResult()
+                if (-not [string]::IsNullOrWhiteSpace($stdout)) { Write-Log "Ausgabe: $stdout" }
+                if (-not [string]::IsNullOrWhiteSpace($stderr)) { Write-Log "Fehlerausgabe: $stderr" }
+            }
+        }
 
-    if ($process.ExitCode -ne 0) {
-        if (-not [string]::IsNullOrWhiteSpace($stdout)) { Write-Log "Ausgabe: $stdout" }
-        if (-not [string]::IsNullOrWhiteSpace($stderr)) { Write-Log "Fehlerausgabe: $stderr" }
-        throw "$Description fehlgeschlagen (Exit-Code $($process.ExitCode))."
+        if ($process.ExitCode -ne 0) {
+            throw "$Description fehlgeschlagen (Exit-Code $($process.ExitCode))."
+        }
+        if ($ShowProgress) {
+            Write-Log "Abgeschlossen nach $([int]$clock.Elapsed.TotalSeconds) s."
+        }
+    } finally {
+        $process.Dispose()
     }
 }
 
@@ -122,8 +141,7 @@ function Normalize-Token {
 
     $normalized = $Token.Trim()
     $normalized = $normalized.Trim("`"'")
-    $normalized = $normalized -replace "`uFEFF", ''
-    $normalized = $normalized -replace "`u200B", ''
+    $normalized = $normalized -replace '[\uFEFF\u200B]', ''
 
     return $normalized.Trim()
 }
@@ -603,7 +621,7 @@ function Run-PanelSetup {
         if ($null -eq $php) {
             throw 'PHP wurde nicht gefunden; Migrationen können nicht automatisch ausgeführt werden.'
         }
-        Invoke-LoggedCommand -Description 'Führe Datenbank-Migrationen für das Webinterface aus' -FilePath $php.Path -Arguments @('bin/console', 'doctrine:migrations:migrate', '--no-interaction') -WorkingDirectory $coreDir
+        Invoke-LoggedCommand -Description 'Führe Datenbank-Migrationen für das Webinterface aus' -FilePath $php.Path -Arguments @('bin/console', 'doctrine:migrations:migrate', '--no-interaction', '--allow-no-migration', '--no-debug', '--no-ansi', '-v') -WorkingDirectory $coreDir -ShowProgress
     }
 
     $infoPath = Join-Path $InstallDir 'INSTALLATION_INFO_WINDOWS.txt'

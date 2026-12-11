@@ -94,9 +94,9 @@ final class CmsThemeTwigExtension extends AbstractExtension
         ];
     }
 
-    public function shopPreview(): string
+    public function shopPreview(bool $hideEmpty = false): string
     {
-        return $this->shopProducts->render(['limit' => 6]);
+        return $this->shopProducts->render(['limit' => 6, 'hide_empty' => $hideEmpty]);
     }
 
     /**
