@@ -75,6 +75,8 @@ final class AppSettingsService implements ConsoleCommandSettings, AppSettingsSer
     public const string KEY_CMS_MAINTENANCE_ENDS_AT = 'cms_maintenance_ends_at';
     public const string KEY_AGENT_REGISTRATION_TOKEN = 'agent_registration_token';
     public const string KEY_REGISTRATION_ENABLED = 'registration_enabled';
+    public const string KEY_REGISTRATION_EMAIL_VERIFICATION_REQUIRED = 'registration_email_verification_required';
+    public const string KEY_ADMIN_MANUAL_EMAIL_CONFIRMATION_ENABLED = 'admin_manual_email_confirmation_enabled';
     public const string KEY_ANTI_ABUSE_ENABLE_POW_CONTACT = 'anti_abuse_enable_pow_contact';
     public const string KEY_ANTI_ABUSE_ENABLE_POW_REGISTRATION = 'anti_abuse_enable_pow_registration';
     public const string KEY_ANTI_ABUSE_ENABLE_CAPTCHA_REGISTRATION = 'anti_abuse_enable_captcha_registration';
@@ -194,6 +196,8 @@ TWIG;
         self::KEY_CMS_MAINTENANCE_ENDS_AT => null,
         self::KEY_AGENT_REGISTRATION_TOKEN => null,
         self::KEY_REGISTRATION_ENABLED => false,
+        self::KEY_REGISTRATION_EMAIL_VERIFICATION_REQUIRED => true,
+        self::KEY_ADMIN_MANUAL_EMAIL_CONFIRMATION_ENABLED => true,
         self::KEY_ANTI_ABUSE_ENABLE_POW_CONTACT => true,
         self::KEY_ANTI_ABUSE_ENABLE_POW_REGISTRATION => true,
         self::KEY_ANTI_ABUSE_ENABLE_CAPTCHA_REGISTRATION => false,
@@ -823,7 +827,8 @@ TWIG;
                 $value = (bool) $value;
             }
 
-            if ($key === self::KEY_GAMESERVER_DEPOT_CHECK_ENABLED || $key === self::KEY_GAMESERVER_DEPOT_AUTO_APPLY) {
+            if (in_array($key, [self::KEY_GAMESERVER_DEPOT_CHECK_ENABLED, self::KEY_GAMESERVER_DEPOT_AUTO_APPLY,
+                self::KEY_REGISTRATION_EMAIL_VERIFICATION_REQUIRED, self::KEY_ADMIN_MANUAL_EMAIL_CONFIRMATION_ENABLED], true)) {
                 $value = filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? $default;
             }
 

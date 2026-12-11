@@ -2,6 +2,13 @@
 
 Änderungen am Easy-Wi NextGen Panel, Agent und Installer.
 
+## 2026-12-11 · Unveröffentlicht
+
+### Benutzerverwaltung und Anmeldung
+
+- Die Benutzerverwaltung zeigt, ob eine E-Mail-Adresse bestätigt, ausstehend oder unbestätigt ist. Superadmins können die Adresse manuell bestätigen. Das Panel protokolliert die Freigabe und macht einen offenen Bestätigungslink ungültig.
+- Unter **Webinterface-Einstellungen → Sicherheit → E-Mail-Bestätigung** lassen sich die Bestätigungspflicht für neue Registrierungen und die manuelle Bestätigung separat ein- und ausschalten. Ohne Bestätigungspflicht können sich neu registrierte Nutzer direkt anmelden. Ihre Adresse bleibt als unbestätigt sichtbar.
+
 ## 2026-12-03 · Unveröffentlicht
 
 ### Gameserver und Shop

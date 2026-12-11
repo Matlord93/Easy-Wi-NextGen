@@ -186,6 +186,16 @@
                         <tr data-email="{{ user.email|lower }}" data-type="{{ user.type }}">
                             <td>
                                 <div style="font-weight:600;color:var(--ng-text);">{{ user.email }}</div>
+                                <div class="admin-user-email-status" style="margin-top:4px;font-size:12px;">
+                                    {% if user.email_verified_at %}
+                                        <span class="ui-badge ui-badge--success">{{ 'confirmed'|trans({}, 'admin_user_email') }}</span>
+                                        <time datetime="{{ user.email_verified_at|date('c') }}">{{ user.email_verified_at|date('d.m.Y H:i') }}</time>
+                                    {% elseif user.email_verification_pending %}
+                                        <span class="ui-badge ui-badge--warning">{{ 'pending'|trans({}, 'admin_user_email') }}</span>
+                                    {% else %}
+                                        <span class="ui-badge ui-badge--neutral">{{ 'unconfirmed'|trans({}, 'admin_user_email') }}</span>
+                                    {% endif %}
+                                </div>
                             </td>
                             <td>
                                 {% if user.type == 'superadmin' %}
@@ -224,12 +234,20 @@
                             </td>
                             {% if canManageUsers %}
                             <td>
+                                        {% if canManuallyConfirmEmail and not user.email_verified_at %}
+                                            <form class="admin-user-email-confirm" method="post" action="{{ path('admin_users_email_confirm', {id: user.id}) }}">
+                                                <input type="hidden" name="_token" value="{{ csrf_token(user.email_confirmation_token_id) }}">
+                                                <p style="font-size:12px;">{{ 'manual_hint'|trans({}, 'admin_user_email') }}</p>
+                                                <button type="submit" class="ui-button ui-button--primary ui-button--sm">{{ 'confirm_action'|trans({}, 'admin_user_email') }}</button>
+                                            </form>
+                                        {% endif %}
                                 {% if user.type != 'customer_subaccount' %}
                                 <details class="ng-overflow">
                                     <summary class="ng-overflow__trigger">
                                         <span class="ng-overflow__dots"></span>
                                     </summary>
                                     <div class="ng-overflow__menu pm-user-menu" style="min-width:340px;right:0;padding:14px;display:flex;flex-direction:column;gap:12px;">
+
                                         <form method="post" action="/admin/users/{{ user.id }}/details" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
                                             <input type="hidden" name="_token" value="{{ csrf_token('admin-user-details-' ~ user.id) }}">
                                             <div class="form-field" style="grid-column:1/-1;">

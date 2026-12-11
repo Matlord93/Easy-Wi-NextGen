@@ -59,6 +59,7 @@ final class AdminSettingsController
             'storageProbeRequested' => $storageProbe !== '',
             'storageProbeResult' => $storageProbe !== '' ? $this->storageDiagnostics->result($storageProbe) : null,
             'canManageActivityLogging' => RequestActor::user($request)?->getType() === UserType::Superadmin,
+            'canManageEmailVerification' => RequestActor::user($request)?->getType() === UserType::Superadmin,
             'saved' => $request->query->getBoolean('saved'),
             'errors' => [],
             'twoFactorOverview' => $this->resolveTwoFactorOverview($activeTab),
@@ -86,7 +87,11 @@ final class AdminSettingsController
             return new Response($this->translator->trans('error_invalid_csrf'), Response::HTTP_FORBIDDEN);
         }
         $actor = RequestActor::user($request);
-        $canManageActivityLogging = $actor?->getType() === UserType::Superadmin;
+        $isSuperadmin = $actor?->getType() === UserType::Superadmin;
+        $changesEmailVerification = $activeTab === 'security' && $request->request->has('email_verification_settings');
+        if ($changesEmailVerification && (!$isSuperadmin || !$this->csrfTokens->isTokenValid(new CsrfToken('admin_settings_email_verification', $request->request->getString('_token'))))) {
+            return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
+        }
         $activityLogMode = null;
         $errors = [];
         $depotTime = $request->request->getString(AppSettingsService::KEY_GAMESERVER_DEPOT_CHECK_TIME);
@@ -94,7 +99,7 @@ final class AdminSettingsController
             $errors[] = $this->translator->trans('admin_settings_gameserver_depot_time_invalid', domain: 'portal');
         }
         if ($activeTab === 'logging' && $request->request->has(AppSettingsService::KEY_ACTIVITY_LOG_MODE)) {
-            if (!$canManageActivityLogging) {
+            if (!$isSuperadmin) {
                 return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
             }
             $activityLogMode = ActivityLogMode::tryFrom($request->request->getString(AppSettingsService::KEY_ACTIVITY_LOG_MODE));
@@ -234,7 +239,8 @@ final class AdminSettingsController
                 'settings' => $this->settingsService->getSettings(),
                 'activeTab' => $activeTab,
                 'storageDiagnosticNodes' => $activeTab === 'gameserver' ? $this->storageDiagnostics->nodes() : [],
-                'canManageActivityLogging' => $canManageActivityLogging,
+                'canManageActivityLogging' => $isSuperadmin,
+                'canManageEmailVerification' => $isSuperadmin,
                 'saved' => false,
                 'errors' => $errors,
                 'twoFactorOverview' => $this->resolveTwoFactorOverview($activeTab),
@@ -320,9 +326,24 @@ final class AdminSettingsController
                 AppSettingsService::KEY_GAMESERVER_DEPOT_AUTO_APPLY => $request->request->getBoolean(AppSettingsService::KEY_GAMESERVER_DEPOT_AUTO_APPLY),
             ];
         }
+        $emailVerificationSettings = [];
+        if ($changesEmailVerification) {
+            $emailVerificationSettings = [
+                AppSettingsService::KEY_REGISTRATION_EMAIL_VERIFICATION_REQUIRED => $request->request->getString(AppSettingsService::KEY_REGISTRATION_EMAIL_VERIFICATION_REQUIRED) === '1',
+                AppSettingsService::KEY_ADMIN_MANUAL_EMAIL_CONFIRMATION_ENABLED => $request->request->getString(AppSettingsService::KEY_ADMIN_MANUAL_EMAIL_CONFIRMATION_ENABLED) === '1',
+            ];
+            $payload += $emailVerificationSettings;
+        }
 
         $saved = $this->settingsService->updateSettings($payload);
         $response = new RedirectResponse(sprintf('/admin/settings?saved=1&tab=%s', $activeTab));
+        if ($emailVerificationSettings !== array_intersect_key($currentSettings, $emailVerificationSettings)) {
+            $this->auditLogger->log($actor, 'settings.email_verification.updated', [
+                'registration_required' => $saved[AppSettingsService::KEY_REGISTRATION_EMAIL_VERIFICATION_REQUIRED],
+                'manual_confirmation_enabled' => $saved[AppSettingsService::KEY_ADMIN_MANUAL_EMAIL_CONFIRMATION_ENABLED],
+            ]);
+            $this->entityManager->flush();
+        }
         if ($activeTab === 'logging') {
             $audit = $this->auditLogger->log($actor, 'settings.logging.updated', [
                 'previous_activity_log_mode' => $currentSettings[AppSettingsService::KEY_ACTIVITY_LOG_MODE] ?? ActivityLogMode::All->value,

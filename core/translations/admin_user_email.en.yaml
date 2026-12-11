@@ -1,0 +1,8 @@
+confirmed: 'Email confirmed'
+pending: 'Email confirmation pending'
+unconfirmed: 'Email not confirmed'
+confirm_action: 'Confirm email manually'
+manual_hint: 'Confirm the displayed address only after checking it yourself. A pending registration is activated according to the usual access rules. No email will be sent.'
+manual_disabled: 'Manual email confirmation is currently disabled.'
+user_not_found: 'User not found.'
+confirmation_saved: 'The email address is confirmed.'

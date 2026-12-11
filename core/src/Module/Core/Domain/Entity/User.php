@@ -148,7 +148,17 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
 
     public function setEmail(string $email): void
     {
-        $this->email = strtolower($email);
+        $normalized = strtolower($email);
+        if ($normalized === $this->email) {
+            return;
+        }
+
+        // Keep a pending registration locked while invalidating the old address's link.
+        $pending = $this->isEmailVerificationPending();
+        $this->email = $normalized;
+        $this->emailVerifiedAt = null;
+        $this->emailVerificationTokenHash = null;
+        $this->emailVerificationExpiresAt = $pending ? ($this->emailVerificationExpiresAt ?? new \DateTimeImmutable()) : null;
     }
 
     #[\Override]
@@ -347,7 +357,7 @@ class User implements UserInterface, PasswordAuthenticatedUserInterface
 
     public function isEmailVerificationPending(): bool
     {
-        return null === $this->emailVerifiedAt && null !== $this->emailVerificationTokenHash;
+        return $this->emailVerifiedAt === null && ($this->emailVerificationTokenHash !== null || $this->emailVerificationExpiresAt !== null);
     }
 
     public function setEmailVerifiedAt(?\DateTimeImmutable $emailVerifiedAt): void

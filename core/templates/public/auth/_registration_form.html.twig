@@ -1,13 +1,13 @@
 {% set locale = page_locale() %}
 {% set login_url = path('public_login', checkout_target ? {target: checkout_target} : {}) %}
 {% if registered %}
-    <p class="ng-alert ng-alert--success" role="status">{{ t('registration_success', locale) }}</p>
+    <p class="ng-alert ng-alert--success" role="status">{{ t(registration_success_message, locale) }}</p>
     <a href="{{ login_url }}">{{ t('log_in', locale) }}</a>
 {% elseif not registrationAllowed %}
     <p class="ng-alert" role="status">{{ t(registration_disabled_reason, locale) }}</p>
     <a href="{{ login_url }}">{{ t('log_in', locale) }}</a>
 {% else %}
-    {% if checkout_target %}<p>{{ t('registration_checkout_intro', locale) }}</p>
+    {% if checkout_target %}<p>{{ t(registration_requires_verification ? 'registration_checkout_intro' : 'registration_checkout_intro_without_verification', locale) }}</p>
     {% elseif customer_registration %}
         <nav class="portal-registration-options" aria-label="{{ t('create_account', locale) }}">
             <a href="{{ path('public_register', {account: 'customer'}) }}"{% if customer_account %} aria-current="page"{% endif %}>{{ t('registration_customer_account', locale) }}</a>

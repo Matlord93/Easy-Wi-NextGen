@@ -15,6 +15,7 @@ use App\Module\Core\Domain\Enum\UserType;
 use App\Module\PanelAdmin\Application\AdminSshKeyService;
 use App\Repository\UserRepositoryInterface;
 use App\Security\TwoFactorPolicy;
+use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -55,7 +56,15 @@ final class AdminProfileController
     public function update(Request $request): Response
     {
         $admin = $this->requireAdmin($request);
+        return $this->entityManager->getConnection()->transactional(function () use ($request, $admin): Response {
+            $this->entityManager->refresh($admin, LockMode::PESSIMISTIC_WRITE);
 
+            return $this->updateProfile($request, $this->requireAdmin($request));
+        });
+    }
+
+    private function updateProfile(Request $request, User $admin): Response
+    {
         $name = trim((string) $request->request->get('name', ''));
         $email = trim((string) $request->request->get('email', ''));
         $password = (string) $request->request->get('password', '');

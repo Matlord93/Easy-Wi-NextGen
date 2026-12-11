@@ -9,6 +9,7 @@ use App\Infrastructure\Http\RequestActor;
 use App\Module\Cms\Application\ThemeResolver;
 use App\Module\Cms\Application\CmsSiteResolver;
 use App\Module\Core\Domain\Entity\User;
+use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -86,9 +87,12 @@ final class PublicProfileController
             }
 
             if ($errors === []) {
-                $user->setName($name !== '' ? $name : null);
-                $user->setEmail($email);
-                $this->entityManager->flush();
+                $this->entityManager->getConnection()->transactional(function () use ($user, $name, $email): void {
+                    $this->entityManager->refresh($user, LockMode::PESSIMISTIC_WRITE);
+                    $user->setName($name !== '' ? $name : null);
+                    $user->setEmail($email);
+                    $this->entityManager->flush();
+                });
                 $success = true;
             }
         }

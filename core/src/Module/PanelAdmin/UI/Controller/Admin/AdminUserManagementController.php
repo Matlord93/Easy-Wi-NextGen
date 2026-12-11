@@ -8,6 +8,7 @@ use App\Infrastructure\Doctrine\EntityIdentifier;
 use App\Infrastructure\Http\RequestActor;
 
 use App\Module\Core\Application\AuditLoggerInterface;
+use App\Module\Core\Application\AccountEmailVerification;
 use App\Module\Core\Application\Shop\ShopStaffAccess;
 use App\Module\Core\Domain\Entity\InvoicePreferences;
 use App\Module\Core\Domain\Entity\User;
@@ -61,6 +62,7 @@ final class AdminUserManagementController
         private readonly PortalAccessResponse $responses,
         private readonly Environment $twig,
         private readonly TranslatorInterface $translator,
+        private readonly AccountEmailVerification $emailVerification,
     ) {
     }
 
@@ -162,7 +164,8 @@ final class AdminUserManagementController
         if ($user === null) {
             return new Response('User not found.', Response::HTTP_NOT_FOUND);
         }
-        if ($user->isCustomerSubaccount()) {
+        $this->entityManager->refresh($user);
+        if ($actor->getType() !== UserType::Superadmin || $user->isCustomerSubaccount()) {
             return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
         }
 
@@ -224,6 +227,49 @@ final class AdminUserManagementController
         $this->entityManager->flush();
 
         return new RedirectResponse('/admin/users?updated=' . EntityIdentifier::require($user->getId()));
+    }
+
+    #[Route(path: '/{id}/email/confirm', name: 'admin_users_email_confirm', requirements: ['id' => '\\d+'], methods: ['POST'])]
+    public function confirmEmail(Request $request, int $id): Response
+    {
+        $actor = $this->requireSuperadmin($request);
+        if ($actor === null) {
+            return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
+        }
+        if (!$this->emailVerification->allowsManualConfirmation()) {
+            return new Response($this->translator->trans('manual_disabled', domain: 'admin_user_email'), Response::HTTP_FORBIDDEN);
+        }
+
+        return $this->entityManager->getConnection()->transactional(function () use ($request, $actor, $id): Response {
+            $user = $this->entityManager->find(User::class, $id, LockMode::PESSIMISTIC_WRITE);
+            if ($user === null) {
+                return new Response($this->translator->trans('user_not_found', domain: 'admin_user_email'), Response::HTTP_NOT_FOUND);
+            }
+            $this->entityManager->refresh($user);
+            if ($actor->getType() !== UserType::Superadmin) {
+                return new Response($this->translator->trans('error_forbidden'), Response::HTTP_FORBIDDEN);
+            }
+
+            // Bind the form to both its owner and the address that was displayed.
+            if (($expired = $this->expiredForm($request, $this->emailConfirmationTokenId($user))) !== null) {
+                return $expired;
+            }
+            if ($this->emailVerification->confirm($user)) {
+                $this->auditLogger->log($actor, 'admin.user.email_confirmed', [
+                    'user_id' => $user->getId(),
+                    'type' => $user->getType()->value,
+                    'confirmation_method' => 'administrator',
+                ]);
+                $this->entityManager->flush();
+            }
+
+            return new RedirectResponse('/admin/users?email_confirmed='.$id);
+        });
+    }
+
+    private function emailConfirmationTokenId(User $user): string
+    {
+        return 'admin-user-email-confirm-'.EntityIdentifier::require($user->getId()).'-'.hash('sha256', $user->getEmail());
     }
 
     #[Route(path: '/{id}/ssh-key/approve', name: 'admin_user_ssh_key_approve', methods: ['POST'])]
@@ -474,6 +520,9 @@ final class AdminUserManagementController
             $rows[] = [
                 'id' => $user->getId(),
                 'email' => $user->getEmail(),
+                'email_verified_at' => $user->getEmailVerifiedAt(),
+                'email_verification_pending' => $user->isEmailVerificationPending(),
+                'email_confirmation_token_id' => $this->emailConfirmationTokenId($user),
                 'type' => $user->getType()->value,
                 'created_at' => $user->getCreatedAt(),
                 'locale' => $preferences?->getLocale() ?? 'de_DE',
@@ -492,6 +541,9 @@ final class AdminUserManagementController
         $updatedId = $request->query->get('updated');
         $preferencesUpdatedId = $request->query->get('preferences_updated');
         $success = [];
+        if ($request->query->get('email_confirmed') !== null) {
+            $success[] = $this->translator->trans('confirmation_saved', domain: 'admin_user_email');
+        }
         if ($preferencesUpdatedId !== null) {
             $success[] = sprintf('Preferences updated for user #%s.', $preferencesUpdatedId);
         }
@@ -513,6 +565,7 @@ final class AdminUserManagementController
             'canImpersonate' => $this->canImpersonate($request),
             'canManageSshKeys' => $this->canManageSshKeys($request),
             'canManageUsers' => $this->canManageUsers($request),
+            'canManuallyConfirmEmail' => $this->canManageUsers($request) && $this->emailVerification->allowsManualConfirmation(),
             'showCreateForm' => isset($overrides['createForm']),
             'pendingSshKeys' => $this->collectPendingSshKeys($rows),
             'createForm' => [

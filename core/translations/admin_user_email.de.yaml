@@ -1,0 +1,8 @@
+confirmed: 'E-Mail bestätigt'
+pending: 'E-Mail-Bestätigung ausstehend'
+unconfirmed: 'E-Mail nicht bestätigt'
+confirm_action: 'E-Mail manuell bestätigen'
+manual_hint: 'Bestätige die angezeigte Adresse nur nach eigener Prüfung. Eine ausstehende Registrierung wird nach den üblichen Zugangsregeln aktiviert. Es wird keine E-Mail versendet.'
+manual_disabled: 'Die manuelle E-Mail-Bestätigung ist derzeit deaktiviert.'
+user_not_found: 'Benutzer nicht gefunden.'
+confirmation_saved: 'Die E-Mail-Adresse ist bestätigt.'

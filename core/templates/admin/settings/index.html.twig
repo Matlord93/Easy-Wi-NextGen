@@ -58,6 +58,10 @@
                 <input type="hidden" name="tab" value="{{ activeTab }}">
                 {% if activeTab == 'logging' %}<input type="hidden" name="_token" value="{{ csrf_token('admin_settings_logging') }}">{% endif %}
                 {% if activeTab == 'gameserver' %}<input type="hidden" name="_token" value="{{ csrf_token('admin_settings_gameserver_depot') }}">{% endif %}
+                {% if activeTab == 'security' and canManageEmailVerification %}
+                    <input type="hidden" name="_token" value="{{ csrf_token('admin_settings_email_verification') }}">
+                    <input type="hidden" name="email_verification_settings" value="1">
+                {% endif %}
             {% endif %}
 
                 {# ── General ── #}
@@ -326,6 +330,26 @@
                                 </div>
                             </div>
                         </details>
+
+                        {% if canManageEmailVerification %}
+                            <fieldset style="display:grid;gap:0.75rem;border:1px solid var(--ng-border);border-radius:var(--ng-radius);padding:1rem;font-size:0.875rem;color:var(--ng-text);">
+                                <legend>{{ t('admin_webinterface_security_email_verification', page_locale()) }}</legend>
+                                <div>
+                                    <label style="display:inline-flex;align-items:center;gap:0.5rem;">
+                                        <input type="checkbox" name="registration_email_verification_required" value="1" aria-describedby="email-verification-required-hint" {{ settings.registration_email_verification_required ? 'checked' : '' }}>
+                                        {{ t('admin_webinterface_security_email_verification_required', page_locale()) }}
+                                    </label>
+                                    <p id="email-verification-required-hint" style="margin:0.25rem 0 0;color:var(--ng-text-muted);">{{ t('admin_webinterface_security_email_verification_required_hint', page_locale()) }}</p>
+                                </div>
+                                <div>
+                                    <label style="display:inline-flex;align-items:center;gap:0.5rem;">
+                                        <input type="checkbox" name="admin_manual_email_confirmation_enabled" value="1" aria-describedby="manual-email-confirmation-hint" {{ settings.admin_manual_email_confirmation_enabled ? 'checked' : '' }}>
+                                        {{ t('admin_webinterface_security_manual_email_confirmation', page_locale()) }}
+                                    </label>
+                                    <p id="manual-email-confirmation-hint" style="margin:0.25rem 0 0;color:var(--ng-text-muted);">{{ t('admin_webinterface_security_manual_email_confirmation_hint', page_locale()) }}</p>
+                                </div>
+                            </fieldset>
+                        {% endif %}
 
                         <details style="border:1px solid var(--ng-border);border-radius:var(--ng-radius);">
                             <summary style="cursor:pointer;padding:0.75rem 1rem;font-size:0.875rem;font-weight:600;color:var(--ng-text);">{{ t('admin_webinterface_security_antiabu_title', page_locale()) }}</summary>

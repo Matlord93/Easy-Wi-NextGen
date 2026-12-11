@@ -7,6 +7,7 @@ namespace App\Module\PanelCustomer\UI\Controller\Public;
 use App\Module\Cms\Application\CmsMaintenanceService;
 use App\Module\Cms\Application\ThemeResolver;
 use App\Infrastructure\Config\JsonMap;
+use App\Module\Core\Application\AccountEmailVerification;
 use App\Module\Core\Application\AppSettingsServiceInterface;
 use App\Module\Core\Application\Contracts\CheckoutSelection;
 use App\Module\Core\Application\CustomerBillingDetails;
@@ -19,11 +20,13 @@ use App\Module\Cms\Application\CmsSiteResolver;
 use App\Module\Core\Domain\Entity\InvoicePreferences;
 use App\Module\Core\Domain\Entity\User;
 use App\Module\Core\Domain\Enum\UserType;
-use App\Repository\CustomerProfileRepository;
+use App\Repository\EntityQueryResult;
 use App\Repository\UserRepositoryInterface;
 use App\Security\SessionTokenGenerator;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
+use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\Query;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\HttpFoundation\RedirectResponse;
@@ -64,7 +67,7 @@ final class PublicRegistrationController
         private readonly TranslatorInterface $translator,
         private readonly ModuleRegistry $modules,
         private readonly CheckoutSelection $checkout,
-        private readonly CustomerProfileRepository $profiles,
+        private readonly AccountEmailVerification $emailVerification,
         private readonly LoggerInterface $logger,
     ) {
     }
@@ -80,6 +83,7 @@ final class PublicRegistrationController
         $session = $request->getSession();
         $maintenance = $this->maintenanceService->resolve($request, $site);
         $registrationAllowed = !$maintenance['active'] && $this->settings->isRegistrationEnabled();
+        $requiresVerification = $this->emailVerification->requiresVerificationForRegistration();
         $isPost = $request->isMethod('POST');
         $input = JsonMap::strings($isPost ? $request->request->all() : $request->query->all());
         $target = $this->checkout->registrationTarget($request, $input['target'] ?? null);
@@ -87,7 +91,7 @@ final class PublicRegistrationController
         $customerAccount = $customerRegistration && (null !== $target || 'member' !== ($input['account'] ?? 'customer'));
         $fields = CustomerBillingDetails::fields($isPost ? $input : []);
         $email = $isPost ? strtolower(trim($input['email'] ?? '')) : '';
-        $registered = false;
+        $registrationSuccess = null;
         $errors = [];
         $retryAfter = null;
         $status = $registrationAllowed ? Response::HTTP_OK : ($maintenance['active'] ? Response::HTTP_SERVICE_UNAVAILABLE : Response::HTTP_NOT_FOUND);
@@ -155,13 +159,26 @@ final class PublicRegistrationController
                                 }
                             }
                             try {
-                                $registered = $this->sendVerification($request, $user, $language, $target);
+                                if ($new && !$requiresVerification) {
+                                    $this->entityManager->wrapInTransaction(function () use ($user): void {
+                                        $this->entityManager->flush();
+                                        $this->emailVerification->enableRegisteredAccount($user);
+                                    });
+                                    $registrationSuccess = 'registration_success_without_verification';
+                                } else {
+                                    $sent = $this->sendVerification($request, $user, $language, $target, $new);
+                                    if (null === $sent) {
+                                        $errors[] = 'error_email_exists';
+                                    } elseif ($sent) {
+                                        $registrationSuccess = 'registration_success';
+                                    } else {
+                                        $status = Response::HTTP_SERVICE_UNAVAILABLE;
+                                        $errors[] = 'registration_mail_retry';
+                                    }
+                                }
                                 if ($new) {
                                     $this->auditLogger->log($user, 'customer.registered', ['user_id' => $user->getId(), 'site_id' => $site->getId()]);
-                                }
-                                if (!$registered) {
-                                    $status = Response::HTTP_SERVICE_UNAVAILABLE;
-                                    $errors[] = 'registration_mail_retry';
+                                    $this->entityManager->flush();
                                 }
                             } catch (UniqueConstraintViolationException) {
                                 $errors[] = 'error_email_exists';
@@ -178,7 +195,7 @@ final class PublicRegistrationController
         $templateKey = $this->themeResolver->resolveThemeKey($site);
         $captchaQuestion = null;
         $nonce = '';
-        if ($registrationAllowed && !$registered) {
+        if ($registrationAllowed && null === $registrationSuccess) {
             if ($this->settings->isAntiAbuseCaptchaEnabledForRegistration()) {
                 $captchaQuestion = $this->captcha->issueChallenge($session, 'registration')['question'];
             }
@@ -193,7 +210,9 @@ final class PublicRegistrationController
             'customer_registration' => $customerRegistration,
             'checkout_target' => $target,
             'errors' => $errors,
-            'registered' => $registered,
+            'registered' => $registrationSuccess !== null,
+            'registration_success_message' => $registrationSuccess,
+            'registration_requires_verification' => $requiresVerification,
             'registrationAllowed' => $registrationAllowed,
             'registration_disabled_reason' => $maintenance['active'] ? 'registration_maintenance' : 'registration_disabled',
             'siteName' => $site->getName(),
@@ -211,14 +230,29 @@ final class PublicRegistrationController
         return $response;
     }
 
-    private function sendVerification(Request $request, User $user, string $language, ?string $target): bool
+    /** Returns null if an existing registration changed before a resend could be issued. */
+    private function sendVerification(Request $request, User $user, string $language, ?string $target, bool $new): ?bool
     {
         $token = $this->tokenGenerator->generateToken();
         $tokenHash = $this->tokenGenerator->hashToken($token);
         $expires = new \DateTimeImmutable('+1 day');
-        $user->setEmailVerificationTokenHash($tokenHash);
-        $user->setEmailVerificationExpiresAt($expires);
-        $this->entityManager->flush();
+        $stored = $this->entityManager->wrapInTransaction(function () use ($user, $new, $tokenHash, $expires): bool {
+            if (!$new) {
+                $email = $user->getEmail();
+                $passwordHash = $user->getPassword();
+                if (!$this->lockRegistrationUser($user) || !$user->isEmailVerificationPending()
+                    || $user->getEmail() !== $email || $user->getPassword() !== $passwordHash) {
+                    return false;
+                }
+            }
+            $user->setEmailVerificationTokenHash($tokenHash);
+            $user->setEmailVerificationExpiresAt($expires);
+
+            return true;
+        });
+        if (!$stored) {
+            return null;
+        }
 
         $query = ['token' => $token, 'expires' => $expires->getTimestamp()];
         if (null !== $target) {
@@ -249,18 +283,19 @@ final class PublicRegistrationController
         }
         $tokenHash = $this->tokenGenerator->hashToken($token);
         $user = $this->users->findOneBy(['emailVerificationTokenHash' => $tokenHash]);
-        if (!$user instanceof User || !$user->isEmailVerificationPending() || ($user->getEmailVerificationExpiresAt()?->getTimestamp() ?? 0) <= time()) {
+        if (!$user instanceof User) {
             return $this->invalidVerification($request);
         }
-
-        $user->setEmailVerifiedAt(new \DateTimeImmutable());
-        $user->setEmailVerificationTokenHash(null);
-        $user->setEmailVerificationExpiresAt(null);
-        $user->setMemberAccessEnabled(true);
-        if (CustomerBillingDetails::complete($this->profiles->findOneByCustomer($user))) {
-            $user->setCustomerAccessEnabled(true);
+        $confirmed = $this->entityManager->wrapInTransaction(function () use ($user, $tokenHash): bool {
+            return $this->lockRegistrationUser($user)
+                && $user->isEmailVerificationPending()
+                && $user->getEmailVerificationTokenHash() === $tokenHash
+                && ($user->getEmailVerificationExpiresAt()?->getTimestamp() ?? 0) > time()
+                && $this->emailVerification->confirm($user);
+        });
+        if (!$confirmed) {
+            return $this->invalidVerification($request);
         }
-        $this->entityManager->flush();
         $session = $request->getSession();
         if ($session instanceof FlashBagAwareSessionInterface) {
             $session->getFlashBag()->add('registration_feedback', 'registration_confirmed');
@@ -273,6 +308,16 @@ final class PublicRegistrationController
         }
 
         return new RedirectResponse('/login');
+    }
+
+    private function lockRegistrationUser(User $user): bool
+    {
+        $query = $this->entityManager->createQueryBuilder()
+            ->select('account')->from(User::class, 'account')
+            ->where('account.id = :id')->setParameter('id', $user->getId())
+            ->getQuery()->setLockMode(LockMode::PESSIMISTIC_WRITE)->setHint(Query::HINT_REFRESH, true);
+
+        return EntityQueryResult::one($query, User::class) === $user;
     }
 
     private function invalidVerification(Request $request): Response
