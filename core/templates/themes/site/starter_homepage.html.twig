@@ -7,7 +7,7 @@
     {% set accountUrl = visitor ? panelPaths[visitor.type.value]|default(visitor.customerAccessEnabled ? path('customer_dashboard') : path('public_profile')) : path('public_login') %}
     {% set primaryButton = modernTheme ? 'cms-button' : 'ui-button ui-button--primary' %}
     {% set secondaryButton = modernTheme ? 'cms-button cms-button--secondary' : 'ui-button ui-button--ghost' %}
-    <section class="{{ modernTheme ? 'cms-page-heading cms-page-heading--home' : 'theme-wrap theme-home mx-auto px-6 py-10' }}" data-cms-starter-home>
+    <section class="{{ modernTheme ? 'cms-page-heading cms-page-heading--home' : 'theme-wrap theme-home mx-auto px-6 py-10' }}" data-cms-starter-home{% if modernTheme %} data-cms-page-heading{% endif %}>
         <div class="{{ modernTheme ? 'cms-container cms-page-heading__inner' : 'theme-hero space-y-4' }}">
             <div>
                 <h1 class="text-3xl font-bold">{{ 'home_welcome_title'|cms_trans({'%site%': cms_site_name}) }}</h1>
