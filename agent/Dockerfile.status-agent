@@ -1,9 +1,9 @@
-FROM golang:1.26.11-alpine AS build
+FROM golang:1.27.5-alpine3.25 AS build
 WORKDIR /src
 COPY . .
 RUN go build -o /out/status-agent ./cmd/status-agent
 
-FROM alpine:3.20
+FROM alpine:3.25
 RUN adduser -D -u 10001 app
 USER app
 COPY --from=build /out/status-agent /usr/local/bin/status-agent

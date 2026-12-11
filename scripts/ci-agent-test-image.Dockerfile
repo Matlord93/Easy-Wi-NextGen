@@ -1,4 +1,4 @@
-FROM alpine:3.23
+FROM alpine:3.25
 # Use the runner's trusted CA bundle, including any organisation CA. TLS stays enabled.
 COPY trusted-ca.crt /etc/ssl/certs/ca-certificates.crt
 RUN apk add --no-cache pulseaudio pulseaudio-utils \
